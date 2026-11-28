@@ -287,6 +287,7 @@
     <ClInclude Include="gamespeed.h" />
     <ClInclude Include="install_engine.h" />
     <ClInclude Include="src\engine\object\RGE_Static_Object.h" />
+    <ClInclude Include="src\engine\object\RGE_Moving_Object.h" />
     <ClInclude Include="src\engine\action\install_action.h" />
     <ClInclude Include="memory.h" />
     <ClInclude Include="loadfilelist.h" />

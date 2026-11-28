@@ -498,7 +498,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                             {
                                 smoothUsed = 1;
                                 repathArmed = 1;
-                                smoothMidLevelPath(this_->mPathUnit, newPath);
+                                smoothMidLevelPath((RGE_Moving_Object*)this_->mPathUnit, newPath);
                                 // asm 0x49D3F8-0x49D407: the tail check - smoothedTail
                                 // (newPath's tail) AND originalWaypoint live together:
                                 // waypointScratch2 prevents the aliasing
@@ -630,7 +630,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                             BVector* probeWaypoint = BPath__waypoint(activePath, &waypointScratch,
                                 this_->mPathData->waypoint);
                             findObSystemCollisions(obstructionManagerToUse,
-                                this_->mPathUnit,
+                                (RGE_Moving_Object*)this_->mPathUnit,
                                 &this_->mPosition.mPosition,
                                 probeWaypoint,
                                 probeUnitGroup->mUnits,
@@ -645,7 +645,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                             BVector* probeWaypoint = BPath__waypoint(activePath, &waypointScratch,
                                 this_->mPathData->waypoint);
                             findObSystemCollisions(obstructionManagerToUse,
-                                this_->mPathUnit,
+                                (RGE_Moving_Object*)this_->mPathUnit,
                                 &this_->mPosition.mPosition,
                                 probeWaypoint,
                                 &probeSeed,                // the LOCAL's address
@@ -692,7 +692,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                         int tileStartX = (int)this_->mPosition.mPosition.x;
                         repathArmed = (PathingSystem__findTilePath(pathSystem,
                             tileStartX, tileStartY, tileGoalX, tileGoalY,
-                            this_->mPathUnit,
+                            (RGE_Moving_Object*)this_->mPathUnit,
                             this_->mPathData->range,           // asm 0x49D86F (+0x20)
                             this_->mPathData->targetID,        // asm 0x49D868 (+0x24)
                             0,                                 // rLength
@@ -924,7 +924,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
             (this_->mPathUnit->master_obj->movement_type == 1)
             ? (RGE_Obstruction_Manager*)*OBSystem_Air : *OBSystem_Land;
         findObSystemCollisions(obstructionManagerToUse,
-            this_->mPathUnit,
+            (RGE_Moving_Object*)this_->mPathUnit,
             &this_->mPosition.mPosition,           // p1 = the current position
             &integratedPos,                        // p2 = the integrated next position
             ignoreUnits,
