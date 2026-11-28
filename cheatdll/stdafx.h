@@ -56,6 +56,7 @@
 #define RGE_Moving_Object RGE_Moving_Object_idb
 #define RGE_Action_Object RGE_Action_Object_idb
 #define RGE_Combat_Object RGE_Combat_Object_idb
+#define RGE_Missile_Object RGE_Missile_Object_idb
 #include "src\idb\idb_types.h"
 #undef RGE_Static_Object
 #undef TRIBE_Tree_Object
@@ -64,12 +65,14 @@
 #undef RGE_Moving_Object
 #undef RGE_Action_Object
 #undef RGE_Combat_Object
+#undef RGE_Missile_Object
 #include "src\engine\object\RGE_Static_Object.h"
 #include "src\engine\object\RGE_Animated_Object.h"
 #include "src\engine\object\RGE_Doppleganger_Object.h"
 #include "src\engine\object\RGE_Moving_Object.h"
 #include "src\engine\object\RGE_Action_Object.h"
 #include "src\engine\object\RGE_Combat_Object.h"
+#include "src\engine\object\RGE_Missile_Object.h"
 #include "src\engine\object\TRIBE_Tree_Object.h"
 #include "src\idb\idb_functions.h"
 

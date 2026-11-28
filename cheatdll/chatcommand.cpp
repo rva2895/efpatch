@@ -471,7 +471,7 @@ bool check_chat_command(const char* str)
         {
             if (player->objects->List[i]->master_obj->master_type >= 70)
             {
-                objects[count++] = player->objects->List[i];
+                objects[count++] = (RGE_Static_Object*)player->objects->List[i];
             }
         }
         RGE_Command__command_order((RGE_Command*)(*base_game)->world->commands, objects, count, NULL, 10, 10);
@@ -691,7 +691,7 @@ bool check_chat_command(const char* str)
             RGE_Player* player = RGE_Base_Game__get_player(*base_game);
             if (player)
             {
-                RGE_Static_Object* obj = player->selected_obj;
+                RGE_Static_Object* obj = (RGE_Static_Object*)player->selected_obj;
                 if (obj)
                     chat("Selected object %d, master %d, sleep = %d", obj->id, obj->master_obj->id, obj->sleep_flag);
                 else
@@ -853,7 +853,7 @@ bool check_chat_command(const char* str)
             RGE_Player* player = RGE_Base_Game__get_player(*base_game);
             if (player)
             {
-                RGE_Static_Object* obj = player->selected_obj;
+                RGE_Static_Object* obj = (RGE_Static_Object*)player->selected_obj;
                 if (obj)
                 {
                     if (obj->master_obj->master_type >= 40)
@@ -892,7 +892,7 @@ bool check_chat_command(const char* str)
             RGE_Player* player = RGE_Base_Game__get_player(*base_game);
             if (player)
             {
-                RGE_Static_Object* obj = player->selected_obj;
+                RGE_Static_Object* obj = (RGE_Static_Object*)player->selected_obj;
                 if (obj)
                 {
                     if (obj->master_obj->master_type >= 40)

@@ -31,6 +31,10 @@
 // the derived-layout gate compiled into every TU that names the class.
 // ============================================================================
 
+#include <stddef.h>
+#include <type_traits>
+#include <utility>
+
 class RGE_Combat_Object : public RGE_Action_Object
 {
 public:
@@ -147,9 +151,25 @@ private:
 };
 
 // ---- the derived-layout gate ----
+// The OFFSET asserts verify where; the TYPE-IDENTITY asserts verify what
+// (the protocol amendment 2026-11-28 - the Missile max_range int-vs-float
+// desync: the offset asserts are type-blind, 4 bytes either way). The header
+// field types come from the idb struct lines, never from ledger notes.
 static_assert(sizeof(RGE_Combat_Object) == 380, "RGE_Combat_Object: the size drifted from the binary (0x17C)");
 static_assert(offsetof(RGE_Combat_Object, VUR_Ptrs) == 0x144, "RGE_Combat_Object: the Combat extension drifted (the binary: +0x144 = 324)");
 static_assert(offsetof(RGE_Combat_Object, Unified_Map_Value) == 0x168, "RGE_Combat_Object: UMV drifted (the binary: +0x168 = 360)");
 static_assert(offsetof(RGE_Combat_Object, attack_count) == 0x170, "RGE_Combat_Object: attack_count drifted (the binary: +0x170 = 368)");
 static_assert(offsetof(RGE_Combat_Object, capture_flag) == 0x178, "RGE_Combat_Object: capture_flag drifted (the binary: +0x178 = 376)");
+static_assert(offsetof(RGE_Combat_Object, formation_col) == 0x17B, "RGE_Combat_Object: formation_col drifted (the binary: +0x17B = 379)");
+// ---- the field-type identity gate (vs the surviving _idb twin; 15.7) ----
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().VUR_Ptrs), decltype(std::declval<RGE_Combat_Object>().VUR_Ptrs)>, "RGE_Combat_Object::VUR_Ptrs: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().Unified_Map_Value), decltype(std::declval<RGE_Combat_Object>().Unified_Map_Value)>, "RGE_Combat_Object::Unified_Map_Value: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().Multi_Unified_Points), decltype(std::declval<RGE_Combat_Object>().Multi_Unified_Points)>, "RGE_Combat_Object::Multi_Unified_Points: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().Large_Object_Radius), decltype(std::declval<RGE_Combat_Object>().Large_Object_Radius)>, "RGE_Combat_Object::Large_Object_Radius: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().attack_count), decltype(std::declval<RGE_Combat_Object>().attack_count)>, "RGE_Combat_Object::attack_count: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().attack_timer), decltype(std::declval<RGE_Combat_Object>().attack_timer)>, "RGE_Combat_Object::attack_timer: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().capture_flag), decltype(std::declval<RGE_Combat_Object>().capture_flag)>, "RGE_Combat_Object::capture_flag: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().formation_id), decltype(std::declval<RGE_Combat_Object>().formation_id)>, "RGE_Combat_Object::formation_id: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().formation_row), decltype(std::declval<RGE_Combat_Object>().formation_row)>, "RGE_Combat_Object::formation_row: the type drifted from the idb");
+static_assert(std::is_same_v<decltype(std::declval<RGE_Combat_Object_idb>().formation_col), decltype(std::declval<RGE_Combat_Object>().formation_col)>, "RGE_Combat_Object::formation_col: the type drifted from the idb");
 static_assert(offsetof(RGE_Combat_Object, formation_col) == 0x17B, "RGE_Combat_Object: formation_col drifted (the binary: +0x17B = 379)");

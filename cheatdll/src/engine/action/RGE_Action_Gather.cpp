@@ -901,12 +901,13 @@ int __fastcall RGE_Action_Gather__work_new(RGE_Action_Gather* this_, DWORD dummy
 unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this_)
 {
     // ---- S0: the dead-target purge ----
-    __int16 targetId = this_->targetID;                                  // asm 0x404EE9 ([esi+18h])
-    if (targetId != -1 && !RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, targetId)) { // asm 0x404EEC-0x404F05 (:6086; the TRIBE_World family cast)
+    // (the fields used directly — no intermediate i16 locals: the /Og partial-register
+    //  handling of the i16 stack slots produced the stale-pointer reads — the
+    //  chapter-load desync round 2026-11-28)
+    if (this_->targetID != -1 && !RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, this_->targetID)) { // asm 0x404EE9-0x404F05 (:6086; the TRIBE_World family cast)
         this_->vfptr->set_target_obj(this_, 0);                          // asm 0x404F07-0x404F0E (slot 22 = +0x58)
     }
-    __int16 target2Id = this_->target2ID;                                // asm 0x404F15 ([esi+1Ch])
-    if (target2Id != -1 && !RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, target2Id)) { // asm 0x404F18-0x404F31
+    if (this_->target2ID != -1 && !RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, this_->target2ID)) { // asm 0x404F18-0x404F31
         this_->vfptr->set_target_obj2(this_, 0);                         // asm 0x404F33-0x404F38 (slot 23 = +0x5C)
     }
     TRIBE_Combat_Object* targetBldg = (TRIBE_Combat_Object*)this_->target_obj;   // asm 0x404F3B ([esi+10h]; the Building-tier downcast - the id-50/199 gate proves the tier before the user_released read)
@@ -945,13 +946,12 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             return 0;                                                    // asm 0x40500E-0x405017
         }
         RGE_Master_Action_Object* unitMaster = obj->master_obj;          // asm 0x405018 ([ecx+14h])
-        __int16 dropSite = unitMaster->drop_site;                        // asm 0x40501B ([eax+118h] = 280)
-        if (dropSite == -1) {                                            // asm 0x405022-0x405026
+        if (unitMaster->drop_site == -1) {                               // asm 0x405022-0x405026
             obj->vfptr->notify(obj, obj->id, obj->id, 514, RGE_UNITAI_ACTION_GATHER, this_->targetType, -1); // asm 0x405028-0x40503F
             return 0;
         }
         RGE_Static_Object* found = RGE_Player_Object_List__find_by_master_ids(obj->owner->objects, // asm 0x40504F-0x40506E (:2299; owner->objects @+0x78; the drop_site/backup pair @+0x118/+0x11A; x/y = world_x/y; certain_state 1, object_state 2, zone_obj 0)
-            dropSite, unitMaster->backup_drop_site, obj->world_x, obj->world_y, 1u, 2u, 0);
+            unitMaster->drop_site, unitMaster->backup_drop_site, obj->world_x, obj->world_y, 1u, 2u, 0);
         RGE_Action_Object_idb* notifier = this_->obj;                        // asm 0x405073-0x405076 (the re-read)
         if (!found) {                                                    // asm 0x405076-0x405078
             notifier->vfptr->notify(notifier, notifier->id, notifier->id, 514, RGE_UNITAI_ACTION_GATHER, this_->targetType, 0); // asm 0x4050A3-0x40503F (the shared notify tail)
@@ -1098,6 +1098,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
                 * (double)this_->task->work_val1;
         if (gain > target->attribute_amount_held)                        // asm 0x4055C4-0x4055CC (fcom [ecx+54h] NO-POP; test ah,41h; jnz keep - the literal > MATCH row: NaN keeps the computed gain in both)
             gain = target->attribute_amount_held;
+        RGE_Action_Object_idb* unit = this_->obj;                            // asm 0x405607 ([esi+8]) - HOISTED BEFORE the mult branch: the == -1 path skips the obj reload (the /Og placement of mov ecx,edx inside the !=-1 branch made the cap/held reads stale-register on that path - the chapter-load desync round 2026-11-28); the hoist keeps the obj register live on both paths
         __int16 attrType2 = this_->task->attribute_type2;                // asm 0x4055D3-0x4055DA ([esi+30h]; mov ax,[eax+16h])
         double mult = 1.0;                                               // asm 0x405601 (fld const_f_one - the seed)
         if (attrType2 != -1) {                                           // asm 0x4055DA-0x4055DE (cmp ax, 0FFFFh)
@@ -1105,7 +1106,6 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             if (X87_LE_NAN(mult, 0.0))                                   // asm 0x4055F2-0x4055FD (fcom const_f_zero; test ah,41h; jz keep - the {<=0, NaN} set seeds 1.0; the .c's literal <= would keep a NaN multiplier)
                 mult = 1.0;
         }
-        RGE_Action_Object_idb* unit = this_->obj;                            // asm 0x405607 ([esi+8])
         float cap = (float)unit->master_obj->attribute_max_amount;       // asm 0x40560D-0x40561C (movsx word [edx+8Ch] = 140; fild; fstp var_4 - the FLOAT store-round of attr_max)
         float unitGain = (float)(mult * gain);                           // asm 0x405620-0x405624 (fld st; fmul st,st(2); fst var_8 - the rounded product copy; the UNROUNDED product continues below)
         double newTotal = mult * gain + unit->attribute_amount_held;     // asm 0x405628 (fadd [eax+54h] - the 53-bit sum over the UNROUNDED product)
@@ -1116,9 +1116,12 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
         }
         // baked: attribute_held.cpp:148 @ 0x40560D - the early-full exit:
         // held amount >= the cap (ordered) -> the unit is full, straight to
-        // the deposit state (the stub's fcomip jb gate; NaN takes the
-        // gather path in both - the literal < is the MATCH row)
-        if (!(unit->attribute_amount_held < cap)) {                      // asm (the stub's fcomip st,st(1); jb - jb-not-taken = {>= ordered})
+        // the deposit state (the stub's fcomip st,st(1); jb - jb takes
+        // {held < cap, UNORDERED} to the gather arm, so the literal >= is
+        // the MATCH row: NaN gathers in both; the negated-< form would take
+        // NaN to the exit = jcc-divergent - fixed 2026-11-28, the update_new
+        // desync round)
+        if (unit->attribute_amount_held >= cap) {                        // asm (the stub's fcomip st,st(1); jb - jb-not-taken = {>= ordered}; NaN -> the gather arm in both)
             this_->vfptr->set_state(this_, RGE_ACTION_STATE_RETURN);     // asm (the stub's jmp 0x405754 = loc_405754: push 8)
             return 0;
         }

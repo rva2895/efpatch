@@ -1155,6 +1155,24 @@ no pseudocode restatements of the function body:
    patch region, and the following original store fell out of the
    transcription. Manual reading is insufficient; this diff is
    scripted.
+   - STORE-AND-READ WIDTH VERIFICATION (owner-directed 2026-11-28;
+     the Gather update_new desync — the invented __int16 locals for
+     the int-typed targetID/target2ID fields produced 16-bit loads
+     where the original reads 32-bit dwords; the offset-multiset
+     diff keyed on offsets only and missed the width mismatch
+     entirely). The store-and-read diff MUST verify the access
+     WIDTH per reference, not just the offset: extract (offset,
+     width) PAIRS from both the .lst original and the /Fa compiled
+     emission and diff the multisets keyed on the PAIR — a width
+     mismatch at a matching offset = the desync (the offset match
+     masks it). The offset-only multiset is NECESSARY BUT NOT
+     SUFFICIENT. THE SOURCE-LEVEL RULE: intermediate locals must
+     carry the idb field's declared type exactly — never truncate
+     a field to a narrower local (the idb struct line IS the type
+     authority; the 15.7 amendment in DECOMP_CPP_MIGRATION.md
+     extends this to the type-identity asserts; this rule covers
+     the pre-assert transcription). The mechanical script:
+     src/tools/store_read_width_diff.ps1.
    - INTERLEAVED CALL-STORE-CALL ENUMERATION (owner-directed 2026-11-27;
      the set_sleep_flag_new crash - the store dropped between the
      removeObject/addObject re-registration pair, the object re-registered

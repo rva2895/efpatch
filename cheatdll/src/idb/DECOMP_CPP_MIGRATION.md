@@ -137,6 +137,50 @@ base-first order. A class converts WHEN ITS METHOD SURFACE IS
 COMPLETE (all exports owned) - not before. The pilot exception: the
 thinnest complete class converts first to prove the pipeline.
 
+### 4b. THE DECODE-THEN-CONVERT ROUTE - THE STANDING DECISION (owner-directed 2026-11-28, after the weighted comparison; governs the remaining ladder: TRIBE_Combat 75 / TRIBE_Building 70 and every tier after them)
+
+THE ROUTE: a tier's method surface decodes AS FREE FUNCTIONS FIRST, under
+the per-function battery (the store-and-read diff, the /Fa census, the
+switch-table byte comparison, the collision scan, the per-batch in-game
+soak), and the C++ conversion happens only at surface completion - the
+skeleton built from the COMPLETE audit, zero forwarders (the true gaps
+excepted, the attack3 precedent). The eight shipped tiers followed this
+route in effect; it is now the standing rule, not a default to be
+re-argued per tier.
+
+THE DECIDING FACTORS (the bisect analysis, the owner's emphasis):
+- The decode-era uninstall bisect is COMPLETE under this route: every
+  call path passes a hook (the free functions call the idb constants ->
+  the original entries -> the E9), so removing one hook restores the
+  original 1:1 for ALL callers. Under the skeleton-first route the
+  qualified member calls bypass the hooks (the dispatch path-4 class),
+  and complete isolation needs the per-method _orig form constructed
+  per bisect step - the harness latency lands inside every iteration.
+- The two-housing A/B: the free form is a fully battery-verified,
+  in-game soaked implementation of the same body; a desync that appears
+  only post-flip localizes to the mechanical transform (a tiny suspect
+  space) with git revert as the known-good leg. The skeleton-first
+  route has no prior form - a desync localizes to the decode itself
+  (the full suspect space).
+- The forwarder-batch ABI risk: the skeleton-first route makes ~46-59
+  forwarder signatures load-bearing at hot vtable dispatch in ONE batch
+  (the slot-71 stack-corruption class at scale); this route goes live
+  one ABI per decode batch.
+- The desync taxonomy is route-independent (the float precision, the
+  x87 test-mask polarity, the membership chains, the invented stores,
+  the switch partitions, the loop-counter folds) - the skeleton-first
+  structural advantages buy nothing against the actual enemy.
+
+THE (b)-ELEMENT RETAINED: each decoded free function lands as its own
+small commit, so the flip's census always has a tight per-function VCS
+reference (the capstone-era lesson applied to the ladder).
+
+THE FORWARDER-FIRST AMENDMENT SCOPE NOTE: the sec 4/11 forwarder-first
+amendment remains the mechanism for the shipped tiers (the layout
+proofs, the true gaps like attack3) and for a class whose surface is
+COMPLETE at flip time; it does not reopen the decode-first decision for
+a partially-owned tier.
+
 ## 5. The per-class conversion checklist
 
 1. THE HEADER: the base class, the members in IDB declaration order,
@@ -195,6 +239,14 @@ thinnest complete class converts first to prove the pipeline.
    un-owned - follow one jmp/call to the exact original address).
    Plus: slot count, the delete-thunk slot per section 8, /GR-
    (no COL at [-1]).
+   PLUS: THE STORE-AND-READ WIDTH VERIFICATION (owner-directed
+   2026-11-28; the Gather update_new desync class): the (offset,
+   width) PAIR multiset diff - the offset-only diff misses the
+   width truncations (the invented __int16 locals for the
+   int-typed targetID/target2ID produced 16-bit loads where the
+   original reads 32-bit dwords). The intermediate locals carry
+   the idb field's declared type exactly. The script:
+   src/tools/store_read_width_diff.ps1.
 6. THE GATE + THE LEG RUNS (section 14) + THE IN-GAME TEST.
 
 ## 6. The vtable verification model
@@ -616,3 +668,23 @@ vcxproj configs (landed 2026-11-28). With /GR anywhere, the emitted
 vftable carries the ??_R4 COL at the head - the slot layout shifts and
 the game-side dispatch reads garbage. The zero-RTTI claim was verified
 (the 13 typeid-token hits = the typeID field names, no dynamic_cast).
+
+**15.7 THE FIELD-TYPE IDENTITY GATE (owner-directed 2026-11-28; the
+Missile max_range desync - the header declared int where the idb says
+float; the offset asserts are type-blind, 4 bytes either way, and both
+init_missile bodies compiled cvttss2si int-conversion stores into the
+float field the game reads as a float).** Every extension field a
+converted header declares carries a compile-time type-identity assert
+against the surviving _idb twin:
+
+    static_assert(std::is_same_v<decltype(RGE_Missile_Object_idb{}.max_range),
+                                 decltype(RGE_Missile_Object{}.max_range)>,
+                  "RGE_Missile_Object::max_range: the type drifted from the idb");
+
+THE RULE: the header field types come from the idb struct lines, NEVER
+from the ledger notes - a ledger note that omits the type is not
+authority to guess. The type-identity asserts are part of the
+derived-layout gate (section 5 item 1): written per extension field at
+skeleton creation, re-run per regen alongside the offset asserts. The
+per-field assert is one line; the batch = the class's full extension
+block (the Combat pilot: 10 fields; Missile: 4).
