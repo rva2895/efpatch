@@ -337,9 +337,9 @@ void __fastcall RGE_Action_Enter__set_state_new(
                 if (this_->target_obj)                           // asm 0x40342F (@+0x10)
                 {
                     if (calc_result == 1)                        // asm 0x40343A
-                        ((RGE_Combat_Object*)this_->target_obj)->vfptr->moveTo((RGE_Combat_Object*)this_->target_obj, this_->target_x, this_->target_y, this_->target_obj->world_z, 0.0f, 1, 0);   // asm 0x403450 (the target moveTo dispatch - the Combat vtbl +0x1EC = slot 123, the owner-verified 6-arg moveTo; the args: the calculated enter point + the target's own z)
+                        ((RGE_Combat_Object*)this_->target_obj)->moveTo(this_->target_x, this_->target_y, this_->target_obj->world_z, 0.0f, 1, 0);   // asm 0x403450 (the target moveTo dispatch - the Combat vtbl +0x1EC = slot 123, the owner-verified 6-arg moveTo; the args: the calculated enter point + the target's own z)
                     else if (calc_result == 2)                   // asm 0x40345B
-                        ((RGE_Combat_Object*)this_->target_obj)->vfptr->moveTo((RGE_Combat_Object*)this_->target_obj, this_->obj->world_x, this_->obj->world_y, this_->target_obj->world_z, 0.0f, 1, 0);   // asm 0x40347B (the args: the unit's own position - the pickup)
+                        ((RGE_Combat_Object*)this_->target_obj)->moveTo(this_->obj->world_x, this_->obj->world_y, this_->target_obj->world_z, 0.0f, 1, 0);   // asm 0x40347B (the args: the unit's own position - the pickup)
                 }
             }
         }

@@ -714,11 +714,11 @@ unsigned __int8 __fastcall RGE_Action_Attack__update_new(RGE_Action_Attack* this
         if (this_->obj->master_obj->object_group == 34u                       // asm loc_4020F5-0x402100 (cmp word ptr [ecx+1Eh], 22h - the UNDEPLOYED CANNON)
             && this_->obj->owner->vfptr->computerPlayer(this_->obj->owner)) { // asm 0x402102-0x40210C (slot 7)
             if (this_->target_obj) {                                           // asm 0x40210E-0x402116
-                ((RGE_Combat_Object*)this_->obj)->vfptr->attack4((RGE_Combat_Object*)this_->obj, this_->target_obj, (RGE_Combat_Object*)this_->obj);  // asm 0x402118-0x402121 (call [edx+3BCh] - slot 239 = +0x3BC = attack4(this, target, attacker), the Combat-vtbl members 238/239 = attack3/attack4 line-arith verified; the .c's vfptr[1].gbg_get_civ_override render = the artifact)
+                ((RGE_Combat_Object*)this_->obj)->attack4((RGE_Static_Object*)this_->target_obj, (RGE_Combat_Object*)this_->obj);  // asm 0x402118-0x402121 (call [edx+3BCh] - slot 239 = +0x3BC = attack4(this, target, attacker), the Combat-vtbl members 238/239 = attack3/attack4 line-arith verified; the .c's vfptr[1].gbg_get_civ_override render = the artifact)
                 this_->need_to_attack = 0;                                     // asm 0x402122
                 return 1;                                                      // asm 0x402126-0x40212D (mov al, bl)
             }
-            ((RGE_Combat_Object*)this_->obj)->vfptr->attack3((RGE_Combat_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, (RGE_Combat_Object*)this_->obj);  // asm loc_40212E-0x402140 (call [eax+3B8h] - slot 238 = +0x3B8 = attack3(this, x, y, z, attacker); the .c's play_unload_sound render = the artifact)
+            ((RGE_Combat_Object*)this_->obj)->attack3(this_->target_x, this_->target_y, this_->target_z, (RGE_Combat_Object*)this_->obj);  // asm loc_40212E-0x402140 (call [eax+3B8h] - slot 238 = +0x3B8 = attack3(this, x, y, z, attacker); the .c's play_unload_sound render = the artifact)
             this_->need_to_attack = 0;                                         // asm 0x402143
             return 1;                                                          // asm loc_402147-0x40214E (mov al, bl)
         }
@@ -743,9 +743,9 @@ unsigned __int8 __fastcall RGE_Action_Attack__update_new(RGE_Action_Attack* this
             return 0;                                                          // asm def_401DDD
         // LABEL_146: the fire
         if (this_->target_obj)                                                 // asm loc_4021A1-0x4021B5
-            ((RGE_Combat_Object*)this_->obj)->vfptr->attack4((RGE_Combat_Object*)this_->obj, this_->target_obj, (RGE_Combat_Object*)this_->obj);  // asm 0x4021AD-0x4021B5 (call [edx+3BCh])
+            ((RGE_Combat_Object*)this_->obj)->attack4((RGE_Static_Object*)this_->target_obj, (RGE_Combat_Object*)this_->obj);  // asm 0x4021AD-0x4021B5 (call [edx+3BCh])
         else
-            ((RGE_Combat_Object*)this_->obj)->vfptr->attack3((RGE_Combat_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, (RGE_Combat_Object*)this_->obj);  // asm loc_4021C1-0x4021D0 (call [eax+3B8h])
+            ((RGE_Combat_Object*)this_->obj)->attack3(this_->target_x, this_->target_y, this_->target_z, (RGE_Combat_Object*)this_->obj);  // asm loc_4021C1-0x4021D0 (call [eax+3B8h])
         this_->need_to_attack = 0;                                             // asm 0x4021B5
         return 0;                                                              // asm 0x4021B9-0x4021C0
     }

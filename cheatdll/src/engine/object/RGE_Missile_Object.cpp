@@ -521,7 +521,7 @@ int __fastcall RGE_Missile_Object__create_own_master_new(
         this_->own_master = 1;                           // asm @+0x188
         if (launcher != 0)
         {
-            RGE_Master_Combat_Object* donor = launcher->master_obj;   // asm @+0x14
+            RGE_Master_Combat_Object* donor = (RGE_Master_Combat_Object*)launcher->master_obj;   // asm @+0x14
             this_->master_obj->weapon_num = donor->weapon_num;   // asm word store @+0x138 (312)
             this_->master_obj->area_effect_range = donor->area_effect_range;
             this_->master_obj->area_effect_level = donor->area_effect_level;

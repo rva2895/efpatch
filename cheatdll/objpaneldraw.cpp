@@ -212,23 +212,23 @@ void __stdcall objPanel(TRIBE_Panel_Object* obj_panel)
     if (obj_panel->game_obj->master_obj->master_type >= 70)
     {
         RGE_Combat_Object* combat_obj = (RGE_Combat_Object*)obj_panel->game_obj;
-        if (combat_obj->master_obj->speed > 0.0f)
+        if (((RGE_Master_Animated_Object*)combat_obj->master_obj)->speed > 0.0f)
         {
-            val = combat_obj->master_obj->speed * 100;
+            val = ((RGE_Master_Animated_Object*)combat_obj->master_obj)->speed * 100;
             is2ndCol[localItemCounter++] = 1;
             TRIBE_Panel_Object__draw_item(obj_panel, cntr++, 24, 6, val, 0, 0, 0, 42042);
         }
 
-        if (combat_obj->master_obj->speed_of_attack > 0.0f && combat_obj->master_obj->weapon_num > 0)
+        if (((RGE_Master_Combat_Object*)combat_obj->master_obj)->speed_of_attack > 0.0f && ((RGE_Master_Combat_Object*)combat_obj->master_obj)->weapon_num > 0)
         {
-            val = combat_obj->master_obj->speed_of_attack * 100;
+            val = ((RGE_Master_Combat_Object*)combat_obj->master_obj)->speed_of_attack * 100;
             is2ndCol[localItemCounter++] = 1;
             TRIBE_Panel_Object__draw_item(obj_panel, cntr++, 30, 6, val, 0, 0, 0, 42043);
         }
 
-        if (combat_obj->master_obj->area_effect_range > 0.0f)
+        if (((RGE_Master_Combat_Object*)combat_obj->master_obj)->area_effect_range > 0.0f)
         {
-            val = combat_obj->master_obj->area_effect_range * 100;
+            val = ((RGE_Master_Combat_Object*)combat_obj->master_obj)->area_effect_range * 100;
             is2ndCol[localItemCounter++] = 1;
             TRIBE_Panel_Object__draw_item(obj_panel, cntr++, 28, 6, val, 0, 0, 0, 42044);
         }

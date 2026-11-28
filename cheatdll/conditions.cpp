@@ -660,7 +660,7 @@ float __fastcall getval_reload_percent(RGE_Static_Object* unit, int)
     else
     {
         RGE_Combat_Object* combat_obj = (RGE_Combat_Object*)unit;
-        return combat_obj->attack_timer / combat_obj->master_obj->speed_of_attack * 100;
+        return combat_obj->attack_timer / ((RGE_Master_Combat_Object*)combat_obj->master_obj)->speed_of_attack * 100;
     }
 }
 

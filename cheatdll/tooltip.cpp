@@ -13,10 +13,10 @@ void __stdcall parse_tooltip_text(char* str, int string_id, RGE_Static_Object* o
             {
                 strlcpy(buf, str, _countof(buf));
                 snprintf(str, 1024, "%s\nAttack bonuses:", buf);
-                for (int i = 0; i < ((RGE_Combat_Object*)object)->master_obj->weapon_num; i++)
+                for (int i = 0; i < ((RGE_Master_Combat_Object*)((RGE_Combat_Object*)object)->master_obj)->weapon_num; i++)
                 {
                     snprintf(buf, _countof(buf), "\nClass %hd, value %hd",
-                        ((RGE_Combat_Object*)object)->master_obj->weapon->type, ((RGE_Combat_Object*)object)->master_obj->weapon->value);
+                        ((RGE_Master_Combat_Object*)((RGE_Combat_Object*)object)->master_obj)->weapon->type, ((RGE_Master_Combat_Object*)((RGE_Combat_Object*)object)->master_obj)->weapon->value);
                     strcat_s(str, 1024, buf);
                 }
             }

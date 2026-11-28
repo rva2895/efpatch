@@ -88,7 +88,7 @@ void editReloadCooldownPercent(RGE_Static_Object* unit, float val, int action)
     if (unit->master_obj->master_type >= 50)
     {
         RGE_Combat_Object* combat_obj = (RGE_Combat_Object*)unit;
-        editVal(&combat_obj->attack_timer, val * combat_obj->master_obj->speed_of_attack / 100.0f, false, 0, action);
+        editVal(&combat_obj->attack_timer, val * ((RGE_Master_Combat_Object*)combat_obj->master_obj)->speed_of_attack / 100.0f, false, 0, action);
     }
 }
 
