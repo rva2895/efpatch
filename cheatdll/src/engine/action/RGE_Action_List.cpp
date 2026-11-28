@@ -56,7 +56,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
         __try
         {
             if (allocated)
-                result = (RGE_Action*)RGE_Action_Explore__RGE_Action_Explore(allocated, this_->obj, task, target_x, target_y, target_z);   // asm 0x4069B3 (:35)
+                result = (RGE_Action*)RGE_Action_Explore__RGE_Action_Explore(allocated, (RGE_Action_Object*)this_->obj, task, target_x, target_y, target_z);   // asm 0x4069B3 (:35)
         }
         __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)   // the SEH fold: the unwind chunk @0x6408C0
         {
@@ -71,7 +71,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
             __try
             {
                 if (allocated)
-                    result = (RGE_Action*)RGE_Action_Gather__RGE_Action_Gather(allocated, this_->obj, task, target_obj);   // asm 0x4069E7
+                    result = (RGE_Action*)RGE_Action_Gather__RGE_Action_Gather(allocated, (RGE_Action_Object*)this_->obj, task, target_obj);   // asm 0x4069E7
             }
             __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
             {
@@ -83,7 +83,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
             __try
             {
                 if (allocated)
-                    result = (RGE_Action*)RGE_Action_Gather__RGE_Action_Gather2(allocated, this_->obj, task, target_x, target_y, target_z);   // asm 0x406A1C (:42)
+                    result = (RGE_Action*)RGE_Action_Gather__RGE_Action_Gather2(allocated, (RGE_Action_Object*)this_->obj, task, target_x, target_y, target_z);   // asm 0x406A1C (:42)
             }
             __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
             {
@@ -108,7 +108,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
             __try
             {
                 if (allocated)
-                    result = (RGE_Action*)RGE_Action_Attack__RGE_Action_Attack(allocated, this_->obj, target_obj, task->move_sprite, task->work_sprite, 0, task->work_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->minimum_weapon_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->missile_id, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->fire_missile_at_frame);   // asm 0x4068F8 (the three master fields @360/340/346 - the base-pointer renders resolved; the Action->Combat master cast, the verified ladder)
+                    result = (RGE_Action*)RGE_Action_Attack__RGE_Action_Attack(allocated, (RGE_Action_Object*)this_->obj, target_obj, task->move_sprite, task->work_sprite, 0, task->work_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->minimum_weapon_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->missile_id, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->fire_missile_at_frame);   // asm 0x4068F8 (the three master fields @360/340/346 - the base-pointer renders resolved; the Action->Combat master cast, the verified ladder)
             }
             __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
             {
@@ -121,7 +121,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
         __try
         {
             if (allocated2)
-                result = (RGE_Action*)RGE_Action_Attack__RGE_Action_Attack2(allocated2, this_->obj, target_x, target_y, target_z, task->move_sprite, task->work_sprite, 0, task->work_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->minimum_weapon_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->missile_id, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->fire_missile_at_frame);   // asm 0x406975 (:8)
+                result = (RGE_Action*)RGE_Action_Attack__RGE_Action_Attack2(allocated2, (RGE_Action_Object*)this_->obj, target_x, target_y, target_z, task->move_sprite, task->work_sprite, 0, task->work_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->minimum_weapon_range, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->missile_id, ((RGE_Master_Combat_Object*)this_->obj->master_obj)->fire_missile_at_frame);   // asm 0x406975 (:8)
         }
         __except (operator_delete_internal(allocated2), EXCEPTION_CONTINUE_SEARCH)
         {
@@ -134,7 +134,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
         __try
         {
             if (allocated)
-                result = (RGE_Action*)RGE_Action_Bird__RGE_Action_Bird(allocated, this_->obj, task, target_x, target_y, target_z);   // asm 0x406852
+                result = (RGE_Action*)RGE_Action_Bird__RGE_Action_Bird(allocated, (RGE_Action_Object*)this_->obj, task, target_x, target_y, target_z);   // asm 0x406852
         }
         __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
         {
@@ -147,7 +147,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
         __try
         {
             if (allocated)
-                result = (RGE_Action*)RGE_Action_Guard__RGE_Action_Guard(allocated, this_->obj, target_obj);   // asm 0x406A87
+                result = (RGE_Action*)RGE_Action_Guard__RGE_Action_Guard(allocated, (RGE_Action_Object*)this_->obj, target_obj);   // asm 0x406A87
         }
         __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
         {
@@ -160,7 +160,7 @@ RGE_Action* __fastcall RGE_Action_List__create_task_action_new(
         __try
         {
             if (allocated)
-                result = (RGE_Action*)RGE_Action_Make__RGE_Action_Make(allocated, this_->obj, task);   // asm 0x406A5B
+                result = (RGE_Action*)RGE_Action_Make__RGE_Action_Make(allocated, (RGE_Action_Object*)this_->obj, task);   // asm 0x406A5B
         }
         __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)
         {

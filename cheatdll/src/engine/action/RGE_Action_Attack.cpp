@@ -347,7 +347,7 @@ void __fastcall RGE_Action_Attack__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));  // asm 0x401690-0x401692 (push 44h; call operator_new - the CRT wrapper)
             __try {
                 if (created)                                           // asm 0x40169E-0x4016A0
-                    RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj,   // asm 0x4016AE-0x4016C8 (the idb constant - HOOKED -> routes)
+                    RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj,   // asm 0x4016AE-0x4016C8 (the idb constant - HOOKED -> routes)
                         this_->lastTargetPositionX, this_->lastTargetPositionY, this_->lastTargetPositionZ,
                         this_->range, this_->move_sprite);
             }
@@ -356,7 +356,7 @@ void __fastcall RGE_Action_Attack__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));  // asm 0x4016D7-0x4016D9
             __try {
                 if (created)
-                    RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj,   // asm 0x4016F5-0x40170D (push 0 = range_in)
+                    RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj,   // asm 0x4016F5-0x40170D (push 0 = range_in)
                         this_->lastTargetPositionX, this_->lastTargetPositionY, this_->lastTargetPositionZ,
                         0.0f, this_->move_sprite);
             }
@@ -365,7 +365,7 @@ void __fastcall RGE_Action_Attack__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));  // asm 0x40171E-0x401720
             __try {
                 if (created)
-                    RGE_Action_Move_To__RGE_Action_Move_To2(created, this_->obj,  // asm 0x40173C-0x40174E (the idb constant - HOOKED -> routes)
+                    RGE_Action_Move_To__RGE_Action_Move_To2(created, (RGE_Action_Object*)this_->obj,  // asm 0x40173C-0x40174E (the idb constant - HOOKED -> routes)
                         (RGE_Static_Object *)this_->target_obj, this_->range, this_->move_sprite);
             }
             __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH) {}  // the var_4 state 2
@@ -373,7 +373,7 @@ void __fastcall RGE_Action_Attack__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));  // asm 0x401761-0x401763
             __try {
                 if (created)
-                    RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj,   // asm 0x40177B-0x401795
+                    RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj,   // asm 0x40177B-0x401795
                         this_->target_x, this_->target_y, this_->target_z,
                         this_->range, this_->move_sprite);
             }
@@ -382,7 +382,7 @@ void __fastcall RGE_Action_Attack__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));  // asm 0x4017A1-0x4017A3
             __try {
                 if (created)
-                    RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj,   // asm 0x4017BB-0x4017C3 -> jmp loc_4016FB (the SHARED lastTrio ctor)
+                    RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj,   // asm 0x4017BB-0x4017C3 -> jmp loc_4016FB (the SHARED lastTrio ctor)
                         this_->lastTargetPositionX, this_->lastTargetPositionY, this_->lastTargetPositionZ,
                         this_->range, this_->move_sprite);
             }
@@ -456,7 +456,7 @@ extern bool __fastcall is_not_expl(__int16 id);
 // .c at :45892-46289; the walks in this conversation pin every gate).
 unsigned __int8 __fastcall RGE_Action_Attack__update_new(RGE_Action_Attack* this_)
 {
-    RGE_Action_Object* obj = this_->obj;                               // asm 0x401977 (v2)
+    RGE_Action_Object_idb* obj = this_->obj;                               // asm 0x401977 (v2)
     this_->timer = (float)((double)obj->owner->world->world_time_delta_seconds + (double)this_->timer);  // asm 0x40198D-0x401996 (fld [edx+0A8h] = world_time_delta_seconds; fadd [esi+2Ch]; fstp - ONE m32 rounding; the flags persist across the x87 block)
     if (this_->target_obj && this_->targetID == -1)                    // asm 0x401988-0x40199E (the cmp flags persisting)
         this_->target_obj = 0;                                         // asm 0x4019A0

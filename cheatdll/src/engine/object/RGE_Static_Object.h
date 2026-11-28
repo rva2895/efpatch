@@ -42,6 +42,9 @@
 
 #include <stddef.h>
 
+class RGE_Action_Object;
+class RGE_Player;
+
 class RGE_Static_Object
 {
 public:
@@ -208,7 +211,13 @@ public:
     // slot 70 [0x00422A60]  impl: OUR HOOK
     virtual unsigned __int8 move_to(RGE_Static_Object *, float, float, float);
     // slot 71 [0x00422A70]  impl: the forwarder target: nullsub_16 (retn 14h)
-    virtual void work(RGE_Static_Object *, float, float, float);
+    //   THE 5-PARAM AMENDMENT (the Action-conversion finding, 2026-11-28): the idb Static
+    //   Vtbl member's 4-param typing is the artifact (the is_powered/set_object_state class);
+    //   the binary nullsub_16 = retn 14h = FIVE stack dwords, and the Action tier's real
+    //   5-param work override (the binary Action slot-71 = the 5-param proc @0x409270)
+    //   requires the 5-param base for the override to land at slot 71. The 4-param form
+    //   shipped a latent 4-byte stack corruption on every slot-71 dispatch.
+    virtual void work(RGE_Static_Object *, float, float, float, int);
     // slot 72 [0x004BF920]  impl: the forwarder target: nullsub_7 (retn)
     virtual void stop();
     // slot 73 [0x00408B50]  impl: the forwarder target: nullsub_14 (retn 4)

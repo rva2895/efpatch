@@ -127,8 +127,8 @@ static void (__thiscall *const rso_nullsub_1)(RGE_Static_Object*, int, unsigned 
     (void (__thiscall *)(RGE_Static_Object*, int, unsigned __int8))0x00408FC0;
 
 // nullsub_16 @0x00422A70 (retn 14h) - the shared empty default (slots 71)
-static void (__thiscall *const rso_nullsub_16)(RGE_Static_Object*, RGE_Static_Object *, float, float, float) =
-    (void (__thiscall *)(RGE_Static_Object*, RGE_Static_Object *, float, float, float))0x00422A70;
+static void (__thiscall *const rso_nullsub_16)(RGE_Static_Object*, RGE_Static_Object *, float, float, float, int) =
+    (void (__thiscall *)(RGE_Static_Object*, RGE_Static_Object *, float, float, float, int))0x00422A70;
 
 // nullsub_7 @0x004BF920 (retn) - the shared empty default (slots 72,74,75,152,153,179,193)
 static void (__thiscall *const rso_nullsub_7)(RGE_Static_Object*) =
@@ -5994,9 +5994,11 @@ int RGE_Static_Object::canRepair()
 void RGE_Static_Object::notify_of_relation(int a1, unsigned __int8 a2)
 { rso_nullsub_1(this, a1, a2); }
 
-// slot 71 -> nullsub_16 @0x00422A70 (retn 14h)
-void RGE_Static_Object::work(RGE_Static_Object * a1, float a2, float a3, float a4)
-{ rso_nullsub_16(this, a1, a2, a3, a4); }
+// slot 71 -> nullsub_16 @0x00422A70 (retn 14h - FIVE stack dwords; the 5-param
+// amendment per the Action-conversion finding - the 4-param form popped 4 bytes
+// short on every dispatch)
+void RGE_Static_Object::work(RGE_Static_Object * a1, float a2, float a3, float a4, int a5)
+{ rso_nullsub_16(this, a1, a2, a3, a4, a5); }
 
 // slot 72 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::stop()

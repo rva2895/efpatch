@@ -135,7 +135,7 @@ void __fastcall RGE_Action_Explore__set_state_new(
         __try
         {
             if (created)                                          // asm 0x403EC0
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, move_sprite);   // asm 0x403EE1 (:100 - the idb constant, HOOKED -> routes; range = 0.0)
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, move_sprite);   // asm 0x403EE1 (:100 - the idb constant, HOOKED -> routes; range = 0.0)
         }
         __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH)   // the allocation-unwind fold: the chunk @0x640790
         {
@@ -198,7 +198,7 @@ unsigned __int8 __fastcall RGE_Action_Explore__update_new(
     }
     case RGE_ACTION_STATE_FAILED:                                 // 13 -> loc_403F7A
     {
-        RGE_Action_Object* obj = this_->obj;
+        RGE_Action_Object_idb* obj = this_->obj;
         UnitAIModule* ai = RGE_Static_Object__unitAI((RGE_Static_Object*)obj);   // asm 0x403F91 (:261 - the derived->ancestor cast)
         int current = UnitAIModule__currentAction(ai);            // asm 0x403F98 (:5586 @0x5F4D70 - CALLED UNCONDITIONALLY, the possibly-null unitAI = the original's own shape - NO invented null check)
         obj->vfptr->notify(obj, obj->id, obj->id, 505, current, 0, 0);   // asm 0x403FA7 (slot 120 = +0x1E0; 0x1F9 = 505; p1 = the current action code)

@@ -738,7 +738,7 @@ void __stdcall on_check_ownership_log(RGE_Action* action, RGE_Player* player)
     int m = wt % 60;
     int h = wt / 60;
 
-    RGE_Action_Object* obj = action->obj;
+    RGE_Action_Object* obj = (RGE_Action_Object*)action->obj;
     if (obj && obj->id == ID_TO_WATCH)
         log(" [T = %01d:%02d:%02d.%03d] ==> check_ownership: player = %d", h, m, s, ms, player->id);
 }
@@ -769,7 +769,7 @@ void __stdcall on_update_log(RGE_Action* action)
     int m = wt % 60;
     int h = wt / 60;
 
-    RGE_Action_Object* obj = action->obj;
+    RGE_Action_Object* obj = (RGE_Action_Object*)action->obj;
     if (obj && obj->id == ID_TO_WATCH)
         log(" [T = %01d:%02d:%02d.%03d] => update (%d): curr_state = %d", h, m, s, ms, action->action_type, action->state);
 }
@@ -808,7 +808,7 @@ void __stdcall on_action_list_update_log(RGE_Action_List* action_list)
     int m = wt % 60;
     int h = wt / 60;
 
-    RGE_Action_Object* obj = action_list->obj;
+    RGE_Action_Object* obj = (RGE_Action_Object*)action_list->obj;
     if (obj && obj->id == ID_TO_WATCH)
     {
         char b[0x100];

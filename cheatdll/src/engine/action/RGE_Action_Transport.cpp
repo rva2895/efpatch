@@ -130,7 +130,7 @@ void __fastcall RGE_Action_Transport__set_state_new(
         {
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x40A07C (push 44h = 68 walked)
             if (created)                                          // asm 0x40A08A
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, this_->task->move_sprite);   // asm 0x40A0B6 (the range = flt_6552F0 = 0.3f BINARY-VERIFIED)
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, this_->task->move_sprite);   // asm 0x40A0B6 (the range = flt_6552F0 = 0.3f BINARY-VERIFIED)
         }
         else if (((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj))   // asm 0x40A0C9 (slot 30 = +0x78 = 120 decimal; the member this_ = RGE_Master_Action_Object* - the IDB's inherited-slot typing; the layout-safe Action-master cast)
         {
@@ -139,7 +139,7 @@ void __fastcall RGE_Action_Transport__set_state_new(
             if (created)                                          // asm 0x40A0E0
             {
                 RGE_Sprite* sprite = ((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x40A0F5 (the SECOND call = the fetch)
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110
             }
         }
         else
@@ -149,7 +149,7 @@ void __fastcall RGE_Action_Transport__set_state_new(
             if (created)                                          // asm 0x40A125
             {
                 RGE_Sprite* sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x40A13A (slot 1 = +0x4)
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110 (the shared ctor tail)
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110 (the shared ctor tail)
             }
         }
         if (!created)                                             // asm 0x40A14B

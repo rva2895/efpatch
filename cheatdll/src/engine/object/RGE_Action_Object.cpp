@@ -1,10 +1,7 @@
 #include "stdafx.h"
+#include <new>
 #include "RGE_Master_Static_Object.h"
 #include "RGE_Action_Types.h"
-
-// .rdata vftable of RGE_Action_Object (lst :986405)
-static RGE_Action_ObjectVtbl* const rge_action_object_vftable =
-    (RGE_Action_ObjectVtbl*)0x00654E54;
 
 // Replacement for RGE_Action_Object::RGE_Action_Object (runtime ctor).
 // Original: @ 0x00408980 (idb_functions.h:107). Range [0x408980, 0x408A2B)
@@ -23,33 +20,19 @@ static RGE_Action_ObjectVtbl* const rge_action_object_vftable =
 // SEH fold: chunk 0x640A30 = mov ecx, [ebp-10h] / jmp RGE_Moving_Object__
 // destructor (0x4A0800 - HOOKED -> routes into RGE_Moving_Object__
 // destructor_new; the IMMEDIATE base level - runtime ladder evidence).
-RGE_Action_Object* __fastcall RGE_Action_Object__RGE_Action_Object_new(
-    RGE_Action_Object* this_, DWORD dummy,
-    RGE_Master_Action_Object* tobj, RGE_Player* obj_owner,
-    float x, float y, float z, int do_setup)
+RGE_Action_Object::RGE_Action_Object(
+    RGE_Master_Action_Object* tobj, RGE_Player* obj_owner, float x, float y, float z, int do_setup)
+    : RGE_Moving_Object((RGE_Master_Moving_Object*)tobj, (RGE_Player*)obj_owner, x, y, z, 0)
 {
-    RGE_Action_Object* result = this_;
-    __try
+    if (do_setup != 0)
     {
-        RGE_Moving_Object__RGE_Moving_Object(
-            (RGE_Moving_Object*)this_, (RGE_Master_Moving_Object*)tobj, obj_owner, x, y, z, 0);
-        this_->vfptr = rge_action_object_vftable;                    // asm 0x4089D0
-        if (do_setup != 0)
-        {
-            RGE_Moving_Object__setup(
-                (RGE_Moving_Object*)this_, (RGE_Master_Moving_Object*)tobj, obj_owner, x, y, z);
-            this_->type = RGE_MASTER_TYPE_ACTION;                                        // asm 0x4089F0 - runtime tier mirror
-            this_->waiting = 0;                                      // asm 0x4089F4
-            this_->actions = this_->vfptr->create_action_list(this_);   // slot +0x3B0 (asm 0x4089FB)
-            this_->command_flag = 0;                                 // asm 0x408A07
-            this_->Selected_Group_Info = 0;                          // asm 0x408A0E (word)
-        }
-        result = this_;
+        RGE_Moving_Object::setup((RGE_Master_Moving_Object*)tobj, obj_owner, x, y, z);
+        this->type = RGE_MASTER_TYPE_ACTION;                                        // asm 0x4089F0 - runtime tier mirror
+        this->waiting = 0;                                      // asm 0x4089F4
+        this->actions = create_action_list();   // slot +0x3B0 (asm 0x4089FB)
+        this->command_flag = 0;                                 // asm 0x408A07
+        this->Selected_Group_Info = 0;                          // asm 0x408A0E (word)
     }
-    __except (RGE_Moving_Object__destructor((RGE_Moving_Object*)this_), EXCEPTION_CONTINUE_SEARCH)   // SEH chunk 0x640A30
-    {
-    }
-    return result;
 }
 
 // Replacement for RGE_Action_Object::vector_deleting_destructor.
@@ -59,13 +42,13 @@ RGE_Action_Object* __fastcall RGE_Action_Object__RGE_Action_Object_new(
 // the direct call routes into RGE_Action_Object__destructor_new per the
 // hook-routing ruling), then flags & 1 -> operator_delete, return this.
 // No SEH (plain function, push esi only).
-void* __fastcall RGE_Action_Object__vector_deleting_destructor_new(
-    RGE_Action_Object* this_, DWORD dummy, unsigned int flags)
+void* RGE_Action_Object::vector_deleting_destructor(unsigned int flags)
 {
-    RGE_Action_Object__destructor(this_);
+
+    this->~RGE_Action_Object();
     if (flags & 1)
-        operator_delete_internal(this_);
-    return this_;
+        operator_delete_internal(this);
+    return this;
 }
 
 // Replacement for RGE_Action_Object::RGE_Action_Object_read (runtime
@@ -83,30 +66,20 @@ void* __fastcall RGE_Action_Object__vector_deleting_destructor_new(
 // 0x4063B0). All read widths sizeof-exact.
 // SEH fold: chunk 0x640A50 -> RGE_Moving_Object__destructor (HOOKED,
 // routes) - the immediate base level.
-RGE_Action_Object* __fastcall RGE_Action_Object__RGE_Action_Object_read_new(
-    RGE_Action_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld, int do_setup)
+RGE_Action_Object::RGE_Action_Object(
+    int infile, RGE_Game_World* gworld, int do_setup)
+    : RGE_Moving_Object(infile, gworld, 0)
 {
-    RGE_Action_Object* result = this_;
-    __try
+    if (do_setup != 0)
     {
-        RGE_Moving_Object__RGE_Moving_Object_read((RGE_Moving_Object*)this_, infile, gworld, 0);
-        this_->vfptr = rge_action_object_vftable;                    // asm 0x408CAE
-        if (do_setup != 0)
-        {
-            RGE_Moving_Object__setup_read((RGE_Moving_Object*)this_, infile, gworld);
-            this_->type = RGE_MASTER_TYPE_ACTION;                                        // asm 0x408CC9 - runtime tier mirror
-            rge_read(infile, &this_->waiting, sizeof(this_->waiting));                        // asm 0x408CCD (1)
-            rge_read(infile, &this_->command_flag, sizeof(this_->command_flag));              // asm 0x408CDC (1)
-            rge_read(infile, &this_->Selected_Group_Info, sizeof(this_->Selected_Group_Info)); // asm 0x408CEB (2)
-            this_->actions = this_->vfptr->create_action_list(this_);   // asm 0x408CF4 (slot +0x3B0)
-            RGE_Action_List__load(this_->actions, infile);              // asm 0x408D03 (:59)
-        }
-        result = this_;
+        RGE_Moving_Object::setup_read(infile, gworld);
+        this->type = RGE_MASTER_TYPE_ACTION;                                        // asm 0x408CC9 - runtime tier mirror
+        rge_read(infile, &this->waiting, sizeof(this->waiting));                        // asm 0x408CCD (1)
+        rge_read(infile, &this->command_flag, sizeof(this->command_flag));              // asm 0x408CDC (1)
+        rge_read(infile, &this->Selected_Group_Info, sizeof(this->Selected_Group_Info)); // asm 0x408CEB (2)
+        this->actions = create_action_list();   // asm 0x408CF4 (slot +0x3B0)
+        RGE_Action_List__load(this->actions, infile);              // asm 0x408D03 (:59)
     }
-    __except (RGE_Moving_Object__destructor((RGE_Moving_Object*)this_), EXCEPTION_CONTINUE_SEARCH)   // SEH chunk 0x640A50
-    {
-    }
-    return result;
 }
 
 // Replacement for RGE_Action_Object::destructor. Original: @ 0x00408D20
@@ -122,21 +95,14 @@ RGE_Action_Object* __fastcall RGE_Action_Object__RGE_Action_Object_read_new(
 // SEH fold: chunk 0x640A70 -> RGE_Moving_Object__destructor (HOOKED,
 // routes) - the throw-during-destruction unwind runs the FULL base
 // destructor, immediate base level.
-void __fastcall RGE_Action_Object__destructor_new(RGE_Action_Object* this_, DWORD dummy)
+RGE_Action_Object::~RGE_Action_Object()
 {
-    __try
+    if (this->actions != 0)                                     // asm 0x408D43-0x408D53
     {
-        this_->vfptr = rge_action_object_vftable;                    // asm 0x408D3D
-        if (this_->actions != 0)                                     // asm 0x408D43-0x408D53
-        {
-            this_->actions->vfptr->__vecDelDtor(this_->actions, 1);  // asm 0x408D55-0x408D59 (slot 0)
-            this_->actions = 0;                                      // asm 0x408D5B
-        }
-        RGE_Moving_Object__destructor((RGE_Moving_Object*)this_);    // asm 0x408D6F - HOOKED, routes
+        this->actions->vfptr->__vecDelDtor(this->actions, 1);  // asm 0x408D55-0x408D59 (slot 0)
+        this->actions = 0;                                      // asm 0x408D5B
     }
-    __except (RGE_Moving_Object__destructor((RGE_Moving_Object*)this_), EXCEPTION_CONTINUE_SEARCH)   // SEH chunk 0x640A70
-    {
-    }
+    RGE_Moving_Object::~RGE_Moving_Object();    // asm 0x408D6F - HOOKED, routes
 }
 
 // Replacement for RGE_Action_Object::recycle_out_of_game. Original:
@@ -150,11 +116,12 @@ void __fastcall RGE_Action_Object__destructor_new(RGE_Action_Object* this_, DWOR
 // object itself stays allocated, faithful), then RGE_Static_Object__
 // recycle_out_of_game (:3802, 0x54C0A0 - HOOKED -> routes). NO actions = 0
 // store, NO SEH (plain function, push esi only).
-void __fastcall RGE_Action_Object__recycle_out_of_game_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::recycle_out_of_game()
 {
-    if (this_->actions != 0)                                         // asm 0x408D93-0x408D9B
-        RGE_Action_List__delete_list(this_->actions);                // asm 0x408D9D (:62)
-    RGE_Static_Object__recycle_out_of_game((RGE_Static_Object*)this_);   // asm 0x408DA4 - HOOKED, routes
+
+    if (this->actions != 0)                                         // asm 0x408D93-0x408D9B
+        RGE_Action_List__delete_list(this->actions);                // asm 0x408D9D (:62)
+    RGE_Static_Object::recycle_out_of_game();   // asm 0x408DA4 - HOOKED, routes
 }
 
 // Replacement for RGE_Action_Object::recycle_in_to_game. Original:
@@ -165,13 +132,11 @@ void __fastcall RGE_Action_Object__recycle_out_of_game_new(RGE_Action_Object* th
 // Decode (asm 0x408DB0-0x408DDB): base runtime Moving recycle_in_to_game
 // (:2126, 0x4A0850 - NOT hooked, executes the original), then
 // waiting @+0x140 = 0 (asm 0x408DD3). NO SEH.
-void __fastcall RGE_Action_Object__recycle_in_to_game_new(
-    RGE_Action_Object* this_, DWORD dummy,
-    RGE_Master_Static_Object* tobj, RGE_Player* obj_owner,
-    float x, float y, float z)
+void RGE_Action_Object::recycle_in_to_game(RGE_Master_Static_Object* tobj, RGE_Player* obj_owner, float x, float y, float z)
 {
-    RGE_Moving_Object__recycle_in_to_game((RGE_Moving_Object*)this_, tobj, obj_owner, x, y, z);
-    this_->waiting = 0;                                              // asm 0x408DD3
+
+    RGE_Moving_Object::recycle_in_to_game(tobj, obj_owner, x, y, z);
+    this->waiting = 0;                                              // asm 0x408DD3
 }
 
 // ============ RUNTIME METHODS (batch M2) ============
@@ -179,9 +144,10 @@ void __fastcall RGE_Action_Object__recycle_in_to_game_new(
 // Replacement for RGE_Action_Object::get_Selected_Groups. Original:
 // @ 0x00408C30 (idb_functions.h:117). Decode (.c:51455-51457):
 // return Selected_Group_Info (__int16 @+0x142 = 322).
-__int16 __fastcall RGE_Action_Object__get_Selected_Groups_new(RGE_Action_Object* this_, DWORD dummy)
+__int16 RGE_Action_Object::get_Selected_Groups()
 {
-    return this_->Selected_Group_Info;
+
+    return this->Selected_Group_Info;
 }
 
 // Replacement for RGE_Static_Object::set_Selected_Groups (the IDA
@@ -190,10 +156,10 @@ __int16 __fastcall RGE_Action_Object__get_Selected_Groups_new(RGE_Action_Object*
 // the vftable slot served is the Action tier's). Original:
 // @ 0x00408C40. Range [0x408C40, 0x408C50). Decode (.c:51461-51463):
 // Selected_Group_Info @+0x142 (322) = new_groups.
-void __fastcall RGE_Static_Object__set_Selected_Groups_new(
-    RGE_Action_Object* this_, DWORD dummy, __int16 new_groups)
+void RGE_Action_Object::set_Selected_Groups(__int16 new_groups)
 {
-    this_->Selected_Group_Info = new_groups;
+
+    this->Selected_Group_Info = new_groups;
 }
 
 // ============ RUNTIME METHODS (batch A1) ============
@@ -214,10 +180,11 @@ void __fastcall RGE_Static_Object__set_Selected_Groups_new(
 // Decode (asm 0x408F10-0x408F23): base runtime Static rehook (idb constant
 // :3827 @0x0054F4B0 - UNHOOKED, executes the original), then the Action
 // extension rehook.
-void __fastcall RGE_Action_Object__rehook_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::rehook()
 {
-    RGE_Static_Object__rehook((RGE_Static_Object*)this_);        // asm 0x408F13
-    RGE_Action_List__rehook(this_->actions);                     // asm 0x408F1E (:60); actions @+0x13C
+
+    RGE_Static_Object::rehook();        // asm 0x408F13
+    RGE_Action_List__rehook(this->actions);                     // asm 0x408F1E (:60); actions @+0x13C
 }
 
 // Replacement for RGE_Action_Object::transform. Original: @ 0x00408F80
@@ -232,11 +199,11 @@ void __fastcall RGE_Action_Object__rehook_new(RGE_Action_Object* this_, DWORD du
 // RGE_Moving_Object__transform_new per the hook-routing ruling), then
 // RGE_Action_List__delete_list (delete_list, NOT the deleting destructor -
 // the list object itself stays allocated; faithful to asm 0x408F93).
-void __fastcall RGE_Action_Object__transform_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Static_Object* obj)
+void RGE_Action_Object::transform(RGE_Master_Static_Object* obj)
 {
-    RGE_Moving_Object__transform((RGE_Moving_Object*)this_, obj);   // asm 0x408F88 - HOOKED, routes
-    RGE_Action_List__delete_list(this_->actions);                   // asm 0x408F93 (:62)
+
+    RGE_Moving_Object::transform(obj);   // asm 0x408F88 - HOOKED, routes
+    RGE_Action_List__delete_list(this->actions);                   // asm 0x408F93 (:62)
 }
 
 // Replacement for RGE_Action_Object::destroy_obj. Original: @ 0x00408FA0
@@ -249,10 +216,11 @@ void __fastcall RGE_Action_Object__transform_new(
 // Decode (asm 0x408FA0-0x408FB5): delete_list then base
 // RGE_Static_Object__destroy_obj (idb constant :3843 @0x005506B0 - UNHOOKED,
 // executes the original). NO actions = 0 store (faithful).
-void __fastcall RGE_Action_Object__destroy_obj_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::destroy_obj()
 {
-    RGE_Action_List__delete_list(this_->actions);                // asm 0x408FA9 (:62)
-    RGE_Static_Object__destroy_obj((RGE_Static_Object*)this_);   // asm 0x408FB0 - UNHOOKED, original
+
+    RGE_Action_List__delete_list(this->actions);                // asm 0x408FA9 (:62)
+    RGE_Static_Object::destroy_obj();   // asm 0x408FB0 - UNHOOKED, original
 }
 
 // Replacement for RGE_Action_Object::set_action. Original: @ 0x004097E0
@@ -264,11 +232,11 @@ void __fastcall RGE_Action_Object__destroy_obj_new(RGE_Action_Object* this_, DWO
 // Join inventory: jz target locret_4097F4 has 2 inbound (jz 0x4097E6 + call
 // fall-through); the joined block is only the retn - covered by the guard +
 // implicit return.
-void __fastcall RGE_Action_Object__set_action_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+void RGE_Action_Object::set_action(RGE_Action* action)
 {
+
     if (action)                                                  // asm 0x4097E4-0x4097E6
-        RGE_Action_List__add_action(this_->actions, action);     // asm 0x4097EF (:67)
+        RGE_Action_List__add_action(this->actions, action);     // asm 0x4097EF (:67)
 }
 
 // Replacement for RGE_Action_Object::set_end_action. Original: @ 0x00409830
@@ -278,11 +246,11 @@ void __fastcall RGE_Action_Object__set_action_new(
 // queue drains; null action ignored). Same shape as set_action with
 // add_action_at_end (:68 @0x00406C40 - UNHOOKED); join inventory identical
 // (locret_409844, 2 inbound, joined block = the retn).
-void __fastcall RGE_Action_Object__set_end_action_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+void RGE_Action_Object::set_end_action(RGE_Action* action)
 {
+
     if (action)                                                  // asm 0x409834-0x409836
-        RGE_Action_List__add_action_at_end(this_->actions, action);   // asm 0x40983F (:68)
+        RGE_Action_List__add_action_at_end(this->actions, action);   // asm 0x40983F (:68)
 }
 
 // Replacement for RGE_Action_Object::have_action. Original: @ 0x00409970
@@ -294,9 +262,10 @@ void __fastcall RGE_Action_Object__set_end_action_new(
 // @0x00406D90, u8 return) called with NO null guard on the list (the asm
 // passes this->actions unconditionally - faithful), then test al,al /
 // setnz al = the != 0 normalization. Single exit (retn @lst :16375).
-unsigned __int8 __fastcall RGE_Action_Object__have_action_new(RGE_Action_Object* this_, DWORD dummy)
+unsigned __int8 RGE_Action_Object::have_action()
 {
-    return RGE_Action_List__have_action(this_->actions) != 0;    // asm 0x409976-0x40997D
+
+    return RGE_Action_List__have_action(this->actions) != 0;    // asm 0x409976-0x40997D
 }
 
 // Replacement for RGE_Action_Object::gameActionType. Original: @ 0x00409990
@@ -309,9 +278,10 @@ unsigned __int8 __fastcall RGE_Action_Object__have_action_new(RGE_Action_Object*
 // (__int16 @+4, idb_types.h:15022) sign-extended (movsx word ptr [eax+4]
 // @0x4099A3). Exit paths: 2 asm returns -> the single ternary return maps
 // both. loc_4099A3 has 1 inbound (jnz 0x40999D) - not a join.
-int __fastcall RGE_Action_Object__gameActionType_new(RGE_Action_Object* this_, DWORD dummy)
+int RGE_Action_Object::gameActionType()
 {
-    RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x409996
+
+    RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x409996
     return action ? action->action_type : -1;                           // asm 0x40999B-0x4099A6
 }
 
@@ -325,9 +295,10 @@ int __fastcall RGE_Action_Object__gameActionType_new(RGE_Action_Object* this_, D
 // jmp dword ptr [edx+50h] @0x409A53 - the compiler's tail-call form; the
 // named dispatch is the mandated form per VIRTUAL-DISPATCH FIDELITY).
 // loc_409A56 has 1 inbound (jz 0x409A4D) - not a join.
-RGE_Static_Object* __fastcall RGE_Action_Object__get_target_obj_new(RGE_Action_Object* this_, DWORD dummy)
+RGE_Static_Object* RGE_Action_Object::get_target_obj()
 {
-    RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x409A46
+
+    RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x409A46
     if (!action)                                                        // asm 0x409A4B-0x409A4D
         return 0;                                                       // asm 0x409A56-0x409A58
     return (RGE_Static_Object *)action->vfptr->get_target_obj(action);                       // asm 0x409A4F-0x409A53 (slot +0x50)
@@ -348,9 +319,10 @@ RGE_Static_Object* __fastcall RGE_Action_Object__get_target_obj_new(RGE_Action_O
 // widening is exact (fld m32 == cvtps2pd - rule (h) satisfied, prototype
 // already double). x87 audit: the only x87 site in the batch; no macros
 // required. /Fa gate check: cvtss2sd expected, no ss-op chain feeding it.
-double __fastcall RGE_Action_Object__searchRadius_new(RGE_Action_Object* this_, DWORD dummy)
+double RGE_Action_Object::searchRadius()
 {
-    return this_->master_obj->search_radius;                     // asm 0x409B73 (fld [eax+10Ch])
+
+    return ((RGE_Master_Action_Object*)this->master_obj)->search_radius;                     // asm 0x409B73 (fld [eax+10Ch])
 }
 
 // Replacement for RGE_Action_Object::hasActionOfType. Original:
@@ -363,12 +335,12 @@ double __fastcall RGE_Action_Object__searchRadius_new(RGE_Action_Object* this_, 
 // RGE_Action_List__have_action2 (:73 @0x00406DA0, int return). Exit paths:
 // 2 asm returns (retn 4 @0x409BE4; xor/retn 4 @0x409BE7-0x409BE9) -> the
 // written early-return + tail return map both. loc_409BE7 has 1 inbound.
-int __fastcall RGE_Action_Object__hasActionOfType_new(
-    RGE_Action_Object* this_, DWORD dummy, int type)
+int RGE_Action_Object::hasActionOfType(int type)
 {
-    if (!this_->actions)                                         // asm 0x409BD6-0x409BD8
+
+    if (!this->actions)                                         // asm 0x409BD6-0x409BD8
         return 0;                                                // asm 0x409BE7-0x409BE9
-    return RGE_Action_List__have_action2(this_->actions, type);  // asm 0x409BDF (:73)
+    return RGE_Action_List__have_action2(this->actions, type);  // asm 0x409BDF (:73)
 }
 
 // ============ RUNTIME METHODS (batch A2) ============
@@ -386,12 +358,12 @@ int __fastcall RGE_Action_Object__hasActionOfType_new(
 // UNHOOKED). Join inventory: loc_409822 has 2 inbound (jz 0x409814 + call
 // fall-through); the joined block is only pop/retn - covered by the guard
 // + implicit return.
-void __fastcall RGE_Action_Object__set_only_action_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+void RGE_Action_Object::set_only_action(RGE_Action* action)
 {
-    RGE_Action_List__delete_list(this_->actions);                // asm 0x409809 (:62)
+
+    RGE_Action_List__delete_list(this->actions);                // asm 0x409809 (:62)
     if (action)                                                  // asm 0x409812-0x409814
-        RGE_Action_List__add_action(this_->actions, action);     // asm 0x40981D (:67)
+        RGE_Action_List__add_action(this->actions, action);     // asm 0x40981D (:67)
 }
 
 // Replacement for RGE_Action_Object::stop. Original: @ 0x00409850
@@ -405,10 +377,11 @@ void __fastcall RGE_Action_Object__set_only_action_new(
 // (:62). Join inventory: loc_40986D has 2 inbound (jnz 0x409860 + call
 // fall-through); joined block = pop/retn - covered by the single guard
 // form.
-void __fastcall RGE_Action_Object__stop_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::stop()
 {
-    if (!RGE_Action_List__action_stop(this_->actions))           // asm 0x409859-0x409860 (:75)
-        RGE_Action_List__delete_list(this_->actions);            // asm 0x409868 (:62)
+
+    if (!RGE_Action_List__action_stop(this->actions))           // asm 0x409859-0x409860 (:75)
+        RGE_Action_List__delete_list(this->actions);            // asm 0x409868 (:62)
 }
 
 // Replacement for RGE_Action_Object::change_ownership. Original:
@@ -424,12 +397,12 @@ void __fastcall RGE_Action_Object__stop_new(RGE_Action_Object* this_, DWORD dumm
 // NAMED virtual dispatch vfptr->set_only_action (slot 231 = +0x39C;
 // line-arith 11829-11598 = 231; asm 0x40992D call [edx+39Ch], argument 0).
 // No jcc in the range - straight-line.
-void __fastcall RGE_Action_Object__change_ownership_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Player* new_owner)
+void RGE_Action_Object::change_ownership(RGE_Player* new_owner)
 {
-    this_->vfptr->stop(this_);                                   // asm 0x409913-0x409915 (slot +0x120)
-    RGE_Static_Object__change_ownership((RGE_Static_Object*)this_, new_owner);   // asm 0x409922 - UNHOOKED, original
-    this_->vfptr->set_only_action(this_, 0);                     // asm 0x409927-0x40992D (slot +0x39C)
+
+    stop();                                   // asm 0x409913-0x409915 (slot +0x120)
+    RGE_Static_Object::change_ownership(new_owner);   // asm 0x409922 - UNHOOKED, original
+    set_only_action(0);                     // asm 0x409927-0x40992D (slot +0x39C)
 }
 
 // Replacement for RGE_Action_Object::copy_obj. Original: @ 0x00409940
@@ -455,12 +428,12 @@ void __fastcall RGE_Action_Object__change_ownership_new(
 // the consumer 0x406EF0 forwards source to the queued actions' copy_obj,
 // which read Action-tier task-template fields), and IDA's own rendering
 // of this site performs the same cast.
-void __fastcall RGE_Action_Object__copy_obj_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Static_Object* source)
+void RGE_Action_Object::copy_obj(RGE_Master_Static_Object* source)
 {
-    this_->actions->vfptr->copy_obj(this_->actions,
+
+    this->actions->vfptr->copy_obj(this->actions,
         (RGE_Master_Action_Object*)source);                      // asm 0x40994E-0x409951 (slot +0x18)
-    RGE_Moving_Object__copy_obj((RGE_Moving_Object*)this_, source);   // asm 0x409957 - HOOKED, routes
+    RGE_Moving_Object::copy_obj(source);   // asm 0x409957 - HOOKED, routes
 }
 
 // Replacement for RGE_Action_Object::actionState. Original: @ 0x00409B40
@@ -475,10 +448,11 @@ void __fastcall RGE_Action_Object__copy_obj_new(
 // RGE_Action::state u8 @+0xC = 12 (idb_types.h:15024 region). Exit
 // paths: 2 asm returns (al=state @0x409B61; xor al/retn @0x409B62-0x409B65)
 // -> the written if/else maps both. loc_409B62: 1 inbound (no join).
-unsigned __int8 __fastcall RGE_Action_Object__actionState_new(RGE_Action_Object* this_, DWORD dummy)
+unsigned __int8 RGE_Action_Object::actionState()
 {
-    if (RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x409B49-0x409B50 (:72)
-        return RGE_Action_List__get_action(this_->actions)->state;   // asm 0x409B58-0x409B5D (:78; state @+0xC)
+
+    if (RGE_Action_List__have_action(this->actions) == 1)       // asm 0x409B49-0x409B50 (:72)
+        return RGE_Action_List__get_action(this->actions)->state;   // asm 0x409B58-0x409B5D (:78; state @+0xC)
     return 0;                                                    // asm 0x409B62-0x409B65
 }
 
@@ -494,11 +468,12 @@ unsigned __int8 __fastcall RGE_Action_Object__actionState_new(RGE_Action_Object*
 // sum -> eax. Join inventory: loc_409BA5 has 2 inbound (jz 0x409B8B + jz
 // 0x409B94); the joined block returns the seeded 0 - both written early
 // returns map it. Exit paths: 2 asm returns.
-int __fastcall RGE_Action_Object__get_action_checksum_new(RGE_Action_Object* this_, DWORD dummy)
+int RGE_Action_Object::get_action_checksum()
 {
-    if (!this_->actions)                                         // asm 0x409B89-0x409B8B
+
+    if (!this->actions)                                         // asm 0x409B89-0x409B8B
         return 0;
-    RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x409B8D (:78)
+    RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x409B8D (:78)
     if (!action)                                                 // asm 0x409B92-0x409B94
         return 0;                                                // asm 0x409BA5-0x409BA8
     return action->state + action->action_type;                  // asm 0x409B96-0x409BA4
@@ -514,11 +489,12 @@ int __fastcall RGE_Action_Object__get_action_checksum_new(RGE_Action_Object* thi
 // else action_type (movsx word [eax+4] @0x409BCB). Exit paths: 3 asm
 // returns -> the written early return + ternary map all three.
 // loc_409BBE / loc_409BCB: 1 inbound each (no joins).
-int __fastcall RGE_Action_Object__actionType_new(RGE_Action_Object* this_, DWORD dummy)
+int RGE_Action_Object::actionType()
 {
-    if (!this_->actions)                                         // asm 0x409BB6-0x409BB8
+
+    if (!this->actions)                                         // asm 0x409BB6-0x409BB8
         return -1;                                               // asm 0x409BBA-0x409BBD
-    RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x409BBE (:78)
+    RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x409BBE (:78)
     return action ? action->action_type : -1;                    // asm 0x409BC3-0x409BCF
 }
 
@@ -532,10 +508,10 @@ int __fastcall RGE_Action_Object__actionType_new(RGE_Action_Object* this_, DWORD
 // inventory: loc_409C10 has 2 inbound (jz 0x409BF8 + jz 0x409C06); the
 // joined block is the shared return-0 exit - covered by the &&
 // short-circuit form. Exit paths: 2 asm returns.
-int __fastcall RGE_Action_Object__hasSubActionOfType_new(
-    RGE_Action_Object* this_, DWORD dummy, int type)
+int RGE_Action_Object::hasSubActionOfType(int type)
 {
-    return this_->actions && RGE_Action_List__hasSubActionOfType(this_->actions, type);   // asm 0x409BF6-0x409C0D (:74)
+
+    return this->actions && RGE_Action_List__hasSubActionOfType(this->actions, type);   // asm 0x409BF6-0x409C0D (:74)
 }
 
 // Replacement for RGE_Action_Object::get_next_selected_group. Original:
@@ -555,11 +531,11 @@ int __fastcall RGE_Action_Object__hasSubActionOfType_new(
 // 0x409EC2 + loop-exit fall-through); locret_409ED7 gets the bit-set jz +
 // the xor fall-through - both covered by the written early returns + tail
 // return.
-int __fastcall RGE_Action_Object__get_next_selected_group_new(
-    RGE_Action_Object* this_, DWORD dummy, int starting_group)
+int RGE_Action_Object::get_next_selected_group(int starting_group)
 {
+
     int result = starting_group + 1;
-    int v3 = this_->Selected_Group_Info >> (starting_group + 1);   // asm 0x409EB4-0x409EC0 (movsx + sar)
+    int v3 = this->Selected_Group_Info >> (starting_group + 1);   // asm 0x409EB4-0x409EC0 (movsx + sar)
     if (!v3)                                                       // asm 0x409EC0-0x409EC2
         return 0;                                                  // asm 0x409ED5-0x409ED7
     while ((v3 & 1) != 1) {                                        // asm 0x409EC4-0x409ECC
@@ -582,9 +558,10 @@ int __fastcall RGE_Action_Object__get_next_selected_group_new(
 // .c gotos 0 - single-pass). Join inventory: locret_409EFE has 2 inbound
 // (jle + loop-exit fall-through); the joined block is the retn - covered
 // by the single tail return.
-int __fastcall RGE_Action_Object__get_num_Selected_groups_new(RGE_Action_Object* this_, DWORD dummy)
+int RGE_Action_Object::get_num_Selected_groups()
 {
-    int v1 = this_->Selected_Group_Info;                         // asm 0x409EE0 (movsx word [ecx+142h])
+
+    int v1 = this->Selected_Group_Info;                         // asm 0x409EE0 (movsx word [ecx+142h])
     int result = 0;
     while (v1 > 0) {                                             // asm 0x409EE9-0x409EEB (jle)
         if ((v1 & 1) == 1)                                       // asm 0x409EED-0x409EF5
@@ -616,10 +593,11 @@ int __fastcall RGE_Action_Object__get_num_Selected_groups_new(RGE_Action_Object*
 // RGE_Player* -> RGE_Static_Object* in the owner's 2026-11-22 IDB
 // regeneration (Information Request resolved; master impl 0x00488480
 // now renders obj->vfptr->gbg_get_civ_override(obj)).
-void __fastcall RGE_Action_Object__play_command_sound_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::play_command_sound()
 {
-    this_->master_obj->vfptr->play_command_sound(
-        this_->master_obj, (RGE_Static_Object_idb*)this_);           // asm 0x409613-0x409618 (slot +0x44)
+
+    this->master_obj->vfptr->play_command_sound(
+        this->master_obj, (RGE_Static_Object_idb*)this);           // asm 0x409613-0x409618 (slot +0x44)
 }
 
 // Replacement for RGE_Action_Object::play_move_sound. Original:
@@ -629,10 +607,11 @@ void __fastcall RGE_Action_Object__play_command_sound_new(RGE_Action_Object* thi
 // Twin of play_command_sound: master vtable slot 18 (+0x48; 14875-14857 =
 // 18, :3603 member 18 = 3603-3585 = 18). Master impl 0x004884D0
 // (idb_functions.h:1807), move_sound @+0x124.
-void __fastcall RGE_Action_Object__play_move_sound_new(RGE_Action_Object* this_, DWORD dummy)
+void RGE_Action_Object::play_move_sound()
 {
-    this_->master_obj->vfptr->play_move_sound(
-        this_->master_obj, (RGE_Static_Object_idb*)this_);           // asm 0x409623-0x409628 (slot +0x48)
+
+    this->master_obj->vfptr->play_move_sound(
+        this->master_obj, (RGE_Static_Object_idb*)this);           // asm 0x409623-0x409628 (slot +0x48)
 }
 
 // ============ RUNTIME METHODS (batch A3) ============
@@ -651,18 +630,15 @@ void __fastcall RGE_Action_Object__play_move_sound_new(RGE_Action_Object* this_,
 // list (slot 236 = +0x3B0, line-arith 11834-11598 = 236; asm 0x408E12
 // call [edx+3B0h]), command_flag @+0x141 = 0, Selected_Group_Info
 // @+0x142 (word) = 0, return 1. Store order replicated from the asm.
-int __fastcall RGE_Action_Object__setup_new(
-    RGE_Action_Object* this_, DWORD dummy,
-    RGE_Master_Action_Object* tobj, RGE_Player* obj_owner,
-    float x, float y, float z)
+int RGE_Action_Object::setup(RGE_Master_Action_Object* tobj, RGE_Player* obj_owner, float x, float y, float z)
 {
-    RGE_Moving_Object__setup((RGE_Moving_Object*)this_,
-        (RGE_Master_Moving_Object*)tobj, obj_owner, x, y, z);    // asm 0x408DFE - HOOKED, routes
-    this_->type = RGE_MASTER_TYPE_ACTION;                                            // asm 0x408E07
-    this_->waiting = 0;                                          // asm 0x408E0B
-    this_->actions = this_->vfptr->create_action_list(this_);    // asm 0x408E12 (slot +0x3B0)
-    this_->command_flag = 0;                                     // asm 0x408E1E
-    this_->Selected_Group_Info = 0;                              // asm 0x408E25 (word)
+
+    RGE_Moving_Object::setup((RGE_Master_Moving_Object*)tobj, obj_owner, x, y, z);    // asm 0x408DFE - HOOKED, routes
+    this->type = RGE_MASTER_TYPE_ACTION;                                            // asm 0x408E07
+    this->waiting = 0;                                          // asm 0x408E0B
+    this->actions = create_action_list();    // asm 0x408E12 (slot +0x3B0)
+    this->command_flag = 0;                                     // asm 0x408E1E
+    this->Selected_Group_Info = 0;                              // asm 0x408E25 (word)
     return 1;                                                    // asm 0x408E2E
 }
 
@@ -680,14 +656,14 @@ int __fastcall RGE_Action_Object__setup_new(
 // list construction frees the raw allocation (the make_new_obj fold
 // precedent); folded below. Null allocation -> return 0 (asm
 // loc_408EFB).
-RGE_Action_List* __fastcall RGE_Action_Object__create_action_list_new(
-    RGE_Action_Object* this_, DWORD dummy)
+RGE_Action_List* RGE_Action_Object::create_action_list()
 {
+
     RGE_Action_List* list = (RGE_Action_List*)operator_new_internal(sizeof(RGE_Action_List));   // asm 0x408ECB (0xC)
     __try
     {
         if (list)
-            RGE_Action_List__RGE_Action_List(list, this_);           // asm 0x408EE6 (:56)
+            RGE_Action_List__RGE_Action_List(list, this);           // asm 0x408EE6 (:56)
     }
     __except (operator_delete_internal(list), EXCEPTION_CONTINUE_SEARCH)   // SEH chunk 0x640A90
     {
@@ -707,13 +683,14 @@ RGE_Action_List* __fastcall RGE_Action_Object__create_action_list_new(
 // sizeof(targets) (waiting u8 @+0x140, command_flag u8 @+0x141,
 // Selected_Group_Info i16 @+0x142), then RGE_Action_List__save (:61
 // @0x00406480 - UNHOOKED) on actions. Straight-line, no jcc.
-void __fastcall RGE_Action_Object__save_new(RGE_Action_Object* this_, DWORD dummy, int outfile)
+void RGE_Action_Object::save(int outfile)
 {
-    RGE_Moving_Object__save((RGE_Moving_Object*)this_, outfile);   // asm 0x408F39 - HOOKED, routes
-    rge_write(outfile, &this_->waiting, sizeof(this_->waiting));                         // asm 0x408F48 (1)
-    rge_write(outfile, &this_->command_flag, sizeof(this_->command_flag));               // asm 0x408F57 (1)
-    rge_write(outfile, &this_->Selected_Group_Info, sizeof(this_->Selected_Group_Info)); // asm 0x408F66 (2)
-    RGE_Action_List__save(this_->actions, outfile);                // asm 0x408F72 (:61)
+
+    RGE_Moving_Object::save(outfile);   // asm 0x408F39 - HOOKED, routes
+    rge_write(outfile, &this->waiting, sizeof(this->waiting));                         // asm 0x408F48 (1)
+    rge_write(outfile, &this->command_flag, sizeof(this->command_flag));               // asm 0x408F57 (1)
+    rge_write(outfile, &this->Selected_Group_Info, sizeof(this->Selected_Group_Info)); // asm 0x408F66 (2)
+    RGE_Action_List__save(this->actions, outfile);                // asm 0x408F72 (:61)
 }
 
 // Replacement for RGE_Action_Object::set_task. Original: @ 0x00409720
@@ -740,15 +717,16 @@ void __fastcall RGE_Action_Object__save_new(RGE_Action_Object* this_, DWORD dumm
 // is only the epilogue - covered by the guard cascade + implicit return.
 // The asm's eax=0 reuse for the null obj and the trailing 0 int is
 // compiler scheduling - the written literals are the same values.
-void __fastcall RGE_Action_Object__set_task_new(RGE_Action_Object* this_, DWORD dummy, __int16 task_id)
+void RGE_Action_Object::set_task(__int16 task_id)
 {
-    RGE_Task* task = RGE_Master_Action_Object__get_task(this_->master_obj, task_id);   // asm 0x40972C (:1798; master_obj @+0x14)
-    if (task && !RGE_Action_List__have_action2(this_->actions, task->action_type))     // asm 0x409733-0x409749 (:73)
+
+    RGE_Task* task = RGE_Master_Action_Object__get_task((RGE_Master_Action_Object*)this->master_obj, task_id);   // asm 0x40972C (:1798; master_obj @+0x14)
+    if (task && !RGE_Action_List__have_action2(this->actions, task->action_type))     // asm 0x409733-0x409749 (:73)
     {
-        RGE_Action* action = this_->actions->vfptr->create_task_action(   // asm 0x409765 (slot +0x8)
-            this_->actions, task, 0, -1.0f, -1.0f, -1.0f, 0);
+        RGE_Action* action = this->actions->vfptr->create_task_action(   // asm 0x409765 (slot +0x8)
+            this->actions, task, 0, -1.0f, -1.0f, -1.0f, 0);
         if (action)                                                     // asm 0x409768-0x40976A
-            this_->vfptr->set_only_action(this_, action);               // asm 0x409771 (slot +0x39C)
+            set_only_action(action);               // asm 0x409771 (slot +0x39C)
     }
 }
 
@@ -762,15 +740,16 @@ void __fastcall RGE_Action_Object__set_task_new(RGE_Action_Object* this_, DWORD 
 // explicit push 0 for both the null obj and the trailing int; set_only_
 // action slot 231). Restarted from the regenerated files (IR#3). Join
 // inventory: loc_4097D6, 3 inbound, joined block = the epilogue.
-void __fastcall RGE_Action_Object__setTaskByTaskID_new(RGE_Action_Object* this_, DWORD dummy, int t)
+void RGE_Action_Object::setTaskByTaskID(int t)
 {
-    RGE_Task* task = RGE_Master_Action_Object__getTaskByTaskID(this_->master_obj, t);   // asm 0x40978D (:1799)
-    if (task && !RGE_Action_List__have_action2(this_->actions, t))     // asm 0x409794-0x4097A6 (:73)
+
+    RGE_Task* task = RGE_Master_Action_Object__getTaskByTaskID((RGE_Master_Action_Object*)this->master_obj, t);   // asm 0x40978D (:1799)
+    if (task && !RGE_Action_List__have_action2(this->actions, t))     // asm 0x409794-0x4097A6 (:73)
     {
-        RGE_Action* action = this_->actions->vfptr->create_task_action(   // asm 0x4097C4 (slot +0x8)
-            this_->actions, task, 0, -1.0f, -1.0f, -1.0f, 0);
+        RGE_Action* action = this->actions->vfptr->create_task_action(   // asm 0x4097C4 (slot +0x8)
+            this->actions, task, 0, -1.0f, -1.0f, -1.0f, 0);
         if (action)                                                     // asm 0x4097C7-0x4097C9
-            this_->vfptr->set_only_action(this_, action);               // asm 0x4097D0 (slot +0x39C)
+            set_only_action(action);               // asm 0x4097D0 (slot +0x39C)
     }
 }
 
@@ -790,16 +769,16 @@ void __fastcall RGE_Action_Object__setTaskByTaskID_new(RGE_Action_Object* this_,
 // (slot 236 = +0x3B0, line-arith 11834-11598 = 236; asm 0x408E88 call
 // [edx+3B0h]) -> actions @+0x13C; RGE_Action_List__load (:59
 // @0x004063B0 - UNHOOKED). Single exit, return 1.
-int __fastcall RGE_Action_Object__setup_read_new(
-    RGE_Action_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld)
+int RGE_Action_Object::setup_read(int infile, RGE_Game_World* gworld)
 {
-    RGE_Moving_Object__setup_read((RGE_Moving_Object*)this_, infile, gworld);   // asm 0x408E4E (:2128) - HOOKED, routes
-    this_->type = RGE_MASTER_TYPE_ACTION;                                                            // asm 0x408E5D
-    rge_read(infile, &this_->waiting, sizeof(this_->waiting));                   // asm 0x408E61 (1)
-    rge_read(infile, &this_->command_flag, sizeof(this_->command_flag));         // asm 0x408E70 (1)
-    rge_read(infile, &this_->Selected_Group_Info, sizeof(this_->Selected_Group_Info));   // asm 0x408E7F (2)
-    this_->actions = this_->vfptr->create_action_list(this_);                    // asm 0x408E88 (slot +0x3B0)
-    RGE_Action_List__load(this_->actions, infile);                               // asm 0x408E97 (:59)
+
+    RGE_Moving_Object::setup_read(infile, gworld);   // asm 0x408E4E (:2128) - HOOKED, routes
+    this->type = RGE_MASTER_TYPE_ACTION;                                                            // asm 0x408E5D
+    rge_read(infile, &this->waiting, sizeof(this->waiting));                   // asm 0x408E61 (1)
+    rge_read(infile, &this->command_flag, sizeof(this->command_flag));         // asm 0x408E70 (1)
+    rge_read(infile, &this->Selected_Group_Info, sizeof(this->Selected_Group_Info));   // asm 0x408E7F (2)
+    this->actions = create_action_list();                    // asm 0x408E88 (slot +0x3B0)
+    RGE_Action_List__load(this->actions, infile);                               // asm 0x408E97 (:59)
     return 1;                                                                    // asm 0x408E9D
 }
 
@@ -832,32 +811,33 @@ int __fastcall RGE_Action_Object__setup_read_new(
 // 0x4098D1/0x4098E9/0x40990D) -> the written two arm returns + the shared
 // tail (the >2 delete_list path falls to the shared tail - the identical
 // delete_list/updateEnd/return sequence).
-unsigned __int8 __fastcall RGE_Action_Object__update_new(RGE_Action_Object* this_, DWORD dummy)
+unsigned __int8 RGE_Action_Object::update()
 {
-    unsigned __int8 result = RGE_Moving_Object__update((RGE_Moving_Object*)this_);   // asm 0x409874 (:2142) - HOOKED, routes
-    RGE_Action_List* actions = this_->actions;                                       // asm 0x409879
-    unsigned __int8 state = this_->object_state;                                     // asm 0x409881 (@+0x58)
+
+    unsigned __int8 result = RGE_Moving_Object::update();   // asm 0x409874 (:2142) - HOOKED, routes
+    RGE_Action_List* actions = this->actions;                                       // asm 0x409879
+    unsigned __int8 state = this->object_state;                                     // asm 0x409881 (@+0x58)
     if (state <= 2)
     {
         if (actions->list)
         {
-            if (this_->inside_obj)
+            if (this->inside_obj)
             {
                 actions->vfptr->inside_obj_update(actions);                          // asm 0x4098DB (slot +0xC)
-                RGE_Moving_Object__updateEnd((RGE_Moving_Object*)this_);             // asm 0x4098E0
+                RGE_Moving_Object::updateEnd();             // asm 0x4098E0
                 return result;
             }
             unsigned __int8 r = actions->vfptr->update(actions);                     // asm 0x4098EC (slot +0x10)
             if (r == RGE_ACTION_STATE_SEARCH || r == RGE_ACTION_STATE_DONE)          // asm 0x4098EF-0x4098F5 (cmp al,3 / cmp al,1; the list update propagates the action's state)
-                RGE_Action_List__remove_action(this_->actions);                      // asm 0x4098FD (:69)
+                RGE_Action_List__remove_action(this->actions);                      // asm 0x4098FD (:69)
         }
         else if (state == 2)
         {
-            __int16 default_task = this_->master_obj->default_task;                  // asm 0x4098AE (word @+0x108)
+            __int16 default_task = ((RGE_Master_Action_Object*)this->master_obj)->default_task;                  // asm 0x4098AE (word @+0x108)
             if (default_task != -1)                                                  // asm 0x4098B5-0x4098B9
             {
-                this_->vfptr->set_task(this_, default_task);                         // asm 0x4098C0 (slot +0x390)
-                RGE_Moving_Object__updateEnd((RGE_Moving_Object*)this_);             // asm 0x4098C8
+                set_task(default_task);                         // asm 0x4098C0 (slot +0x390)
+                RGE_Moving_Object::updateEnd();             // asm 0x4098C8
                 return result;
             }
         }
@@ -866,7 +846,7 @@ unsigned __int8 __fastcall RGE_Action_Object__update_new(RGE_Action_Object* this
     {
         RGE_Action_List__delete_list(actions);                                       // asm 0x40988F (:62)
     }
-    RGE_Moving_Object__updateEnd((RGE_Moving_Object*)this_);                         // asm loc_409902
+    RGE_Moving_Object::updateEnd();                         // asm loc_409902
     return result;                                                                   // asm 0x409909-0x40990D
 }
 
@@ -898,16 +878,17 @@ unsigned __int8 __fastcall RGE_Action_Object__update_new(RGE_Action_Object* this
 // 409A38 (2 inbound) - all covered by the written guard cascade (the
 // asm-shaped early-return form; the .c's nested-default render is IDA's
 // restructure of the same cascade).
-unsigned __int8 __fastcall RGE_Action_Object__is_idle_new(RGE_Action_Object* this_, DWORD dummy)
+unsigned __int8 RGE_Action_Object::is_idle()
 {
-    if (this_->mGroupID != -1)                                             // asm 0x4099B9-0x4099BC
+
+    if (this->mGroupID != -1)                                             // asm 0x4099B9-0x4099BC
     {
         BUnitGroup* group = RGE_Game_World__getUnitGroup(
-            (RGE_Game_World*)this_->owner->world, this_->mGroupID);        // asm 0x4099C8 (:6099; world @+0x8C)
+            (RGE_Game_World*)this->owner->world, this->mGroupID);        // asm 0x4099C8 (:6099; world @+0x8C)
         if (group)
             return group->mCurrentCommand == -1;                           // asm 0x4099D1-0x4099DB
     }
-    RGE_Action* action = RGE_Action_List__get_action(this_->actions);      // asm 0x4099E5 (:78)
+    RGE_Action* action = RGE_Action_List__get_action(this->actions);      // asm 0x4099E5 (:78)
     if (!action)
         return 1;                                                          // asm 0x4099EE
     int state = action->state;                                             // asm 0x4099F0-0x4099F2 (u8 zero-extended)
@@ -925,6 +906,32 @@ unsigned __int8 __fastcall RGE_Action_Object__is_idle_new(RGE_Action_Object* thi
 }
 
 extern bool __stdcall is_class_melee_range_convertable(short c);
+// ============ THE CONVERSION-ERA A/B INFRASTRUCTURE (the Static pilot
+// model, owner rulings 2026-11-28): NO pre-made _orig forms. The coarse ORIG
+// leg = git revert of the conversion commit. The per-method apparatus is
+// added ON DEMAND - one DIAG-marked gated edit per addition; the interior
+// patch sites' leg-gating lines land with the owning method's _orig form.
+//
+// THE SITE->METHOD TABLE (the retired patch call sites inside the owned
+// ranges; the gate expressions for the future _orig additions):
+//   conversion.cpp:167   0x00409104 actionTypeIfOrdered (is_class_melee_range_convertable) interior - leg-gate on g_origRGEAction
+//     (the bake: the {9,10,18}+57-at-v6 group set rides actionTypeIfOrdered())
+//   buildingconv.cpp:48  0x0040912D actionTypeIfOrdered (the zero-range block) interior - leg-gate on g_origRGEAction
+//     (the bake: the ordered attributes[28] > 0 -> *range = 1.0f else the multiply)
+//   harbor.cpp / expldroid.cpp / farm.cpp / the gather bakes      the DERIVED action-class files - not this tier
+bool g_origRGEAction = false;
+
+// ---- THE DELETE-TRIPWIRE BODIES (the sec-8 documented flip: the functional
+// private form; the external delete-expressions still fire C2248; the game-heap
+// pairing holds) ----
+void RGE_Action_Object::operator delete(void* p) { operator_delete_internal(p); }
+void RGE_Action_Object::operator delete[](void* p) { operator_delete_internal(p); }
+
+// ---- THE SLOT-197 FORWARDER CONSTANT (the ICF fold: the original
+// movementPriority body's bytes folded with TPanelSystem::getTop; the
+// SPEED2 extern-constant form; /O2 folds the call to the immediate) ----
+static void (__thiscall *const rao_set_attack_orig)(RGE_Action_Object*, RGE_Static_Object*) =
+    (void (__thiscall *)(RGE_Action_Object*, RGE_Static_Object*))0x0058A170;
 
 // ============ RUNTIME METHODS (batch A5) ============
 
@@ -967,21 +974,20 @@ extern bool __stdcall is_class_melee_range_convertable(short c);
 // work_val2@32 was a phantom-pad miscount). Exit paths: 3 asm return
 // sites (0x40913D folded block, 0x409151 plain-104, 0x40915B -1) ->
 // the written returns map all three.
-int __fastcall RGE_Action_Object__actionTypeIfOrdered_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z, float* range)
+int RGE_Action_Object::actionTypeIfOrdered(RGE_Static_Object* obj, float x, float y, float z, float* range)
 {
+
     *range = 0.0f;                                                  // asm 0x409020
-    if (obj == (RGE_Static_Object*)this_)                           // asm 0x40901D-0x409026
+    if (obj == (RGE_Static_Object*)this)                           // asm 0x40901D-0x409026
         return -1;
-    RGE_Task* task = this_->master_obj->tasks->vfptr->get_target_task(   // asm 0x40904D (slot +0x4)
-        this_->master_obj->tasks, this_, this_->master_obj,
+    RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x40904D (slot +0x4)
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
         (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
     if (!task)
     {
-        if (this_->master_obj->task_by_group != 0)                  // asm 0x40905D-0x409065 (@+0x11C)
+        if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group != 0)                  // asm 0x40905D-0x409065 (@+0x11C)
         {
-            TRIBE_Player* owner = this_->owner;
+            TRIBE_Player* owner = this->owner;
             for (int i = 0; i < owner->master_object_num; ++i)      // asm 0x40906E-0x4090DE
             {
                 // base-pointer re-type: the .c's v11[1].los = +260 = tasks,
@@ -990,12 +996,12 @@ int __fastcall RGE_Action_Object__actionTypeIfOrdered_new(
                 RGE_Master_Action_Object* candidate = (RGE_Master_Action_Object*)owner->master_objects[i];
                 if (!candidate)
                     continue;                                       // asm 0x409087
-                if (candidate->object_group != this_->master_obj->object_group
-                    || candidate->master_type != this_->master_obj->master_type
-                    || candidate->task_by_group != this_->master_obj->task_by_group)
+                if (candidate->object_group != this->master_obj->object_group
+                    || candidate->master_type != this->master_obj->master_type
+                    || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x4090CF
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x4090C6 (slot +0x4; tasks @+0x104)
-                    candidate->tasks, this_, this_->master_obj,
+                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
                     (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
                 if (task)
                     break;
@@ -1050,13 +1056,12 @@ int __fastcall RGE_Action_Object__actionTypeIfOrdered_new(
 // setUnitAIAction argument sets are the same live variables).
 // Join inventory: the shared SEH epilogue loc_409253 (all returns
 // funnel; the written returns map the 3 asm value-paths).
-unsigned __int8 __fastcall RGE_Action_Object__move_to_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z)
+unsigned __int8 RGE_Action_Object::move_to(RGE_Static_Object* obj, float x, float y, float z)
 {
-    if (obj != (RGE_Static_Object*)this_)                           // asm 0x40917E-0x409181
+
+    if (obj != (RGE_Static_Object*)this)                           // asm 0x40917E-0x409181
     {
-        if (RGE_Action_List__action_move_to(this_->actions, obj, x, y, z))   // asm 0x40919D (:76 @0x00406E40 - UNHOOKED)
+        if (RGE_Action_List__action_move_to(this->actions, obj, x, y, z))   // asm 0x40919D (:76 @0x00406E40 - UNHOOKED)
             return 1;                                               // asm 0x4091A6
         RGE_Action* action = 0;                                     // asm loc_409207 xor eax,eax
         if (obj)
@@ -1064,22 +1069,22 @@ unsigned __int8 __fastcall RGE_Action_Object__move_to_new(
             RGE_Action_Move_To* move = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x4091B3 (0x44)
             if (move)
                 action = (RGE_Action*)RGE_Action_Move_To__RGE_Action_Move_To2(move,   // asm 0x4091D3 (:101)
-                    this_, obj, 0.0f, 0);
+                    this, obj, 0.0f, 0);
         }
         else
         {
             RGE_Action_Move_To* move = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x4091DA (0x44)
             if (move)
                 action = (RGE_Action*)RGE_Action_Move_To__RGE_Action_Move_To(move,    // asm 0x409200 (:100)
-                    this_, x, y, z, 0.0f, 0);
+                    this, x, y, z, 0.0f, 0);
         }
         if (action)
         {
             __int16 action_type = action->vfptr->type(action);      // asm 0x40922D (slot +0x18; RESTRUCTURE note above)
-            this_->vfptr->setUnitAIAction(this_, action_type, (RGE_Static_Object_idb*)obj, x, y, z);   // asm 0x40923A (slot 234 = +0x3A8; the 4 pre-staged args)
-            this_->vfptr->set_only_action(this_, action);           // asm 0x409245 (slot 231 = +0x39C)
+            setUnitAIAction(action_type, (RGE_Static_Object*)obj, x, y, z);   // asm 0x40923A (slot 234 = +0x3A8; the 4 pre-staged args)
+            set_only_action(action);           // asm 0x409245 (slot 231 = +0x39C)
         }
-        ++this_->command_flag;                                      // asm 0x40924B (byte @+0x141)
+        ++this->command_flag;                                      // asm 0x40924B (byte @+0x141)
         return 0;                                                   // asm loc_409251
     }
     return 0;                                                       // asm 0x409251-0x409253
@@ -1101,20 +1106,19 @@ unsigned __int8 __fastcall RGE_Action_Object__move_to_new(
 // candidate (asm 0x40970A); exhausted -> own master. Join inventory:
 // loc_409700 (4 inbound) and loc_409703 (2 inbound) - both are return
 // paths covered by the written returns.
-RGE_Master_Static_Object* __fastcall RGE_Action_Object__get_command_master_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z)
+RGE_Master_Static_Object* RGE_Action_Object::get_command_master(RGE_Static_Object* obj, float x, float y, float z)
 {
-    if (obj != (RGE_Static_Object*)this_)                           // asm 0x40963A-0x40963C
+
+    if (obj != (RGE_Static_Object*)this)                           // asm 0x40963A-0x40963C
     {
-        if (this_->master_obj->task_by_group != 0)                  // asm 0x409645-0x40964D
+        if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group != 0)                  // asm 0x409645-0x40964D
         {
-            RGE_Task* task = this_->master_obj->tasks->vfptr->get_target_task(   // asm 0x409671 (slot +0x4)
-                this_->master_obj->tasks, this_, this_->master_obj,
+            RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x409671 (slot +0x4)
+                ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
                 (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
             if (task)
-                return (RGE_Master_Static_Object*)this_->master_obj;   // asm 0x409703
-            TRIBE_Player* owner = this_->owner;
+                return (RGE_Master_Static_Object*)this->master_obj;   // asm 0x409703
+            TRIBE_Player* owner = this->owner;
             for (int i = 0; i < owner->master_object_num; ++i)      // asm 0x409692-0x4096FE
             {
                 // base-pointer re-type: the .c's v12[1].los = +260 = tasks,
@@ -1122,19 +1126,19 @@ RGE_Master_Static_Object* __fastcall RGE_Action_Object__get_command_master_new(
                 RGE_Master_Action_Object* candidate = (RGE_Master_Action_Object*)owner->master_objects[i];
                 if (!candidate)
                     continue;                                       // asm 0x4096A1
-                if (candidate->object_group != this_->master_obj->object_group
-                    || candidate->master_type != this_->master_obj->master_type
-                    || candidate->task_by_group != this_->master_obj->task_by_group)
+                if (candidate->object_group != this->master_obj->object_group
+                    || candidate->master_type != this->master_obj->master_type
+                    || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x4096F3
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x4096E8 (slot +0x4)
-                    candidate->tasks, this_, this_->master_obj,
+                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
                     (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
                 if (task)
                     return (RGE_Master_Static_Object*)candidate;    // asm 0x40970A
             }
         }
     }
-    return (RGE_Master_Static_Object*)this_->master_obj;            // asm loc_409700-0x409703
+    return (RGE_Master_Static_Object*)this->master_obj;            // asm loc_409700-0x409703
 }
 
 // Replacement for RGE_Action_Object::getTask. Original: @ 0x00409A60
@@ -1158,18 +1162,17 @@ RGE_Master_Static_Object* __fastcall RGE_Action_Object__get_command_master_new(
 // the written form uses a dedicated loop local. Join inventory: loc_
 // 409B35 (4 inbound - all early-exit paths), loc_409B14 (3 inbound) -
 // covered by the written returns/continue.
-RGE_Task* __fastcall RGE_Action_Object__getTask_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* target,
-    float targetX, float targetY, float targetZ, __int16 certain_action)
+RGE_Task* RGE_Action_Object::getTask(RGE_Static_Object* target, float targetX, float targetY, float targetZ, __int16 certain_action)
 {
-    RGE_Task* task = this_->master_obj->tasks->vfptr->get_target_task(   // asm 0x409A8E (slot +0x4)
-        this_->master_obj->tasks, this_, this_->master_obj,
+
+    RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x409A8E (slot +0x4)
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
         (RGE_Static_Object_idb*)target, targetX, targetY, targetZ, certain_action, 0);
     if (task)
         return task;                                                // asm 0x409A95
-    if (this_->master_obj->task_by_group == 0)                      // asm 0x409A9E-0x409AA6
+    if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group == 0)                      // asm 0x409A9E-0x409AA6
         return 0;
-    TRIBE_Player* owner = this_->owner;
+    TRIBE_Player* owner = this->owner;
     for (int i = 0; i < owner->master_object_num; ++i)              // asm 0x409AB5-0x409B1F
     {
         // base-pointer re-type: the .c's v10[1].los = +260 = tasks,
@@ -1177,16 +1180,16 @@ RGE_Task* __fastcall RGE_Action_Object__getTask_new(
         RGE_Master_Action_Object* candidate = (RGE_Master_Action_Object*)owner->master_objects[i];
         if (!candidate)
             continue;                                               // asm 0x409AC4
-        if (candidate->object_group != this_->master_obj->object_group
-            || candidate->master_type != this_->master_obj->master_type
-            || candidate->task_by_group != this_->master_obj->task_by_group)
+        if (candidate->object_group != this->master_obj->object_group
+            || candidate->master_type != this->master_obj->master_type
+            || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
             continue;                                               // asm 0x409B14
         task = candidate->tasks->vfptr->get_target_task(            // asm 0x409B07 (slot +0x4)
-            candidate->tasks, this_, this_->master_obj,
+            candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
             (RGE_Static_Object_idb*)target, targetX, targetY, targetZ, -1, 0);
         if (task)
         {
-            this_->vfptr->transform(this_,                          // asm 0x409B2F (slot +0xCC)
+            transform(// asm 0x409B2F (slot +0xCC)
                 (RGE_Master_Static_Object*)candidate);
             return task;
         }
@@ -1211,14 +1214,13 @@ RGE_Task* __fastcall RGE_Action_Object__getTask_new(
 // then ++command_flag (byte inc @+0x141, asm 0x4090FB). Join inventory:
 // loc_409001 (1 inbound jz - the guard skip) - covered by the guard +
 // implicit return.
-void __fastcall RGE_Action_Object__do_command_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z)
+void RGE_Action_Object::do_command(RGE_Static_Object* obj, float x, float y, float z)
 {
-    if (obj != (RGE_Static_Object*)this_)                           // asm 0x408FD7-0x408FD9
+
+    if (obj != (RGE_Static_Object*)this)                           // asm 0x408FD7-0x408FD9
     {
-        this_->vfptr->work2(this_, (RGE_Static_Object_idb*)obj, x, y, z, 0, 0, -1);         // asm 0x408FF5 (slot +0x38C)
-        ++this_->command_flag;                                      // asm 0x4090FB (byte @+0x141)
+        work2((RGE_Static_Object*)obj, x, y, z, 0, 0, -1);         // asm 0x408FF5 (slot +0x38C)
+        ++this->command_flag;                                      // asm 0x4090FB (byte @+0x141)
     }
 }
 
@@ -1235,14 +1237,13 @@ void __fastcall RGE_Action_Object__do_command_new(
 // truthiness test, so the int passthrough is the bit-faithful form);
 // ++command_flag (asm 0x40929E). Join inventory: loc_4092A4 (1 inbound
 // jz) - covered by the guard + implicit return.
-void __fastcall RGE_Action_Object__work_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z, int unk)
+void RGE_Action_Object::work(RGE_Static_Object* obj, float x, float y, float z, int unk)
 {
-    if (obj != (RGE_Static_Object*)this_)                           // asm 0x409277-0x409279
+
+    if (obj != (RGE_Static_Object*)this)                           // asm 0x409277-0x409279
     {
-        this_->vfptr->work2(this_, (RGE_Static_Object_idb*)obj, x, y, z, 1, unk, -1);       // asm 0x409298 (slot +0x38C)
-        ++this_->command_flag;                                      // asm 0x40929E (byte @+0x141)
+        work2((RGE_Static_Object*)obj, x, y, z, 1, unk, -1);       // asm 0x409298 (slot +0x38C)
+        ++this->command_flag;                                      // asm 0x40929E (byte @+0x141)
     }
 }
 
@@ -1333,39 +1334,37 @@ void __fastcall RGE_Action_Object__work_new(
 // add_sub_action; 0x4095B8 create-else; 0x4095FF shared; plus the
 // obj==this and certain_action-gate early returns mapping to the
 // shared epilogue) -> the written returns map all.
-void __fastcall RGE_Action_Object__work2_new(
-    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj,
-    float x, float y, float z, char work_flag, int gather_flag,
-    __int16 certain_action)
+void RGE_Action_Object::work2(RGE_Static_Object* obj, float x, float y, float z, char work_flag, int gather_flag, __int16 certain_action)
 {
-    if (obj == (RGE_Static_Object*)this_)                           // asm 0x4092BB-0x4092BD
+
+    if (obj == (RGE_Static_Object*)this)                           // asm 0x4092BB-0x4092BD
         return;
-    RGE_Task* task = this_->master_obj->tasks->vfptr->get_target_task(   // asm 0x4092E7 (slot +0x4)
-        this_->master_obj->tasks, this_, this_->master_obj,
+    RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x4092E7 (slot +0x4)
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
         (RGE_Static_Object_idb*)obj, x, y, z, certain_action, 0);
     RGE_Task* own_task = 0;                                         // asm var_4 (the .c v29)
     if (!task || task->action_type == RGE_ACTION_TYPE_ATTACK)       // asm 0x4092EE-0x4092F5 (word @+6 cmp 7; ATTACK)
     {
         own_task = task;                                            // asm 0x4092FE
-        if (this_->master_obj->task_by_group != 0)                  // asm 0x409302-0x40930A (@+0x11C)
+        if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group != 0)                  // asm 0x409302-0x40930A (@+0x11C)
         {
-            TRIBE_Player* owner = this_->owner;
+            TRIBE_Player* owner = this->owner;
             for (int i = 0; i < owner->master_object_num; ++i)      // asm 0x409313-0x40939C
             {
                 // base-pointer re-type: the .c's v10[1].los = +260 = tasks
                 RGE_Master_Action_Object* candidate = (RGE_Master_Action_Object*)owner->master_objects[i];
                 if (!candidate)
                     continue;                                       // asm 0x40932C
-                if (candidate->object_group != this_->master_obj->object_group
-                    || candidate->master_type != this_->master_obj->master_type
-                    || candidate->task_by_group != this_->master_obj->task_by_group)
+                if (candidate->object_group != this->master_obj->object_group
+                    || candidate->master_type != this->master_obj->master_type
+                    || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x409391
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x409372 (slot +0x4)
-                    candidate->tasks, this_, this_->master_obj,
+                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
                     (RGE_Static_Object_idb*)obj, x, y, z, certain_action, 0);
                 if (task && (!own_task || own_task->action_type != task->action_type))
                 {                                                   // asm 0x409379-0x40938B
-                    this_->vfptr->transform(this_,                  // asm 0x4093A5 (slot +0xCC)
+                    transform(// asm 0x4093A5 (slot +0xCC)
                         (RGE_Master_Static_Object*)candidate);
                     break;
                 }
@@ -1376,57 +1375,57 @@ void __fastcall RGE_Action_Object__work2_new(
         task = own_task;                                            // asm 0x4093AF-0x4093B3 (LABEL_18)
     if (!task && certain_action != -1)                              // asm 0x4093B7-0x4093C1 (LABEL_20; cmp word, 0FFFFh)
         return;                                                     // asm jnz loc_4095FB
-    RGE_Task* current = RGE_Action_List__get_task(this_->actions);  // asm 0x4093CD (:80)
+    RGE_Task* current = RGE_Action_List__get_task(this->actions);  // asm 0x4093CD (:80)
     int worked = 0;                                                 // asm 0x4093D8/0x409452 (the reused slot)
     if (current && task == current
-        && RGE_Action_List__get_action(this_->actions)->action_type == current->action_type
-        && RGE_Action_List__action_work(this_->actions, obj, x, y, z))   // asm 0x409411 (:77)
+        && RGE_Action_List__get_action(this->actions)->action_type == current->action_type
+        && RGE_Action_List__action_work(this->actions, obj, x, y, z))   // asm 0x409411 (:77)
     {
-        RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x409420
+        RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x409420
         __int16 action_type = action->vfptr->type(action);          // asm 0x40943B (slot +0x18)
-        this_->vfptr->setUnitAIAction(this_, action_type, (RGE_Static_Object_idb*)obj, x, y, z);   // asm 0x409448 (slot +0x3A8)
+        setUnitAIAction(action_type, (RGE_Static_Object*)obj, x, y, z);   // asm 0x409448 (slot +0x3A8)
         worked = 1;                                                 // asm 0x409452
     }
-    if (RGE_Action_List__have_action(this_->actions) == 1           // asm 0x409460-0x409467 (cmp al,1)
-        && RGE_Action_List__get_action(this_->actions)->vfptr->get_target_obj(
-               RGE_Action_List__get_action(this_->actions)) == (RGE_Static_Object_idb *)obj  // asm 0x40947C (slot +0x50)
-        && RGE_Action_List__get_action(this_->actions)->vfptr->type(
-               RGE_Action_List__get_action(this_->actions)) == RGE_ACTION_TYPE_ATTACK2   // asm 0x409492 (slot +0x18; cmp ax,9)
-        && RGE_Action_List__get_action(this_->actions)->vfptr->work(
-               RGE_Action_List__get_action(this_->actions), (RGE_Static_Object_idb*)obj, x, y, z))   // asm 0x4094B6 (slot +0x34)
+    if (RGE_Action_List__have_action(this->actions) == 1           // asm 0x409460-0x409467 (cmp al,1)
+        && RGE_Action_List__get_action(this->actions)->vfptr->get_target_obj(
+               RGE_Action_List__get_action(this->actions)) == (RGE_Static_Object_idb *)obj  // asm 0x40947C (slot +0x50)
+        && RGE_Action_List__get_action(this->actions)->vfptr->type(
+               RGE_Action_List__get_action(this->actions)) == RGE_ACTION_TYPE_ATTACK2   // asm 0x409492 (slot +0x18; cmp ax,9)
+        && RGE_Action_List__get_action(this->actions)->vfptr->work(
+               RGE_Action_List__get_action(this->actions), (RGE_Static_Object_idb*)obj, x, y, z))   // asm 0x4094B6 (slot +0x34)
     {
-        RGE_Action* action = RGE_Action_List__get_action(this_->actions);   // asm 0x4094C3
+        RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x4094C3
         __int16 action_type = action->vfptr->type(action);          // asm 0x4094DA (slot +0x18)
-        this_->vfptr->setUnitAIAction(this_, action_type, (RGE_Static_Object_idb*)obj, x, y, z);   // asm 0x4094E3 (slot +0x3A8)
-        RGE_Static_Object__unitAI((RGE_Static_Object*)this_)->autoAttackOrderFlag = 0;   // asm 0x4094EB/0x4094F3 (:261; byte @+0x191)
+        setUnitAIAction(action_type, (RGE_Static_Object*)obj, x, y, z);   // asm 0x4094E3 (slot +0x3A8)
+        RGE_Static_Object::unitAI()->autoAttackOrderFlag = 0;   // asm 0x4094EB/0x4094F3 (:261; byte @+0x191)
         return;                                                     // asm 0x4094FC
     }
     if (!worked)                                                    // asm 0x4094FF-0x409505
     {
         if (task)                                                   // asm 0x40950B-0x40950D
         {
-            RGE_Action* action = this_->actions->vfptr->create_task_action(   // asm 0x40952D (slot +0x8; IR#3 form)
-                this_->actions, task, (RGE_Static_Object_idb*)obj, x, y, z, gather_flag);
+            RGE_Action* action = this->actions->vfptr->create_task_action(   // asm 0x40952D (slot +0x8; IR#3 form)
+                this->actions, task, (RGE_Static_Object_idb*)obj, x, y, z, gather_flag);
             if (action)
             {
-                if (this_->master_obj->object_group == 1            // asm 0x40953D (word @+0x1E; Herd Animal)
-                    && this_->vfptr->hasActionOfType(this_, RGE_ACTION_TYPE_ARTIFACT))   // asm 0x40954A (slot +0x2B8; push 6Bh)
+                if (this->master_obj->object_group == 1            // asm 0x40953D (word @+0x1E; Herd Animal)
+                    && hasActionOfType(RGE_ACTION_TYPE_ARTIFACT))   // asm 0x40954A (slot +0x2B8; push 6Bh)
                 {
-                    RGE_Action* current_action = RGE_Action_List__get_action(this_->actions);   // asm 0x40955D
+                    RGE_Action* current_action = RGE_Action_List__get_action(this->actions);   // asm 0x40955D
                     RGE_Action__add_sub_action(current_action, action, 1);   // asm 0x409564 (:191)
                     return;                                         // asm 0x40956E
                 }
                 __int16 action_type = action->vfptr->type(action);  // asm 0x409587 (slot +0x18)
-                this_->vfptr->setUnitAIAction(this_, action_type, (RGE_Static_Object_idb*)obj, x, y, z);   // asm 0x409594 (slot +0x3A8)
-                this_->vfptr->set_only_action(this_, action);       // asm 0x40959F (slot +0x39C)
-                RGE_Static_Object__unitAI((RGE_Static_Object*)this_)->autoAttackOrderFlag = 0;   // asm 0x4095A7/0x4095AF
+                setUnitAIAction(action_type, (RGE_Static_Object*)obj, x, y, z);   // asm 0x409594 (slot +0x3A8)
+                set_only_action(action);       // asm 0x40959F (slot +0x39C)
+                RGE_Static_Object::unitAI()->autoAttackOrderFlag = 0;   // asm 0x4095A7/0x4095AF
                 return;                                             // asm 0x4095B8
             }
         }
-        if (this_->master_obj->speed > 0.0)                         // asm loc_4095BB (test ah,41h / jnz = ordered-> runs; the polarity MATCH row - literal kept)
+        if (((RGE_Master_Moving_Object*)this->master_obj)->speed > 0.0)                         // asm loc_4095BB (test ah,41h / jnz = ordered-> runs; the polarity MATCH row - literal kept)
         {
-            this_->vfptr->setUnitAIAction(this_, RGE_ACTION_TYPE_MOVE_TO, (RGE_Static_Object_idb*)obj, x, y, z);   // asm 0x4095E3 (slot +0x3A8; push 1 = Move to; the FULL 5-arg form)
-            this_->vfptr->move_to(this_, (RGE_Static_Object_idb*)obj, x, y, z);             // asm 0x4095F5 (slot +0x118)
+            setUnitAIAction(RGE_ACTION_TYPE_MOVE_TO, (RGE_Static_Object*)obj, x, y, z);   // asm 0x4095E3 (slot +0x3A8; push 1 = Move to; the FULL 5-arg form)
+            move_to((RGE_Static_Object*)obj, x, y, z);             // asm 0x4095F5 (slot +0x118)
         }
     }
 }
@@ -1485,11 +1484,10 @@ void __fastcall RGE_Action_Object__work2_new(
 // Position NOTE: the copy-out getter discipline - each fetch gets its
 // own named buffer (the BPath__waypoint rule); the .c's 1-arg
 // cast-render at :52477 hid the out-buffer the asm pushes.
-void __fastcall RGE_Action_Object__setUnitAIAction_new(
-    RGE_Action_Object* this_, DWORD dummy, int actionType,
-    RGE_Static_Object* obj, float x, float y, float z)
+void RGE_Action_Object::setUnitAIAction(int actionType, RGE_Static_Object* obj, float x, float y, float z)
 {
-    UnitAIModule* module = this_->unitAIValue;                      // asm 0x409C28 (@+0x7C)
+
+    UnitAIModule* module = this->unitAIValue;                      // asm 0x409C28 (@+0x7C)
     if (!module)                                                    // asm 0x409C2C-0x409C2E
         return;
     int order = -1;                                                 // asm 0x409C38 (edi)
@@ -1521,7 +1519,7 @@ void __fastcall RGE_Action_Object__setUnitAIAction_new(
             obj->master_obj->object_group, x, y, z);                // asm 0x409D18 (movsx @+0x1E)
         obj->position(&target_position);                // asm 0x409D30 (slot +0x2AC) = tempA
         target_id = obj->id;                                        // asm 0x409D4D (the lingering push)
-        this_->vfptr->position(this_, &own_position);               // asm 0x409D58 (slot +0x2AC) = bufB
+        position(&own_position);               // asm 0x409D58 (slot +0x2AC) = bufB
     }
     else
     {
@@ -1530,59 +1528,262 @@ void __fastcall RGE_Action_Object__setUnitAIAction_new(
         target_position.y = y;                                      // asm [E-48] stale y push
         target_position.z = y;                                      // asm 0x409DC2
         target_id = -1;                                             // asm 0x409DBB
-        this_->vfptr->position(this_, &own_position);               // asm 0x409DCC (slot +0x2AC) = bufD
+        position(&own_position);               // asm 0x409DCC (slot +0x2AC) = bufD
     }
     UnitAIModule__addOrderToHistory(module, order, action,          // asm 0x409DEC (:534)
         own_position, target_id, target_position);
     UnitAIModule__setTaskedByPlayer(module);                        // asm 0x409DF4 (:508)
 }
 
+
+// ----------------------------------------------------------------------------
+// RGE_Action_Object::set_attack - the slot-73 override. THE FORWARDER:
+// the Action slot-73 default = nullsub_3 @0x58A170 (retn 4 - ABI-compatible
+// with the base's 1-stack-arg set_attack). NEVER reimplemented; the forwarder
+// call preserves the observable behavior by construction and the vtable gate
+// follows it to the exact DD address.
+
+// ----------------------------------------------------------------------------
+void RGE_Action_Object::set_attack(RGE_Static_Object * a1)
+{
+    rao_set_attack_orig(this, a1);
+}
+
+
+// ---- the trampolines (the ::new global form for the ctors per the migration
+// doc 15.3; the qualified-call form per sec 5 - the recursion trap) ----
+// 0x00408980 <- RGE_Action_Object
+static RGE_Action_Object* __fastcall RGE_Action_Object_RGE_Action_Object_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Action_Object* tobj, RGE_Player* obj_owner, float x, float y, float z, int do_setup)
+{ return ::new (this_) RGE_Action_Object(tobj, obj_owner, x, y, z, do_setup); }
+// 0x00408C50 <- vector_deleting_destructor
+static void* __fastcall RGE_Action_Object_vector_deleting_destructor_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, unsigned int flags)
+{ return this_->RGE_Action_Object::vector_deleting_destructor(flags); }
+// 0x00408C70 <- RGE_Action_Object_read
+static RGE_Action_Object* __fastcall RGE_Action_Object_RGE_Action_Object_read_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld, int do_setup)
+{ return ::new (this_) RGE_Action_Object(infile, gworld, do_setup); }
+// 0x00408D20 <- destructor
+static void __fastcall RGE_Action_Object_destructor_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ this_->~RGE_Action_Object(); }
+// 0x00408D90 <- recycle_out_of_game
+static void __fastcall RGE_Action_Object_recycle_out_of_game_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::recycle_out_of_game(); }
+// 0x00408DB0 <- recycle_in_to_game
+static void __fastcall RGE_Action_Object_recycle_in_to_game_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Static_Object* tobj, RGE_Player* obj_owner, float x, float y, float z)
+{  this_->RGE_Action_Object::recycle_in_to_game(tobj, obj_owner, x, y, z); }
+// 0x00408C30 <- get_Selected_Groups
+static __int16 __fastcall RGE_Action_Object_get_Selected_Groups_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::get_Selected_Groups(); }
+// 0x00408C40 <- set_Selected_Groups
+static void __fastcall RGE_Action_Object_set_Selected_Groups_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, __int16 new_groups)
+{  this_->RGE_Action_Object::set_Selected_Groups(new_groups); }
+// 0x00408F10 <- rehook
+static void __fastcall RGE_Action_Object_rehook_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::rehook(); }
+// 0x00408F80 <- transform
+static void __fastcall RGE_Action_Object_transform_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Static_Object* obj)
+{  this_->RGE_Action_Object::transform(obj); }
+// 0x00408FA0 <- destroy_obj
+static void __fastcall RGE_Action_Object_destroy_obj_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::destroy_obj(); }
+// 0x004097E0 <- set_action
+static void __fastcall RGE_Action_Object_set_action_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+{  this_->RGE_Action_Object::set_action(action); }
+// 0x00409830 <- set_end_action
+static void __fastcall RGE_Action_Object_set_end_action_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+{  this_->RGE_Action_Object::set_end_action(action); }
+// 0x00409970 <- have_action
+static unsigned __int8 __fastcall RGE_Action_Object_have_action_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::have_action(); }
+// 0x00409990 <- gameActionType
+static int __fastcall RGE_Action_Object_gameActionType_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::gameActionType(); }
+// 0x00409A40 <- get_target_obj
+static RGE_Static_Object* __fastcall RGE_Action_Object_get_target_obj_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::get_target_obj(); }
+// 0x00409B70 <- searchRadius
+static double __fastcall RGE_Action_Object_searchRadius_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::searchRadius(); }
+// 0x00409BD0 <- hasActionOfType
+static int __fastcall RGE_Action_Object_hasActionOfType_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int type)
+{ return  this_->RGE_Action_Object::hasActionOfType(type); }
+// 0x00409800 <- set_only_action
+static void __fastcall RGE_Action_Object_set_only_action_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Action* action)
+{  this_->RGE_Action_Object::set_only_action(action); }
+// 0x00409850 <- stop
+static void __fastcall RGE_Action_Object_stop_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::stop(); }
+// 0x00409910 <- change_ownership
+static void __fastcall RGE_Action_Object_change_ownership_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Player* new_owner)
+{  this_->RGE_Action_Object::change_ownership(new_owner); }
+// 0x00409940 <- copy_obj
+static void __fastcall RGE_Action_Object_copy_obj_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Static_Object* source)
+{  this_->RGE_Action_Object::copy_obj(source); }
+// 0x00409B40 <- actionState
+static unsigned __int8 __fastcall RGE_Action_Object_actionState_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::actionState(); }
+// 0x00409B80 <- get_action_checksum
+static int __fastcall RGE_Action_Object_get_action_checksum_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::get_action_checksum(); }
+// 0x00409BB0 <- actionType
+static int __fastcall RGE_Action_Object_actionType_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::actionType(); }
+// 0x00409BF0 <- hasSubActionOfType
+static int __fastcall RGE_Action_Object_hasSubActionOfType_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int type)
+{ return  this_->RGE_Action_Object::hasSubActionOfType(type); }
+// 0x00409EB0 <- get_next_selected_group
+static int __fastcall RGE_Action_Object_get_next_selected_group_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int starting_group)
+{ return  this_->RGE_Action_Object::get_next_selected_group(starting_group); }
+// 0x00409EE0 <- get_num_Selected_groups
+static int __fastcall RGE_Action_Object_get_num_Selected_groups_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::get_num_Selected_groups(); }
+// 0x00409610 <- play_command_sound
+static void __fastcall RGE_Action_Object_play_command_sound_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::play_command_sound(); }
+// 0x00409620 <- play_move_sound
+static void __fastcall RGE_Action_Object_play_move_sound_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{  this_->RGE_Action_Object::play_move_sound(); }
+// 0x00408DE0 <- setup
+static int __fastcall RGE_Action_Object_setup_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Master_Action_Object* tobj, RGE_Player* obj_owner, float x, float y, float z)
+{ return  this_->RGE_Action_Object::setup(tobj, obj_owner, x, y, z); }
+// 0x00408EB0 <- create_action_list
+static RGE_Action_List* __fastcall RGE_Action_Object_create_action_list_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::create_action_list(); }
+// 0x00408F30 <- save
+static void __fastcall RGE_Action_Object_save_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int outfile)
+{  this_->RGE_Action_Object::save(outfile); }
+// 0x00408E40 <- setup_read
+static int __fastcall RGE_Action_Object_setup_read_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld)
+{ return  this_->RGE_Action_Object::setup_read(infile, gworld); }
+// 0x00409870 <- update
+static unsigned __int8 __fastcall RGE_Action_Object_update_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::update(); }
+// 0x004099B0 <- is_idle
+static unsigned __int8 __fastcall RGE_Action_Object_is_idle_trampoline(
+    RGE_Action_Object* this_, DWORD dummy)
+{ return  this_->RGE_Action_Object::is_idle(); }
+// 0x00409010 <- actionTypeIfOrdered
+static int __fastcall RGE_Action_Object_actionTypeIfOrdered_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z, float* range)
+{ return  this_->RGE_Action_Object::actionTypeIfOrdered(obj, x, y, z, range); }
+// 0x00409160 <- move_to
+static unsigned __int8 __fastcall RGE_Action_Object_move_to_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z)
+{ return  this_->RGE_Action_Object::move_to(obj, x, y, z); }
+// 0x00409630 <- get_command_master
+static RGE_Master_Static_Object* __fastcall RGE_Action_Object_get_command_master_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z)
+{ return  this_->RGE_Action_Object::get_command_master(obj, x, y, z); }
+// 0x00409A60 <- getTask
+static RGE_Task* __fastcall RGE_Action_Object_getTask_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* target, float targetX, float targetY, float targetZ, __int16 certain_action)
+{ return  this_->RGE_Action_Object::getTask(target, targetX, targetY, targetZ, certain_action); }
+// 0x00409720 <- set_task
+static void __fastcall RGE_Action_Object_set_task_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, __int16 task_id)
+{  this_->RGE_Action_Object::set_task(task_id); }
+// 0x00409780 <- setTaskByTaskID
+static void __fastcall RGE_Action_Object_setTaskByTaskID_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int t)
+{  this_->RGE_Action_Object::setTaskByTaskID(t); }
+// 0x00408FD0 <- do_command
+static void __fastcall RGE_Action_Object_do_command_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z)
+{  this_->RGE_Action_Object::do_command(obj, x, y, z); }
+// 0x00409270 <- work
+static void __fastcall RGE_Action_Object_work_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z, int unk)
+{  this_->RGE_Action_Object::work(obj, x, y, z, unk); }
+// 0x004092B0 <- work2
+static void __fastcall RGE_Action_Object_work2_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, RGE_Static_Object* obj, float x, float y, float z, char work_flag, int gather_flag, __int16 certain_action)
+{  this_->RGE_Action_Object::work2(obj, x, y, z, work_flag, gather_flag, certain_action); }
+// 0x00409C20 <- setUnitAIAction
+static void __fastcall RGE_Action_Object_setUnitAIAction_trampoline(
+    RGE_Action_Object* this_, DWORD dummy, int actionType, RGE_Static_Object* obj, float x, float y, float z)
+{  this_->RGE_Action_Object::setUnitAIAction(actionType, obj, x, y, z); }
+
+// ============ THE INSTALLER (the same 46 addresses; the trampoline targets) ============
 void install_RGE_Action_Object()
 {
-    setHook((void*)0x00408980, RGE_Action_Object__RGE_Action_Object_new);
-    setHook((void*)0x00408C50, RGE_Action_Object__vector_deleting_destructor_new);
-    setHook((void*)0x00408C70, RGE_Action_Object__RGE_Action_Object_read_new);
-    setHook((void*)0x00408D20, RGE_Action_Object__destructor_new);
-    setHook((void*)0x00408D90, RGE_Action_Object__recycle_out_of_game_new);
-    setHook((void*)0x00408DB0, RGE_Action_Object__recycle_in_to_game_new);
-    setHook((void*)0x00408C30, RGE_Action_Object__get_Selected_Groups_new);
-    setHook((void*)0x00408C40, RGE_Static_Object__set_Selected_Groups_new);
-    setHook((void*)0x00408F10, RGE_Action_Object__rehook_new);
-    setHook((void*)0x00408F80, RGE_Action_Object__transform_new);
-    setHook((void*)0x00408FA0, RGE_Action_Object__destroy_obj_new);
-    setHook((void*)0x004097E0, RGE_Action_Object__set_action_new);
-    setHook((void*)0x00409830, RGE_Action_Object__set_end_action_new);
-    setHook((void*)0x00409970, RGE_Action_Object__have_action_new);
-    setHook((void*)0x00409990, RGE_Action_Object__gameActionType_new);
-    setHook((void*)0x00409A40, RGE_Action_Object__get_target_obj_new);
-    setHook((void*)0x00409B70, RGE_Action_Object__searchRadius_new);
-    setHook((void*)0x00409BD0, RGE_Action_Object__hasActionOfType_new);
-    setHook((void*)0x00409800, RGE_Action_Object__set_only_action_new);
-    setHook((void*)0x00409850, RGE_Action_Object__stop_new);
-    setHook((void*)0x00409910, RGE_Action_Object__change_ownership_new);
-    setHook((void*)0x00409940, RGE_Action_Object__copy_obj_new);
-    setHook((void*)0x00409B40, RGE_Action_Object__actionState_new);
-    setHook((void*)0x00409B80, RGE_Action_Object__get_action_checksum_new);
-    setHook((void*)0x00409BB0, RGE_Action_Object__actionType_new);
-    setHook((void*)0x00409BF0, RGE_Action_Object__hasSubActionOfType_new);
-    setHook((void*)0x00409EB0, RGE_Action_Object__get_next_selected_group_new);
-    setHook((void*)0x00409EE0, RGE_Action_Object__get_num_Selected_groups_new);
-    setHook((void*)0x00409610, RGE_Action_Object__play_command_sound_new);
-    setHook((void*)0x00409620, RGE_Action_Object__play_move_sound_new);
-    setHook((void*)0x00408DE0, RGE_Action_Object__setup_new);
-    setHook((void*)0x00408EB0, RGE_Action_Object__create_action_list_new);
-    setHook((void*)0x00408F30, RGE_Action_Object__save_new);
-    setHook((void*)0x00408E40, RGE_Action_Object__setup_read_new);
-    setHook((void*)0x00409870, RGE_Action_Object__update_new);
-    setHook((void*)0x004099B0, RGE_Action_Object__is_idle_new);
-    setHook((void*)0x00409010, RGE_Action_Object__actionTypeIfOrdered_new);
-    setHook((void*)0x00409160, RGE_Action_Object__move_to_new);
-    setHook((void*)0x00409630, RGE_Action_Object__get_command_master_new);
-    setHook((void*)0x00409A60, RGE_Action_Object__getTask_new);
-    setHook((void*)0x00409720, RGE_Action_Object__set_task_new);
-    setHook((void*)0x00409780, RGE_Action_Object__setTaskByTaskID_new);
-    setHook((void*)0x00408FD0, RGE_Action_Object__do_command_new);
-    setHook((void*)0x00409270, RGE_Action_Object__work_new);
-    setHook((void*)0x004092B0, RGE_Action_Object__work2_new);
-    setHook((void*)0x00409C20, RGE_Action_Object__setUnitAIAction_new);
+    setHook((void*)0x00408980, RGE_Action_Object_RGE_Action_Object_trampoline);
+    setHook((void*)0x00408C50, RGE_Action_Object_vector_deleting_destructor_trampoline);
+    setHook((void*)0x00408C70, RGE_Action_Object_RGE_Action_Object_read_trampoline);
+    setHook((void*)0x00408D20, RGE_Action_Object_destructor_trampoline);
+    setHook((void*)0x00408D90, RGE_Action_Object_recycle_out_of_game_trampoline);
+    setHook((void*)0x00408DB0, RGE_Action_Object_recycle_in_to_game_trampoline);
+    setHook((void*)0x00408C30, RGE_Action_Object_get_Selected_Groups_trampoline);
+    setHook((void*)0x00408C40, RGE_Action_Object_set_Selected_Groups_trampoline);
+    setHook((void*)0x00408F10, RGE_Action_Object_rehook_trampoline);
+    setHook((void*)0x00408F80, RGE_Action_Object_transform_trampoline);
+    setHook((void*)0x00408FA0, RGE_Action_Object_destroy_obj_trampoline);
+    setHook((void*)0x004097E0, RGE_Action_Object_set_action_trampoline);
+    setHook((void*)0x00409830, RGE_Action_Object_set_end_action_trampoline);
+    setHook((void*)0x00409970, RGE_Action_Object_have_action_trampoline);
+    setHook((void*)0x00409990, RGE_Action_Object_gameActionType_trampoline);
+    setHook((void*)0x00409A40, RGE_Action_Object_get_target_obj_trampoline);
+    setHook((void*)0x00409B70, RGE_Action_Object_searchRadius_trampoline);
+    setHook((void*)0x00409BD0, RGE_Action_Object_hasActionOfType_trampoline);
+    setHook((void*)0x00409800, RGE_Action_Object_set_only_action_trampoline);
+    setHook((void*)0x00409850, RGE_Action_Object_stop_trampoline);
+    setHook((void*)0x00409910, RGE_Action_Object_change_ownership_trampoline);
+    setHook((void*)0x00409940, RGE_Action_Object_copy_obj_trampoline);
+    setHook((void*)0x00409B40, RGE_Action_Object_actionState_trampoline);
+    setHook((void*)0x00409B80, RGE_Action_Object_get_action_checksum_trampoline);
+    setHook((void*)0x00409BB0, RGE_Action_Object_actionType_trampoline);
+    setHook((void*)0x00409BF0, RGE_Action_Object_hasSubActionOfType_trampoline);
+    setHook((void*)0x00409EB0, RGE_Action_Object_get_next_selected_group_trampoline);
+    setHook((void*)0x00409EE0, RGE_Action_Object_get_num_Selected_groups_trampoline);
+    setHook((void*)0x00409610, RGE_Action_Object_play_command_sound_trampoline);
+    setHook((void*)0x00409620, RGE_Action_Object_play_move_sound_trampoline);
+    setHook((void*)0x00408DE0, RGE_Action_Object_setup_trampoline);
+    setHook((void*)0x00408EB0, RGE_Action_Object_create_action_list_trampoline);
+    setHook((void*)0x00408F30, RGE_Action_Object_save_trampoline);
+    setHook((void*)0x00408E40, RGE_Action_Object_setup_read_trampoline);
+    setHook((void*)0x00409870, RGE_Action_Object_update_trampoline);
+    setHook((void*)0x004099B0, RGE_Action_Object_is_idle_trampoline);
+    setHook((void*)0x00409010, RGE_Action_Object_actionTypeIfOrdered_trampoline);
+    setHook((void*)0x00409160, RGE_Action_Object_move_to_trampoline);
+    setHook((void*)0x00409630, RGE_Action_Object_get_command_master_trampoline);
+    setHook((void*)0x00409A60, RGE_Action_Object_getTask_trampoline);
+    setHook((void*)0x00409720, RGE_Action_Object_set_task_trampoline);
+    setHook((void*)0x00409780, RGE_Action_Object_setTaskByTaskID_trampoline);
+    setHook((void*)0x00408FD0, RGE_Action_Object_do_command_trampoline);
+    setHook((void*)0x00409270, RGE_Action_Object_work_trampoline);
+    setHook((void*)0x004092B0, RGE_Action_Object_work2_trampoline);
+    setHook((void*)0x00409C20, RGE_Action_Object_setUnitAIAction_trampoline);
 }

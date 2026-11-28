@@ -187,7 +187,7 @@ unsigned __int8 __fastcall RGE_Action_Bird__update_new(
         __try
         {
             if (created)                                          // asm 0x402E45
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, this_->task->work_range, this_->obj->sprite);   // asm 0x402E6C (:100 - the idb constant, HOOKED -> routes; the args x/y/z/range/sprite - sprite @+0x1C)
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, this_->task->work_range, this_->obj->sprite);   // asm 0x402E6C (:100 - the idb constant, HOOKED -> routes; the args x/y/z/range/sprite - sprite @+0x1C)
         }
         __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH)   // the allocation-unwind fold: the chunk @0x6406E0 (mov eax,[ebp-10h]/push/call operator_delete)
         {

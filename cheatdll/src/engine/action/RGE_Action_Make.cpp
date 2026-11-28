@@ -93,7 +93,7 @@ void __fastcall RGE_Action_Make__set_state_new(
     if (new_state == RGE_ACTION_STATE_WORK)                       // asm 0x407015-region (cmp al, 6; jnz -> locret)
     {
         RGE_Task* task = this_->task;                             // asm 0x40703B ([ecx+30h])
-        RGE_Action_Object* obj = this_->obj;                      // asm 0x40703E ([ecx+8])
+        RGE_Action_Object_idb* obj = this_->obj;                      // asm 0x40703E ([ecx+8])
         float* attributes = obj->owner->attributes;               // asm 0x407046-0x407049 (owner @+0x18 -> attributes @+0xAC = 172)
         float make_time;
         if (task->attribute_type == 16)                           // asm 0x407041 (cmp word [eax+14h], 10h - BERRY STORAGE)

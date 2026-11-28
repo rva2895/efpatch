@@ -187,7 +187,7 @@ void __fastcall RGE_Action_Enter__set_state_move_new(
     __try
     {
         if (allocated)
-            RGE_Action_Move_To__RGE_Action_Move_To(allocated, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, this_->task->move_sprite);   // asm 0x40313B (:100 - the idb constant, routes when the Move_To tier lands)
+            RGE_Action_Move_To__RGE_Action_Move_To(allocated, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, this_->task->move_sprite);   // asm 0x40313B (:100 - the idb constant, routes when the Move_To tier lands)
     }
     __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)   // the SEH fold: the chunk @0x640740
     {
@@ -296,7 +296,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
                 __try
                 {
                     if (move_action)
-                        RGE_Action_Move_To__RGE_Action_Move_To2(move_action, this_->obj, (RGE_Static_Object *)this_->target_obj, 0.0f, this_->task->move_sprite);   // asm 0x4033E8 (:42 - the idb constant, routes when the Move_To tier lands)
+                        RGE_Action_Move_To__RGE_Action_Move_To2(move_action, (RGE_Action_Object*)this_->obj, (RGE_Static_Object *)this_->target_obj, 0.0f, this_->task->move_sprite);   // asm 0x4033E8 (:42 - the idb constant, routes when the Move_To tier lands)
                 }
                 __except (operator_delete_internal(move_action), EXCEPTION_CONTINUE_SEARCH)
                 {
@@ -308,7 +308,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
                 __try
                 {
                     if (move_action)
-                        RGE_Action_Move_To__RGE_Action_Move_To(move_action, this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, this_->task->move_sprite);   // asm 0x4033B4 (the coordinate form; the idb constant, routes when owned)
+                        RGE_Action_Move_To__RGE_Action_Move_To(move_action, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.0f, this_->task->move_sprite);   // asm 0x4033B4 (the coordinate form; the idb constant, routes when owned)
                 }
                 __except (operator_delete_internal(move_action), EXCEPTION_CONTINUE_SEARCH)
                 {
@@ -321,7 +321,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
             __try
             {
                 if (move_action)
-                    RGE_Action_Move_To__RGE_Action_Move_To2(move_action, this_->obj, (RGE_Static_Object *)this_->target_obj, this_->task->work_range, this_->task->move_sprite);   // asm 0x403329 (the building path: the work_range approach)
+                    RGE_Action_Move_To__RGE_Action_Move_To2(move_action, (RGE_Action_Object*)this_->obj, (RGE_Static_Object *)this_->target_obj, this_->task->work_range, this_->task->move_sprite);   // asm 0x403329 (the building path: the work_range approach)
             }
             __except (operator_delete_internal(move_action), EXCEPTION_CONTINUE_SEARCH)
             {
@@ -403,7 +403,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
 unsigned __int8 __fastcall RGE_Action_Enter__update_new(
     RGE_Action_Enter* this_, DWORD dummy)
 {
-    RGE_Action_Object* obj = this_->obj;
+    RGE_Action_Object_idb* obj = this_->obj;
     if ((this_->targetID != -1                                     // asm 0x403533
          && !RGE_Game_World__object((RGE_Game_World*)obj->owner->world, this_->targetID))   // asm 0x40353B-0x40354F (:6086 @0x623DB0; the TRIBE_World* -> RGE_Game_World* dual-naming family cast, the is_idle precedent)
         || (this_->target_obj                                      // asm 0x403551
@@ -530,7 +530,7 @@ unsigned __int8 __fastcall RGE_Action_Enter__update_new(
 int __fastcall RGE_Action_Enter__enter_target_new(
     RGE_Action_Enter* this_, DWORD dummy)
 {
-    RGE_Action_Object* obj = this_->obj;
+    RGE_Action_Object_idb* obj = this_->obj;
     if (obj->master_obj->object_group == 58                        // asm 0x40375C-0x403764 (cmp word @+0x1E, 3Ah - the Worker registry)
         || (obj->master_obj->object_group == 14                    // asm (the stub's cmp word @+1Eh, 14 - the Utility Trawler registry - THE BAKED HARBOR_DROP_OFF extension)
             && current_loaded_version >= 8))                       // asm (the stub's cmp edx,8; jge - the signed version gate)
@@ -644,7 +644,7 @@ int __fastcall RGE_Action_Enter__enter_target_new(
 int __fastcall RGE_Action_Enter__calculateTargetPoint_new(
     RGE_Action_Enter* this_, DWORD dummy, float* tX, float* tY)
 {
-    RGE_Action_Object* obj = this_->obj;
+    RGE_Action_Object_idb* obj = this_->obj;
     RGE_Static_Object* target = (RGE_Static_Object *)this_->target_obj;
     if (!target)                                               // asm 0x403A47-0x403A4C
         return 0;                                              // asm loc_403D1C (NOTHING written - the null-target exit)

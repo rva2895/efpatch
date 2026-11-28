@@ -34,6 +34,8 @@
 // into every TU that names the class.
 // ============================================================================
 
+class RGE_Action_Object;
+
 class RGE_Animated_Object : public RGE_Static_Object
 {
 public:

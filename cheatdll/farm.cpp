@@ -905,7 +905,7 @@ void* __stdcall new_farm_walk(RGE_Action_Gather* action_gather, RGE_Action_Move_
 
     return RGE_Action_Move_To__RGE_Action_Move_To(
         action_move,
-        action_gather->obj,
+        (RGE_Action_Object*)action_gather->obj,
         x + offset,
         y + offset,
         action_gather->target_z,

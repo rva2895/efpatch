@@ -81,7 +81,7 @@ RGE_Action* __fastcall RGE_Action__RGE_Action_new(
     if (do_setup)                                                // asm 0x40A89E
     {
         this_->action_type = 0;                                  // asm 0x40A8A4 (mov word @+4, bx)
-        this_->obj = obj_in;                                     // asm 0x40A8A9 (@+8)
+        this_->obj = (RGE_Action_Object_idb*)obj_in;                                     // asm 0x40A8A9 (@+8)
         this_->state = 0;                                        // asm 0x40A8AC (@+0xC)
         this_->target_obj = 0;                                   // asm 0x40A8AF (@+0x10)
         this_->target_obj2 = 0;                                  // asm 0x40A8B2 (@+0x14)
@@ -140,8 +140,8 @@ int __fastcall RGE_Action__setup2_new(
     RGE_Action* this_, DWORD dummy, int infile, RGE_Action_Object* obj_in)
 {
     this_->action_type = 0;                                      // asm 0x40A91F (mov word @+4, bx)
-    this_->obj = obj_in;                                         // asm 0x40A923 (@+8)
-    this_->sub_actions = this_->vfptr->create_action_list(this_, obj_in);   // asm 0x40A926 (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs - the named-dispatch fidelity; the explicit-this form)
+    this_->obj = (RGE_Action_Object_idb*)obj_in;                                         // asm 0x40A923 (@+8)
+    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object_idb*)obj_in);   // asm 0x40A926 (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs - the named-dispatch fidelity; the explicit-this form)
     rge_read(infile, &this_->state, sizeof(this_->state));       // asm 0x40A937 (@+0xC, 1)
     int id = 0;
     rge_read(infile, &id, sizeof(id));                           // asm 0x40A944 (the staging slot, 4)
@@ -184,7 +184,7 @@ int __fastcall RGE_Action__setup_new(
     RGE_Action* this_, DWORD dummy, RGE_Action_Object* obj_in)
 {
     this_->action_type = 0;                                      // asm 0x40AA4D (mov word @+4, bx)
-    this_->obj = obj_in;                                         // asm 0x40AA51 (@+8)
+    this_->obj = (RGE_Action_Object_idb*)obj_in;                                         // asm 0x40AA51 (@+8)
     this_->state = 0;                                            // asm 0x40AA54 (@+0xC)
     this_->target_obj = 0;                                       // asm 0x40AA57 (@+0x10)
     this_->target_obj2 = 0;                                      // asm 0x40AA5A (@+0x14)
@@ -193,7 +193,7 @@ int __fastcall RGE_Action__setup_new(
     this_->target_z = 0.0f;                                      // asm 0x40AA63 (@+0x28)
     this_->timer = 0.0f;                                         // asm 0x40AA66 (@+0x2C)
     this_->task = 0;                                             // asm 0x40AA69 (@+0x30)
-    this_->sub_actions = this_->vfptr->create_action_list(this_, obj_in);   // asm 0x40AA6C (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs; the explicit-this form)
+    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object_idb*)obj_in);   // asm 0x40AA6C (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs; the explicit-this form)
     this_->sprite = 0;                                           // asm 0x40AA72 (@+0x38)
     this_->subActionValue = 0;                                   // asm 0x40AA75 (@+0x3C)
     this_->mTargetMovedState = 0;                                // asm 0x40AA78 (@+0x3D)
@@ -218,7 +218,7 @@ RGE_Action_List* __fastcall RGE_Action__create_action_list_new(
     __try
     {
         if (allocated)
-            RGE_Action_List__RGE_Action_List(allocated, this_->obj);   // asm 0x40AAC9 (:56; obj @+0x8)
+            RGE_Action_List__RGE_Action_List(allocated, (RGE_Action_Object*)this_->obj);   // asm 0x40AAC9 (:56; obj @+0x8)
     }
     __except (operator_delete_internal(allocated), EXCEPTION_CONTINUE_SEARCH)   // the SEH fold: the unwind chunk @0x640B00
     {
@@ -377,7 +377,7 @@ void __fastcall RGE_Action__set_target_obj_new(
         if (new_obj)                                             // asm 0x40AD84
         {
             this_->targetID = new_obj->id;                       // asm 0x40AD86-0x40AD8D (id @+0x10 -> @+0x18)
-            new_obj->set_being_worked_on(this_->obj, this_->action_type, 0);   // asm 0x40AD9B (the Static vtbl slot 79 = +0x13C; the i16 action_type @+4)
+            new_obj->set_being_worked_on((RGE_Action_Object*)this_->obj, this_->action_type, 0);   // asm 0x40AD9B (the Static vtbl slot 79 = +0x13C; the i16 action_type @+4)
         }
         else
             this_->targetID = -1;                                // asm 0x40ADA6
@@ -405,7 +405,7 @@ void __fastcall RGE_Action__set_target_obj2_new(
         if (new_obj)
         {
             this_->target2ID = new_obj->id;
-            new_obj->set_being_worked_on(this_->obj, this_->action_type, 0);   // the Static vtbl slot 79 = +0x13C
+            new_obj->set_being_worked_on((RGE_Action_Object*)this_->obj, this_->action_type, 0);   // the Static vtbl slot 79 = +0x13C
         }
         else
             this_->target2ID = -1;

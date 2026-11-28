@@ -417,7 +417,7 @@ void __fastcall RGE_Action_Gather__set_state_new(
             if (created)                                          // asm 0x404709
             {
                 RGE_Sprite* sprite = RGE_Action_Gather__get_move_sprite(this_, 0);   // asm 0x404714 (unk = 0)
-                RGE_Action_Move_To__RGE_Action_Move_To(created, this_->obj, this_->target_x, this_->target_y, this_->target_z, this_->task->work_range, sprite);   // asm 0x404733 (:100 - HOOKED -> routes)
+                RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, this_->task->work_range, sprite);   // asm 0x404733 (:100 - HOOKED -> routes)
             }
         }
         __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH)   // the SEH chunk @0x6407F0
@@ -477,7 +477,7 @@ void __fastcall RGE_Action_Gather__set_state_new(
                 if (created)                                      // asm 0x40496A
                 {
                     RGE_Sprite* sprite = RGE_Action_Gather__get_move_sprite(this_, 0);   // asm 0x40497A (unk = 0)
-                    RGE_Action_Move_To__RGE_Action_Move_To2(created, this_->obj, (RGE_Static_Object *)this_->target_obj, this_->task->work_range, sprite);   // asm 0x404991 (:101 - HOOKED -> routes)
+                    RGE_Action_Move_To__RGE_Action_Move_To2(created, (RGE_Action_Object*)this_->obj, (RGE_Static_Object *)this_->target_obj, this_->task->work_range, sprite);   // asm 0x404991 (:101 - HOOKED -> routes)
                 }
             }
             __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH)
@@ -643,7 +643,7 @@ void __fastcall RGE_Action_Gather__set_state_new(
                 if (created)                                      // asm 0x404C7C
                 {
                     RGE_Sprite* sprite = RGE_Action_Gather__get_move_sprite(this_, 0);   // asm 0x404C8C (unk = 0)
-                    RGE_Action_Move_To__RGE_Action_Move_To2(created, this_->obj, (RGE_Static_Object *)this_->target_obj2, this_->task->work_range, sprite);   // asm 0x404CA3 (:101 - HOOKED -> routes)
+                    RGE_Action_Move_To__RGE_Action_Move_To2(created, (RGE_Action_Object*)this_->obj, (RGE_Static_Object *)this_->target_obj2, this_->task->work_range, sprite);   // asm 0x404CA3 (:101 - HOOKED -> routes)
                 }
             }
             __except (operator_delete_internal(created), EXCEPTION_CONTINUE_SEARCH)
@@ -688,7 +688,7 @@ RGE_Sprite* __fastcall RGE_Action_Gather__get_move_sprite_new(
         if (carry) {                                                     // asm 0x405D51-0x405D53
             __int16 attrType = task->attribute_type;                     // asm 0x405D55 ([eax+14h], :6620)
             if (attrType != -1) {                                        // asm 0x405D59-0x405D5D
-                RGE_Action_Object* obj = this_->obj;                     // asm 0x405D5F ([esi+8])
+                RGE_Action_Object_idb* obj = this_->obj;                     // asm 0x405D5F ([esi+8])
                 if (obj->attribute_type_held == attrType                 // asm 0x405D62-0x405D66 (cmp [ecx+5Ch], ax - the WORD @+0x5C)
                     && obj->attribute_amount_held > 0.0f) {              // asm 0x405D68-0x405D76 (fcomp const_f_zero; test ah,41h; jnz = the {<=0,NaN} skip - the literal > is the polarity MATCH row: NaN fails the conjunct and skips in both)
                     __int16 group = obj->master_obj->object_group;       // asm 0x405D78-0x405D7F (mov eax,[ecx+14h]; mov ax,[eax+1Eh])
@@ -702,7 +702,7 @@ RGE_Sprite* __fastcall RGE_Action_Gather__get_move_sprite_new(
     }
     RGE_Sprite* move = task->move_sprite;                                // asm 0x405D9E-0x405DA4 ([eax+34h], :6631)
     if (move) {                                                          // asm 0x405DA4-0x405DA6
-        RGE_Action_Object* obj = this_->obj;                             // asm 0x405DA8 ([esi+8])
+        RGE_Action_Object_idb* obj = this_->obj;                             // asm 0x405DA8 ([esi+8])
         __int16 group = obj->master_obj->object_group;                   // asm 0x405DAB-0x405DB2
         if (group == 58 || group == 14) {                                // asm 0x405DB6-0x405DC3 (cmp 3Ah / cmp 0Eh)
             int civ = obj->vfptr->gbg_get_civ_override(obj);             // asm 0x405DBE-0x405DC0 (slot 2)
@@ -724,7 +724,7 @@ RGE_Sprite* __fastcall RGE_Action_Gather__get_wait_sprite_new(RGE_Action_Gather*
 {
     RGE_Task* task = this_->task;                                        // asm 0x405DF3-0x405DF6 ([esi+30h])
     RGE_Sprite* carry = task->carry_sprite;                              // asm 0x405DF6 ([eax+40h])
-    RGE_Action_Object* obj = this_->obj;                                 // asm 0x405E07 ([esi+8])
+    RGE_Action_Object_idb* obj = this_->obj;                                 // asm 0x405E07 ([esi+8])
     if (!carry)                                                          // asm 0x405DF9-0x405DFB
         return obj->master_obj->vfptr->get_sprite(obj->master_obj, (RGE_Static_Object_idb*)obj); // asm 0x405E5F-0x405E68 (the master vtbl slot 1; the ancestor cast per the cross-class rule)
     __int16 attrType = task->attribute_type;                             // asm 0x405DFD ([eax+14h])
@@ -786,7 +786,7 @@ int __fastcall RGE_Action_Gather__work_new(RGE_Action_Gather* this_, DWORD dummy
         if (((TRIBE_Building_Object*)obj_in)->linked_owner)              // asm 0x405EDC-0x405EE6 ([edi+1DCh] - the M12 linked_owner grounding; the guarded downcast: master_type==80 = the Building-tier factory identity, the Combat(70) precedent)
             workTarget = (RGE_Static_Object*)((TRIBE_Building_Object*)obj_in)->linked_owner; // asm 0x405EE6 (mov ebp, eax - the redirect; the result-assignment ancestor cast per the cross-class rule (a))
         if (workTarget->object_state < 2u) {                             // asm 0x405EE8-0x405EEC (cmp byte [ebp+58h], 2; jnb skip)
-            RGE_Action_Object* obj = this_->obj;                         // asm 0x405EEE ([esi+8])
+            RGE_Action_Object_idb* obj = this_->obj;                         // asm 0x405EEE ([esi+8])
             if (workTarget->owner == obj->owner) {                       // asm 0x405EF1-0x405EF7 ([ebp+18h] vs [ebx+18h])
                 obj->vfptr->set_only_action(obj, 0);                     // asm 0x405EF9-0x405EFF (slot 231 = +0x39C)
                 obj->vfptr->work2(obj, (RGE_Static_Object_idb*)workTarget, workTarget->world_x,  // asm 0x405F05-0x405F1C (slot 227 = +0x38C; the IR#2-corrected
@@ -803,7 +803,7 @@ int __fastcall RGE_Action_Gather__work_new(RGE_Action_Gather* this_, DWORD dummy
                 && current_loaded_version >= 8))                         // the stub's cmp 8/jge
             return 0;                                                    // asm 0x405F3F-0x405F45 (the stub's not_farm resume: pop/xor eax/retn 10h)
     }
-    RGE_Action_Object* obj = this_->obj;                                 // asm 0x405F48 ([esi+8])
+    RGE_Action_Object_idb* obj = this_->obj;                                 // asm 0x405F48 ([esi+8])
     if (obj_in->owner == obj->owner                                      // asm 0x405F4B-0x405F51 ([edi+18h] vs [edx+18h])
         && (workTarget->master_obj->id == obj->master_obj->drop_site     // asm 0x405F53-0x405F63 (ax = [eax+18h], eax = lea [ebp+14h] @0x405F35 = WORKTARGET's master, the .c's v10 = &v9->master_obj; NOT objMaster/v8 - the ebx reload feeds only the gather arm; cmp [ecx+118h])
             || workTarget->master_obj->id == obj->master_obj->backup_drop_site)   // asm 0x405F65-0x405F6C (cmp [ecx+11Ah])
@@ -933,7 +933,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
     {
         if (this_->timer >= 0.0)                                         // asm 0x404FA4-0x404FB2 (fld timer; fcomp const_d_zero(m64); test ah,1; jz default - the {>= ordered} skip; the literal >= is the MATCH row: NaN continues in both)
             return 0;
-        RGE_Action_Object* obj = this_->obj;                             // asm 0x404FB8 ([esi+8])
+        RGE_Action_Object_idb* obj = this_->obj;                             // asm 0x404FB8 ([esi+8])
         double ticked = (double)obj->owner->world->world_time_delta_seconds + (double)this_->timer;  // asm 0x404FBE-0x404FCA (fld [world+0A8h]; fadd [esi+2Ch] - 53-bit; /Fa: cvtps2pd x2 + addsd)
         this_->timer = (float)ticked;                                    // asm 0x404FCD (fst [esi+2Ch] - the m32 store-round, st0 stays UNROUNDED)
         if (X87_LE_NAN(ticked, 0.0))                                     // asm 0x404FD0-0x404FDB (fcomp const_d_zero; test ah,41h; jnz default - the {<=0, NaN} set; the .c's literal <= would keep NaN ticking - the negated-opposite form)
@@ -952,7 +952,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
         }
         RGE_Static_Object* found = RGE_Player_Object_List__find_by_master_ids(obj->owner->objects, // asm 0x40504F-0x40506E (:2299; owner->objects @+0x78; the drop_site/backup pair @+0x118/+0x11A; x/y = world_x/y; certain_state 1, object_state 2, zone_obj 0)
             dropSite, unitMaster->backup_drop_site, obj->world_x, obj->world_y, 1u, 2u, 0);
-        RGE_Action_Object* notifier = this_->obj;                        // asm 0x405073-0x405076 (the re-read)
+        RGE_Action_Object_idb* notifier = this_->obj;                        // asm 0x405073-0x405076 (the re-read)
         if (!found) {                                                    // asm 0x405076-0x405078
             notifier->vfptr->notify(notifier, notifier->id, notifier->id, 514, RGE_UNITAI_ACTION_GATHER, this_->targetType, 0); // asm 0x4050A3-0x40503F (the shared notify tail)
             return 0;
@@ -963,7 +963,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
     case RGE_ACTION_STATE_GOTO:                                          // asm case 3 -> loc_405256
     {
         if (!this_->target_obj) {                                        // asm 0x405256-0x405259 (cmp [esi+10h], ebp)
-            RGE_Action_Object* obj = this_->obj;                         // asm 0x40525B ([esi+8])
+            RGE_Action_Object_idb* obj = this_->obj;                         // asm 0x40525B ([esi+8])
             if (obj->attribute_amount_held > 0.0f) {                     // asm 0x40525E-0x40526C (the literal > MATCH row - NaN skips to the master chain in both)
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_RETURN); // asm LABEL_189 (0x405754-0x40575A, push 8)
                 return 0;
@@ -1015,7 +1015,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
     {
         RGE_Static_Object* target = (RGE_Static_Object *)this_->target_obj;                   // asm 0x405392 ([esi+10h])
         if (!target) {                                                   // asm 0x40539C ([esi+8])
-            RGE_Action_Object* obj = this_->obj;
+            RGE_Action_Object_idb* obj = this_->obj;
             if (obj->attribute_amount_held > 0.0f) {                     // asm 0x40539F-0x4053AA (the literal > MATCH row)
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_RETURN); // asm LABEL_127 (0x40579F-0x4057A5, push 8)
                 return 0;
@@ -1064,7 +1064,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
     {
         RGE_Static_Object* target = (RGE_Static_Object *)this_->target_obj;                   // asm 0x4054C1 ([esi+10h])
         if (!target) {                                                   // asm 0x4054C8 ([esi+8])
-            RGE_Action_Object* obj = this_->obj;
+            RGE_Action_Object_idb* obj = this_->obj;
             if (obj->attribute_amount_held > 0.0f) {                     // asm 0x4054CB-0x4054D9 (the literal > MATCH row)
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_RETURN); // asm LABEL_127
                 return 0;
@@ -1105,7 +1105,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             if (X87_LE_NAN(mult, 0.0))                                   // asm 0x4055F2-0x4055FD (fcom const_f_zero; test ah,41h; jz keep - the {<=0, NaN} set seeds 1.0; the .c's literal <= would keep a NaN multiplier)
                 mult = 1.0;
         }
-        RGE_Action_Object* unit = this_->obj;                            // asm 0x405607 ([esi+8])
+        RGE_Action_Object_idb* unit = this_->obj;                            // asm 0x405607 ([esi+8])
         float cap = (float)unit->master_obj->attribute_max_amount;       // asm 0x40560D-0x40561C (movsx word [edx+8Ch] = 140; fild; fstp var_4 - the FLOAT store-round of attr_max)
         float unitGain = (float)(mult * gain);                           // asm 0x405620-0x405624 (fld st; fmul st,st(2); fst var_8 - the rounded product copy; the UNROUNDED product continues below)
         double newTotal = mult * gain + unit->attribute_amount_held;     // asm 0x405628 (fadd [eax+54h] - the 53-bit sum over the UNROUNDED product)
@@ -1131,7 +1131,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             gatherTarget->set_attribute_amount(0, 0, 0);  // asm 0x40568A-0x405698 (the target's slot 63; args (0, 0, 0))
         }
         this_->obj->vfptr->set_attribute_amount(this_->obj, unitGain, 1, 0);  // asm 0x40569E-0x4056AB (the unit's ACTION vtbl slot 63 = +0xFC, idb_types.h:11679; args (float, 1, 0))
-        RGE_Action_Object* unit2 = this_->obj;                           // asm 0x4056B1 (the re-read)
+        RGE_Action_Object_idb* unit2 = this_->obj;                           // asm 0x4056B1 (the re-read)
         float tolerance = (float)fabs((double)unit2->attribute_amount_held - (double)cap);  // asm 0x4056B4-0x4056BD (fld; fsub var_4; fabs; fstp var_8 - the 53-bit sub; /Fa: cvtps2pd x2 + subsd + the fabs andps + cvtsd2ss)
         if (!(unit2->attribute_amount_held >= (double)cap)) {            // asm 0x4056C1-0x4056CD (fcomp var_4; test ah,1; jz LABEL_120 - C0 = {< cap, NaN} enters the transfer block; the {>= ordered} set skips; the literal >= MATCH row: NaN enters in both)
             if (X87_LT_NAN(tolerance, 0.1f)) {                           // asm 0x4056CF-0x4056DE (fld var_8; fcomp flt_6545BC; test ah,1; jz past - the {<, NaN} continue set)
