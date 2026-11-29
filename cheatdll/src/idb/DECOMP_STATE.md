@@ -8931,3 +8931,183 @@ rounds).
 
   - NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md, DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md, DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the C++ conversion ladder - EIGHT tiers converted and in the shipped build (the ORIG-leg state after the DIAG removal). ALL IN-GAME TESTS CLEAN. The Gather update_new desync (the invented i16 truncations) FIXED + CONFIRMED. THE REMAINING SAME-TYPE LOCALS in update_new (attrType2/bankType/unitId/stops/stop/targetMasterId) = the correct types per the idb, no codegen risk - the cleanup pass owed per the transcription-fidelity rules. THE STANDING DECISION: the decode-then-convert route (the migration doc sec 4b) - TRIBE_Combat 75 / TRIBE_Building 70 runtime methods decode as free functions first, the conversion at surface completion. THE TRIBE AUDITS BANKED: TRIBE_Combat 256 slots = 247+9 append (cancel_object/get_pierce_armor/function/higher_check_for_cliff/higher_than_target/work_status/heal_other/initUnitAI/setup), 51 override diffs, slot 0 = the VECTOR variant; TRIBE_Building 259 slots = 256+3 append (take/give_building_attribute/setup), 43 override diffs, the deep bake inventory. THE STANDING SIBLING BAKES: expl2 @0x55A881, expl3 @0x55BE40, regenFix @0x55A974, on_unit_killed @0x55B4F0, the harbor work2 pair @0x55F15E/0x55F198, miscbugfix useSameZoneDropsite @0x55D410. PROTOCOL: the approval gate before every write; the STORE-AND-READ WIDTH VERIFICATION (the (offset,width) pair multiset - the script src/tools/store_read_width_diff.ps1); the FIELD-TYPE IDENTITY GATE (the 15.7 asserts); the intermediate locals carry the idb type exactly. ALSO OWED: the idb regen items; the common.h collisionUnits comment fix; the DECOMP_HIERARCHY Building-row re-walk. CARRIED: the remaining same-type locals cleanup; the state-file entries. THE TOOLS: src/tools/store_read_width_diff.ps1 (the width-verified store-and-read diff - the per-format width-tuner refinement owed). PROTOCOL: all edits approval-gated; the concision directive for the state additions."
 
+  - RUNTIME TRIBE_Combat BATCH TC1 (owner-approved + WRITTEN 2026-11-28): 17 micro
+    hooks, installer 4 -> 21, defs/refs 17/17, 0 dupes. All single-pass (the tier
+    measured: 75 remaining, max 1400 B, 0 two-pass triggers). useSameZoneDropsite =
+    the VERBATIM ADOPTION (the miscbugfix handler tombstoned, the site :878
+    retired). GATES 2/2 TUs 0/0; scan 3459/2788/1 = the adoption; LINK CLOSED.
+    GAME FACTS: master_id 45 + the obj_attr_id remap rows. Re-verify: the
+    installer 21; miscbugfix 0x0055D410 active = 0.
+
+  - RUNTIME TRIBE_Combat BATCH TC2 (owner-approved + WRITTEN 2026-11-29; canRepair
+    re-verified on the owner's challenge - the FDIVRP correction: ST(i) <-
+    ST(0)/ST(i), the .c was RIGHT; the lesson: the fdivr-family decodes cite the
+    semantics table - third instance): 12 hooks, installer 21 -> 33, defs/refs
+    12/12. canRepair = the damage fraction x 0.5f; enter_obj = the re-tests + the
+    named slots 162/88; the volley twins = the divisor-float/gate-double split;
+    calc_attack_modifier = X87_LT_NAN + the slot 251. Boundary casts x3. The
+    removevolley emission = the corollary-(h) st0-spill round53 (the addvolley
+    twin raw - the compiler variance, the 2^-29 class). GATES 2/2; scan
+    3174/2816/12 = all self; LINK CLOSED (752128).
+
+  - RUNTIME TRIBE_Combat BATCH TC3 (owner-approved + WRITTEN 2026-11-29;
+    action_type 124 = Pack owner-supplied, the enum + the game-facts rows; the
+    RGE_ACTION_TYPE enum applied owner-directed): 7 hooks, installer 33 -> 40,
+    defs/refs 7/7. more_room (the SN-6 override, strategicNumber slot 17 =
+    +0x44); remove_obj (the volley retire + the garrison-sprite gate, master id
+    319 exempt - the candidate); heal2 (0x55E000 = the .lst proc heal - the
+    alias; the paid mechanical heal via pay_obj_cost); work_status (the partition
+    from the raw tables byte_55F330/off_55F318 - the offset = -102; the .c's
+    cases EXACT; the emitted 5-row table vs the orig 6-row = the compaction
+    class, 24/24 identical); heal_other (the 12-jz mechanical set); moveTo2 (the
+    cannon Pack gate, set_only_action slot 231); copy_obj (the volley
+    pre-adjust, the Pummel rebuild, the garrison-sprite swap pairs faithful).
+    GATES 2/2; scan 3181/2823/7 = all self; LINK CLOSED (753664). Candidates
+    owed: master id 319, SN 6.
+
+  - RUNTIME TRIBE_Combat BATCH TC4 (owner-approved + WRITTEN 2026-11-29): 5
+    hooks, installer 40 -> 45, defs/refs 5/5. moveTo (the moveTo2 twin, 7-arg;
+    the base = the QUALIFIED member call into the shipped Combat moveTo);
+    save_alarm_info (the town-bell snapshot: get_target_obj slot 82 = +0x148,
+    the findOrderTarget/object chain, the Gather/Hunt @+0x40 derived-extension
+    read); higher_check_for_cliff (the 12-arg cliff comparator: the -1.0f
+    sentinel, the atan2 rule-(j), the X87_LT_NAN +2pi wrap, the flt_6924E8
+    facet tables cpp-local, the four macro forms = the asm's five tests);
+    calc_volley_base_info (the three-switch calculator: the offset -49,
+    {49,50,55,56,58} -> 2.5f, the volley_missile_id validity, the fiadd/fdiv
+    forms - the callee the TC2/TC3 arms live-cite now routes); do_convert (the
+    Jedi conversion: the Convert-task scan, the create_task_action slot 2 +
+    set_only_action, the RGE_UNITAI enums). Boundary casts x5. GATES 2/2; the
+    volley tables 40/40 identical (the compaction class); scan 3186/2828/5 = all
+    self; LINK CLOSED (756224). IN-GAME TC1-TC4 owed. NEXT: TC5 = do_special 346
+    / alarm_resume_work 370 / save 379 / the 390 quartet / shepherd+hunt 406.
+
+  - RUNTIME TRIBE_Combat BATCH TC5 (owner-approved + WRITTEN 2026-11-29): 8
+    hooks, installer 45 -> 53, defs/refs 8/8, 0 dupes. do_special (the Capture
+    task scan: type 135 + the task group 58; the -1/-1 UnitAI block; the two
+    DEAD type() calls faithful); alarm_resume_work (the town-bell 3-arm resume:
+    work2 slot 227 x3 (the 7-arg form), the 514/609 notify slot 120, the x/y >
+    -1.0f position arm); save (the base + the 20-write ladder, all
+    sizeof-form, the unitAI presence INT + the slot-1/master slot-11 save
+    dispatches); the builder family convert/build/trade/shepherd/hunt (the
+    shared skeleton: the already-check -> work slot 13 -> getTask slot 233 ->
+    the ctor -> delete_list + set_only_action 231; the discriminators
+    104/101/111/149/110 via the enums; shepherd+hunt carry the inside_obj
+    gate; the allocs 96/68/84/64/88 walked). THE CTOR-CAST MECHANISM grounded:
+    idb_functions.h declares the CLASS forms (post-undef), the idb_types.h
+    vtbls the _idb forms (under the rename) - the include order is the
+    mechanism. GATES 2/2; scan 3194/2836/8 = all self; LINK CLOSED (760320).
+    Re-verify: the installer 53. IN-GAME TC1-TC5 owed. NEXT: TC6 = do_repair
+    411 / do_attack 413 / canPlayerObjectBeEntered 414 / setUnitAIAction 415 /
+    attack 445.
+
+
+
+
+  - RUNTIME TRIBE_Combat BATCH TC6 (owner-approved + WRITTEN 2026-11-29): 5
+    hooks, installer 53 -> 58, defs/refs 5/5, 0 dupes. do_repair (the self-
+    repair-transform gates 156/222/13 + the task_by_group select, the
+    Repair-task scan type 106 + object_group -1, the 718/618 UnitAI pair);
+    do_attack (the quick_build kill for masters 122/123, the area-attack
+    split with the hit roll + the calc_attack_modifier* damage_mod, the
+    killed-cannon set_attribute_amount drain, the base RGE do_attack via the
+    QUALIFIED member); canPlayerObjectBeEntered (the player/ally gates, the
+    ship-arm canPlayerObjectDoTask + more_room, the building arm: the
+    linked_owner fallback downcast to TRIBE_Building_Object* (the .c's
+    this[1].owner render = the base-pointer artifact; the runtime evidence =
+    the own type-80 gate), the hp*0.2 >= hp gate (FCOMPP = ST(0) vs ST(1):
+    C0 = hp_m*0.2 < hp; the jz -> return 0 on the {hp_m*0.2 >= hp ordered}
+    - the literal >= MATCH row; a NaN product falls through = the proceed),
+    the garrison-type switch byte/table/.c triple-consistent (bit 16 = group
+    1, bit 8 = 28/51, bit 4 = 47/56, bit 2 = 44/46/49/50/52/55, bit 1 =
+    54/58/61), more_room == 1 on the fallback base); setUnitAIAction (the
+    18-case switch -132: the 132/135/136+149 cases -> the 631/731 + 632/732
+    pairs (the RGE_UNITAI_ORDER_CONTROL/SHEPHERD enum rows added derived),
+    the double setCurrentTarget2, the position fetches, the default -> the
+    base setUnitAIAction QUALIFIED member); attack (the cannon state
+    machine: the Pack/Unpack block, the work2 arm, the computerPlayer +
+    inAttackRange2 probe -> the Unpack/Pack arms vs attack2). Boundary
+    casts: the class->idb arg casts at the vtbl dispatches + the idb->class
+    result casts (5 at the gate). THE CTOR-CAST MECHANISM grounded (the
+    idb_functions.h constants = the CLASS forms post-undef; the idb_types.h
+    vtbl members = the _idb forms under the rename). GATES 2/2; scan
+    3199/2841/5 = all self; LINK CLOSED (762880). IN-GAME TC1-TC6 owed.
+
+  - BUILD_NEW DESYNC FIXED + IN-GAME VERIFIED (the owner-reported bisect
+    2026-11-29; the static re-verification exhausted-clean TWICE - the
+    from-scratch instruction walk + the full emission diff + the
+    callee-address verification by .lst proc lines (all 7 callees match:
+    have_action 0x406D90 / get_action 0x406EA0 / get_task 0x406EE0 /
+    action_work 0x406E70 / delete_list 0x4064C0 / object 0x623DB0 / Build2
+    0x565BD0) found NO transcription divergence - THE CAUSE = the work arm
+    never assigned result: the .c's common tail sets result = 1 after the
+    work-or-create arms; the re-target path (an existing Build action on
+    the target) returned 0 instead of 1 - the caller treated the order as
+    failed while the Build action was already re-targeted. FIXED + the
+    same-class sweep: convert_new + trade_new carried the identical
+    missing assignment (the work arms now set result = 1; the .c's common
+    tails at loc_55CD10/loc_55D200/loc_55D390); shepherd/hunt checked
+    clean. THE A/B HARNESS (build_orig + build_new_logger + the flip)
+    localized it: the -o OUT rows ret=1 where the -n rows ret=0 on
+    identical IN rows. THE HARNESS DETAILS: build_orig = the naked
+    __fastcall trampoline (the replay = mov eax, fs:[0] = 64 A1 00 00 00
+    00, the 6-byte instruction covering the full E9 span; the transfer =
+    push 0x55D096 / ret 0 - the emission /Fa-verified); build_new_logger =
+    the IN/OUT rows (the unit id, oID, unconditional, the rand state
+    @0x0069EC98, have_action, the current action's type + get_target_obj,
+    the own group, the return); the installer flip line DIAG-commented
+    next to the shipped build_new_new line. THE A/B PROCEDURE: build A =
+    the logger line uncommented + g_buildTraceOrig = 1 -> the vanilla;
+    build B = = 0 -> _new; the same replay; diff the log row-by-row. THE
+    LOGGER FIXES (owner-directed): the bare fopen/fputs trio = the SAME
+    CRT instance (the mixed-CRT class: the fopen_internal FILE* + my-CRT
+    fputs wrote nowhere - "fputs called but nothing written"); no flusher
+    (the exemplar form - the flush killed performance; the clean game exit
+    lands the tail); tgtx = the target ID with the null guard (the
+    pointer-as-int out - "the pointer instead of the id, probably the same
+    object" masked the diff). THE FCOMPP DIRECTION resolved: FCOMPP
+    compares ST(0) with ST(1) (the P = the double pop, no reversal) -
+    canPlayerObjectBeEntered's gate = the literal >= MATCH row. THE
+    LESSON: the emission diff + the .c diff CANNOT see the MISSING
+    assignment - the A/B rows localize what the static nets structurally
+    cannot; the builder-family skeleton = the result-assignment audit per
+    arm at the write time. GATES 2/2; LINK CLOSED (763904). THE DIAG
+    HARNESS = REMOVED AT SHIP (the zero-symbol sweep). Re-verify: the work
+    arms carry result = 1 x3; the logger tgtx = the id. IN-GAME: TC1-TC6
+    (build re-verified; the rest owed).
+
+  - NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+    DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+    DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the
+    TRIBE_Combat runtime ladder at 58/75 hooks (TC1 17 / TC2 12 / TC3 7 /
+    TC4 5 / TC5 8 / TC6 5 + the 4 construction), ALL GATED + LINKED
+    (efpatch.dll 763904). build_new DESYNC FIXED + IN-GAME VERIFIED (the
+    work-arm result = 1 missing - the A/B harness localized it; convert/
+    trade swept the same). TARGET: TRIBE_Combat_Object__do_attack_new
+    desyncs (the owner bisect). THE PROCEDURE: the strict single-function
+    re-verification first (the from-scratch instruction walk of
+    [0x55C2B0,0x55C44D) + the full emission diff + the callee-address
+    verification by .lst proc lines - the new minimum); the static-
+    exhausted verdict -> the A/B harness per the diagnostic process (the
+    checkAcceleration exemplar: the naked _orig trampoline + the
+    logger/flip + the compiled leg defaults). THE GROUNDINGS WARM: the
+    quick_build gate ((*base_game)->quick_build @+0x9E0), the 122/123
+    instant-kill (the 512/600 notify + die_die_die slot 57), the
+    area-attack split (area_effect_range > 0 / weapon_range < 0.99 =
+    flt_6639C8; the X87_LT_NAN macro form), area_attack slot 253, the hit
+    roll ((rand_internal()*100)/RAND_MAX_INTERNAL - the 80010003h idiom),
+    base_hit_chance @+0x156, calc_attack_modifier slot 95, the damage
+    dispatch slot 58, the killed-cannon set_attribute_amount drain, the
+    base RGE do_attack via the QUALIFIED member (C-era OWNED). THEN: the
+    TC7 batch per the queue (repair 452 / attack2 470 / volley_attack 490
+    / setup 526 / canAttackUnit 534 / notify_of_relation 553 /
+    setup_read 584). CARRIED: the idb regen items; the common.h
+    collisionUnits comment fix; the DECOMP_HIERARCHY Building-row
+    re-walk; the width-tuner refinement; the update_new same-type locals
+    cleanup; the canPlayerObjectBeEntered garrison-type registry rows
+    (the bit 8/4/2/1 group sets - the object_group registry alignment
+    verified, the registry rows owed as the owner designations). PROTOCOL:
+    all edits approval-gated; the callee-address verification = the
+    minimum for the desync re-verifications; the result-assignment audit
+    per arm = the builder-family skeleton rule; the DIAG harness removed
+    at ship."

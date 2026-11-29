@@ -1819,11 +1819,14 @@ void RGE_Moving_Object::evacuate_area(int x1, int y1, int x2, int y2)
 // compares read the NEVER-STORED mirror slots (the .c's v38[2]/
 // v37[2] = asm var_4/var_10 - no stores in the range) = per-machine
 // stack garbage -> per-client walk divergence -> the OOS the patch
-// fixes. The mirrors are DETERMINISTICALLY INITIALIZED (0) per the
-// owner direction 2026-11-17 - the constant is tunable (future work:
-// identify which constants reproduce original outcomes most often);
-// the 0x0B legacy path reads them in the original's shape.
-// RESTRUCTURE (owner-directed 2026-11-17): the asm's while(1) with
+// fixes. THE OWNER RULING 2026-11-29 - THE LEGACY OPTION FIDELITY DROPPED:
+// the vanilla walkers-met test (0x4A6EA3-0x4A6EB5) reads the never-stored
+// var_4/var_10 stack slots = machine-dependent garbage (the OOS source;
+// un-reproducible in-chain - any inserted frame reshapes the leftovers).
+// ALL player options run the deterministic budget-only walk; the test never
+// runs. A legacy-option player (the option byte == 0x0B) is NOTIFIED via
+// log()/chat() ("expect desync" vs a vanilla reference). RESTRUCTURE
+// (owner-directed 2026-11-17): the asm's while(1) with
 // the top decrement + the bottom exits is written as a for loop -
 // the budget decrement is the pure loop count (the original executes
 // exactly `budget` iterations: decrement top, probe, exit when
@@ -1903,12 +1906,9 @@ unsigned __int8 RGE_Moving_Object::find_evacuate_area(int x1, int y1, int x2, in
     // which walker takes the current step
     int w = 0;                                               // asm 0x4A6D5C (xor esi,esi)
 
-    // the .c's v38[2]/v37[2] (asm var_4/var_10): NEVER stored in the original,
-    // so the walkers-met test below reads per-machine stack garbage - the OOS
-    // this function's bake fixes. Deterministic zero init per owner direction
-    // 2026-11-17; the constant is tunable.
-    int mirrorX = 0;
-    int mirrorY = 0;
+    // (the vanilla's v38[2]/v37[2] mirror slots - asm var_4/var_10, read at
+    // the walkers-met exit 0x4A6EA3-0x4A6EB5 but never stored - are GONE:
+    // see the loop tail note; the deterministic walk replaces them)
 
     // exactly `budget` iterations: the original decrements at the top and
     // exits when the post-decrement value is spent (RESTRUCTURE, see header)
@@ -2009,17 +2009,22 @@ unsigned __int8 RGE_Moving_Object::find_evacuate_area(int x1, int y1, int x2, in
 
         // hand the next step to the other walker
         w = !w;                                              // asm 0x4A6E9B-0x4A6EA1 (setnz)
+    }
 
-        // baked EVAC_OOS_FIX (playeroptions.cpp:206 @0x004A6E95, retired in
-        // place): unless this player runs the legacy option level, the walk is
-        // bounded by the budget alone - the for test enforces it
-        if (((unsigned __int8*)this->owner)[0x21] != 0x0B)
-            continue;
-
-        // the 0x0B legacy path: the walkers-met test against the mirror slots
-        // (the uninitialized reads the fix bypasses)
-        if (probeX[0] == mirrorX || probeY[0] == mirrorY)    // asm 0x4A6EA3-0x4A6EB5
-            break;
+    // baked EVAC_OOS_FIX (playeroptions.cpp:206 @0x004A6E95, retired in
+    // place): THE OWNER RULING 2026-11-29 - the legacy option fidelity is
+    // DROPPED. The vanilla legacy behavior reads machine-dependent stack
+    // garbage at the walkers-met exit (asm 0x4A6EA3-0x4A6EB5, the
+    // never-stored var_4/var_10) - un-reproducible in-chain (any inserted
+    // frame reshapes the leftovers) and the cross-machine OOS source. ALL
+    // player options run the deterministic budget-only walk (the for test
+    // enforces the budget; the walkers-met test never runs). The
+    // legacy-option players are NOTIFIED (the log + the chat): a desync vs
+    // a vanilla reference is EXPECTED for them.
+    if (((unsigned __int8*)this->owner)[0x21] == 0x0B)
+    {
+        log("(legacy player option, expect desync)");
+        chat("(legacy player option, expect desync)");
     }
 
     // found-or-not (single retn site 0x4A6ECE; the stub's budget-exhausted

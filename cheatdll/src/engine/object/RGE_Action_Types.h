@@ -34,6 +34,7 @@ enum RGE_ACTION_TYPE
     RGE_ACTION_TYPE_WONDER              = 120,  // Wonder
     RGE_ACTION_TYPE_FARM                = 121,  // Farm
     RGE_ACTION_TYPE_HOUSING             = 123,  // Housing
+    RGE_ACTION_TYPE_PACK                = 124,  // Pack (the Cannon pack order - the moveTo2 pack gate + the work_status arm; owner-supplied 2026-11-29)
     RGE_ACTION_TYPE_UNPACK              = 125,  // Unpack
     RGE_ACTION_TYPE_OFFBOARD_TRADE      = 131,  // Offboard trade
     RGE_ACTION_TYPE_PICKUP_UNIT         = 132,  // Pickup unit
@@ -125,6 +126,8 @@ enum RGE_UNITAI_ORDER
     RGE_UNITAI_ORDER_TRADE              = 715,  // = TRADE 615 + 100
     RGE_UNITAI_ORDER_ENTER              = 717,  // = ENTER 617 + 100
     RGE_UNITAI_ORDER_REPAIR             = 718,  // = REPAIR 618 + 100
+    RGE_UNITAI_ORDER_CONTROL            = 731,  // = CONTROL 631 + 100 (derived by the same +100 rule; the consumer = TRIBE_Combat_Object__setUnitAIAction_new, asm mov ebx,277h)
+    RGE_UNITAI_ORDER_SHEPHERD           = 732,  // = SHEPHERD 632 + 100 (derived; the consumer = setUnitAIAction_new, asm mov ebp,2DCh)
 };
 
 // RGE_Player::attributes (float* @+0xAC = 172; [index] = +4*index). The

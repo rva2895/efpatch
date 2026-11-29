@@ -144,6 +144,7 @@ Convert range logic).
 | 120 | Wonder |
 | 121 | Farm |
 | 123 | Housing |
+| 124 | Pack |
 | 125 | Unpack |
 | 131 | Offboard trade |
 | 132 | Pickup unit |
@@ -234,7 +235,8 @@ in the master structs.
 | 836 | AA counter-battery projectile master (the Air Cruiser vs Aircraft) - owner designation owed | the same selection: the launcher is an Air Cruiser AND the target is an Aircraft -> master_objects[836] (asm 0x444283, [ecx+0D10h] = 836*4) |
 | 109 | Self-powered master - owner designation owed | is_powered_new: the self-powered id set {109, 82, 50} (asm 0x54BDD7 cmp cx,6Dh) - the tile power query skipped |
 | 82  | Self-powered master - owner designation owed | is_powered_new: the same set (asm 0x54BDE1 cmp cx,52h); also the enter_target deposit-exclusion candidate (the A3c note) |
-| 199 | Aqua Harvester | farm.h (the gather tier's Aqua bake) |
+| 199 | Aqua Harvester | farm.h (the gather tier's Aqua bake); ALSO TRIBE_Combat_Object__keepGatheringWhenObjectIsOut_new (asm 0x55D3BE cmp 0C7h) - the gather-keep drop-target set {50 Farm, 45, 199} |
+| 45 | (master_id/target-type namespace) - owner designation owed | TRIBE_Combat_Object__keepGatheringWhenObjectIsOut_new (asm 0x55D3B9 cmp 2Dh): the gather-keep set {50 Farm, 45, 199 Aqua Harvester} - NOT the object_group 45 (Cargo Trader); the target-type namespace per the 199 pairing |
 | 1239 | expl_droid vanilla sentinel (the suicide-attack list's vanilla-only gate) | expldroid.cpp:73 (the bake's not-installed arm) |
 
 
@@ -488,6 +490,16 @@ conversion.cpp's check_meditation_and_purge tests {7 Work2, 6 Work,
   CONFIRMED (asm 0x54B950-0x54B9C4): group 58 (Worker) with a sprite ->
   the sprite NAME's last digit in {'1','3','4','5','7'} -> 1; else
   object_flags bit 4 (mechanical). The armed-worker vs mechanical split.
+
+- **obj_attr_id remap {0->4, 1->1, 2->0, 3->3, default -1}** —
+  TRIBE_Combat_Object::obj_attr_id @0x555E620 (u8 return -1-bound; jump
+  table off_55E654, 4 cases). UNKNOWN per value: the attribute-id
+  namespace mapping (the caller passes an attribute index; the return
+  is the object-side attribute id - the {Food 0->4, Carbon 1->1,
+  Ore 2->0, Nova 3->3} pairing reads as the player-vs-object attribute
+  id swap, NOT grounded). Callers: TRIBE_Building_Object__spawn_death_
+  obj+97 (by-address, routes), TRIBE_Action_Shepherd__drop_stuff+40.
+  Re-verify: the DAT-driven attribute semantics or the owner.
 
 - **gbg_isBiological (vtbl slot 24) = the biological test** - CONFIRMED
   (asm 0x54B9E0-0x54BA60): group {58 Worker, 14 Utility Trawler} with a

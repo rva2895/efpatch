@@ -917,14 +917,19 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_new(
 // ignore_obj / ignore_obj2 / object_state >= 7 gates; id-50 master gate
 // (semantics not yet supplied - DECOMP_GAME_FACTS.md; moving units with
 // speed @208 never block); desolid TRIBE_Building_Object gate (SIMPLER
-// than check_placement: no group 34/36 exclusion, mutual allies alone
-// pass - no gameType call, asm 0x5C8160-0x5C81A3); can_be_built_on == 1
+// than check_placement: no group 34/36 exclusion, no gameType call, asm
+// 0x5C8160-0x5C81A3 - NON-mutual-ally desolid buildings are SKIPPED (the
+// two test/jz at 0x5C8188/0x5C81A3 -> the object-loop continue), mutual
+// allies FALL THROUGH and CAN block; the 2026-11-29 desync fix restored
+// this polarity - the TC-era write had it inverted); can_be_built_on == 1
 // skips; blocker gate orx > 0 && ory > 0 && (rz > 0 || id == 50 ||
 // Fruit Bush group 27) as a positive wrap (asm skip-chain 0x5C81B6-
 // 0x5C81FA, truth-table-equivalent restructure; see the shipped RGE /
-// Combat scan forms); AABB |obj->world_x - col| < radius_x &&
-// |obj->world_y - row| < radius_y (both strict <, test ah,1 at
-// 0x5C823E/0x5C8251). NO early exit: a collision sets the found flag and
+// Combat scan forms); AABB |obj->world_x - col| < radius_x (compared
+// UNROUNDED on st0, 0x5C8238) && the STORE-ROUNDED |obj->world_y - row|
+// < radius_y (the var_28 fst, 0x5C820E/0x5C8225), both the {<, NaN} fall
+// = the overlap (test ah,1; jz skips at 0x5C823E/0x5C8251 - the
+// X87_LT_NAN macro form). NO early exit: a collision sets the found flag and
 // the scan runs to completion (several units can be affected); result =
 // found ? 6 : 0. Collision action (asm 0x5C8256-0x5C82C7):
 // obj->vfptr->get_target_obj(obj) (RGE_Static_ObjectVtbl slot 82 =
@@ -938,6 +943,14 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_new(
 // Runtime-type evidence: master_type >= 30 -> the runtime object is
 // RGE_Moving_Object or a derived tier (flat structs mirror their base
 // prefix; walker-calibrated) - the evacuate_area cast.
+// PRECISION SCOPE: the whole-function float_control(precise) bracket (the
+// rule-(k) mechanism) - the (double)-widened scan-bound and evacuate-arg
+// chains shrank to subss/addss+cvttss2si under /fp:fast despite the
+// explicit operand casts (the incrementWaypoint precedent: the casts fail
+// to resist in the int-conversion context; the precise bracket pins the
+// cvtps2pd/subsd/cvttsd2si forms). Re-gate obligation: verify the bounds
+// and the evacuate chains emit the double forms (no subss/addss in them).
+#pragma float_control(precise, on, push)
 unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_units_new(
     TRIBE_Master_Building_Object* this_, DWORD dummy,
     RGE_Player* player, float col, float row,
@@ -948,12 +961,15 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_uni
     const float radius_x = this_->radius_x;   // @60 (0x3C)
     const float radius_y = this_->radius_y;   // @64 (0x40)
 
-    // Scan rectangle +-8.0 tiles; __ftol float->int32 + i16 truncation
-    // (asm 0x5C8039-0x5C8077), clamps identical to check_placement.
-    __int16 scan_col0 = (__int16)(int)(col - 8.0f);
-    __int16 scan_row0 = (__int16)(int)(row - 8.0f);
-    __int16 scan_col1 = (__int16)(int)(col + 8.0f);
-    __int16 scan_row1 = (__int16)(int)(row + 8.0f);
+    // Scan rectangle +-8.0 tiles; the asm's fld/fsub flt_657DC0 chains
+    // __ftol'd at 53-bit (asm 0x5C8008-0x5C8074) - the (double)-widened
+    // chains per rule (f) (the 24-bit subss form truncated a rounded
+    // value - the DESYNC FIX #6 class, the sibling precedent), then the
+    // i16 truncation; clamps identical to check_placement.
+    __int16 scan_col0 = (__int16)(int)((double)col - 8.0);      // asm 0x5C8008-0x5C8039
+    __int16 scan_row0 = (__int16)(int)((double)row - 8.0);      // asm 0x5C803E-0x5C804E
+    __int16 scan_col1 = (__int16)(int)((double)col + 8.0);      // asm 0x5C8053-0x5C805F
+    __int16 scan_row1 = (__int16)(int)((double)row + 8.0);      // asm 0x5C8064-0x5C8074
     if (scan_col0 < 0)
         scan_col0 = 0;
     if (scan_col1 >= map->map_width)
@@ -991,19 +1007,23 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_uni
                     && master->master_type >= RGE_MASTER_TYPE_MOVING
                     && master->speed > 0.0f)
                     continue;
-                // Desolid Building(80) blockers: mutual allies may place
-                // over them (simpler than check_placement - no group
-                // 34/36 exclusion, no gameType gate). Runtime-type
-                // evidence: master_type == 80 -> TRIBE_Building_Object
-                // (factory identity); desolid_flag @565.
+                // Desolid Building(80) blockers: NON-mutual-ally desolid
+                // buildings are SKIPPED (the asm's two test/jz at
+                // 0x5C8188/0x5C81A3 -> the object-loop continue); mutual
+                // allies FALL THROUGH into the remaining gates and CAN
+                // block - the sibling check_placement's verified semantics.
+                // (Simpler than check_placement: no group 34/36 exclusion,
+                // no gameType gate.) Runtime-type evidence: master_type ==
+                // 80 -> TRIBE_Building_Object (factory identity);
+                // desolid_flag @565. The 2026-11-29 desync fix restored the
+                // polarity - the TC-era write had it inverted.
                 if (master->master_type == RGE_MASTER_TYPE_BUILDING
                     && ((TRIBE_Building_Object*)obj)->desolid_flag)
                 {
-                    if (player->vfptr->isAlly(player, obj->owner->id)          // vtbl slot 9 (+0x24), idb_types.h:7128
-                        && obj->owner->vfptr->isAlly(obj->owner, player->id))  // TRIBE_PlayerVtbl slot 9 (+0x24), idb_types.h:1102
-                    {
-                        continue;
-                    }
+                    if (!player->vfptr->isAlly(player, obj->owner->id)          // asm 0x5C8183-0x5C8188 (slot 9 = +0x24; test/jz -> the object-loop skip)
+                        || !obj->owner->vfptr->isAlly(obj->owner, player->id))  // asm 0x5C819E-0x5C81A3 (the mutual-ally reverse; test/jz -> the skip)
+                        continue;                                               // asm loc_5C82D1 - the non-ally desolid building does NOT block
+                    // the mutual allies fall through (asm 0x5C81A9)
                 }
                 if (master->can_be_built_on == 1)   // @91
                     continue;
@@ -1015,11 +1035,14 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_uni
                     && (master->radius_z > 0.0f || master->id == 50
                         || master->object_group == 27))
                 {
-                    float dx = obj->world_x - col;   // @72
-                    float dy = obj->world_y - row;   // @76
-                    if (dy < 0.0f) dy = -dy;         // test ah,1
-                    if (dx < 0.0f) dx = -dx;
-                    if (dx < radius_x && dy < radius_y)   // both strict <
+                    double dx = (double)obj->world_x - (double)col;   // asm 0x5C8200-0x5C8203: the st0 chain, compared UNROUNDED at 0x5C8238
+                    float dy = obj->world_y - row;                    // asm 0x5C8207-0x5C820E: the var_28 fst store-round - the float local replicated
+                    if (X87_LT_NAN(dy, 0.0f))                         // asm 0x5C821A-0x5C8225 (the {<, NaN} fall negates)
+                        dy = -dy;
+                    if (X87_LT_NAN(dx, 0.0))                          // asm 0x5C822F-0x5C8236 (fcom; test ah,1; jz skips; the fchs fall)
+                        dx = -dx;
+                    if (X87_LT_NAN(dx, radius_x)                      // asm 0x5C8238-0x5C8241 (fcomp var_20; test ah,1; jz -> the no-overlap skip; the {<, NaN} fall = the overlap)
+                        && X87_LT_NAN(dy, radius_y))                  // asm 0x5C8247-0x5C8254 (fld var_28; fcomp var_24; test ah,1; jz -> skip)
                     {
                         if (obj->get_target_obj() != ignore_obj   // slot 82 (+0x148), idb_types.h:4013
                             && master->master_type >= RGE_MASTER_TYPE_MOVING
@@ -1030,10 +1053,10 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_uni
                             // mirrored flat structs).
                             RGE_Moving_Object__evacuate_area(
                                 (RGE_Moving_Object*)obj,
-                                (int)(col - radius_x - 2.0f),   // flt_6552F4 = 2.0
-                                (int)(row - radius_y - 1.0f),
-                                (int)(radius_x + col + 1.0f),
-                                (int)(radius_y + row + 1.0f));
+                                (int)((double)col - (double)radius_x - 2.0),   // asm 0x5C82B0-0x5C82BF (fld col; fsub var_20; fsub flt_6552F4; __ftol - the 53-bit chain)
+                                (int)((double)row - (double)radius_y - 1.0),   // asm 0x5C829C-0x5C82AB
+                                (int)((double)radius_x + (double)col + 1.0),   // asm 0x5C8288-0x5C8297
+                                (int)((double)radius_y + (double)row + 1.0));  // asm 0x5C8275-0x5C8283
                         }
                         found = 1;   // asm 0x5C82CC; NO early exit
                     }
@@ -1043,6 +1066,7 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_for_uni
     }
     return found ? 6 : 0;   // asm 0x5C8312-0x5C8323 / xor al,al at 0x5C8329
 }
+#pragma float_control(pop)
 
 // Replacement for TRIBE_Master_Building_Object::draw
 // Original: TRIBE_Master_Building_Object__draw @ 0x005C7880

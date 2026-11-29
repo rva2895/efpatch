@@ -313,13 +313,18 @@ __declspec(naked) void include_random_map_def_setup() //005CA812
     }
 }
 
-unsigned __int8 __fastcall useSameZoneDropsite_new(TRIBE_Combat_Object* obj)
-{
-    if (current_loaded_version >= 6)
-        return 1;
-    else
-        return obj->master_obj->object_group != 12 && obj->master_obj->object_group != 14;
-}
+// TOMBSTONED 2026-11-28 (the owner-approved adoption, the get_weapon
+// precedent): the owned replacement TRIBE_Combat_Object__useSameZoneDropsite_new
+// (src/engine/object/TRIBE_Combat_Object.cpp) carries this handler's code
+// verbatim - the canonical class-prefixed name transfers; the entry collision
+// at 0x55D410 is resolved by the adoption. Former body:
+//     unsigned __int8 __fastcall useSameZoneDropsite_new(TRIBE_Combat_Object* obj)
+//     {
+//         if (current_loaded_version >= 6)
+//             return 1;
+//         else
+//             return obj->master_obj->object_group != 12 && obj->master_obj->object_group != 14;
+//     }
 
 void __stdcall do_rec_header_pos_fix(TCommCommandLog* log)
 {
@@ -866,7 +871,11 @@ void setMiscBugfixHooks(int ver)
         setHook((void*)0x005F7D1E, on_shipyard_target_task);
 
         //trawler dropsite zone
-        setHook((void*)0x0055D410, useSameZoneDropsite_new);
+        // retired 2026-11-28: baked into TRIBE_Combat_Object__useSameZoneDropsite_new
+        // (src/engine/object/TRIBE_Combat_Object.cpp - the verbatim adoption),
+        // see 0x0055D410. The owned replacement hooks the entry; re-enabling this
+        // line would overwrite the owned E9 (the entry-fight class).
+        //setHook((void*)0x0055D410, useSameZoneDropsite_new);
 
         //exclude rs fort annex power droid
         // STAYS RETIRED (the conversion ENTRY-FIGHT, 2026-11-28): 0x0054B4E0 =
