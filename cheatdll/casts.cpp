@@ -873,7 +873,7 @@ void setCastHooks()
     if (g_origRGEStatic) setHook((void*)0x0054BB42, stealth1);   // THE CONVERSION GATE: the interior site (is_invisible, +0x92) - the ORIG leg installs, the NEW leg = the dead bytes (the stealth1 bake carries)
 
     setHook((void*)0x004AF323, writeSaveHook);
-    setHook((void*)0x004AEEEE, readSaveHook);
+    //setHook((void*)0x004AEEEE, readSaveHook); // implemented in decomp obj list loaders
     setHook((void*)0x0061D9A5, verLoadHook1);
     setHook((void*)0x0061DBBA, verLoadHook2);
     setHook((void*)0x0062059F, verSaveHook1);

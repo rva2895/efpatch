@@ -9111,3 +9111,64 @@ rounds).
     minimum for the desync re-verifications; the result-assignment audit
     per arm = the builder-family skeleton rule; the DIAG harness removed
     at ship."
+
+## SESSION (2026-11-29/30): TC7 BATCH WRITTEN + THE SAVE-LOAD CRASH INVESTIGATION
+
+- BATCH TC7 (owner-approved + WRITTEN 2026-11-30): 7 hooks, installer 65 → 72, defs/refs 72/72.
+    repair @0x55CEC0 (452B) — the builder-family skeleton: the already-check (type 106 + the target match → 1), the
+    work arm (slot 13, the target's world coords → 1), the self-repair-transform (task_by_group 1 → master_objects[156]
+    / 2 → master_objects[222] — the registry candidates — non-null → transform slot 51, falls through), getTask (slot
+    233) → 0 on null, Repair2 (operator_new 0x48 = 72 = sizeof walked, :4232 → 0x56FB10) → delete_list + set_only_action
+    (slot 231) → 1. The .c's tail `return result` = the artifact (the asm's task-null path = eax 0). The SEH chunk
+    0x644AB0. Exit paths: 0x55CF04(0)/0x55D009(0)/0x55D055(0)/0x55D084(1).
+    attack2 @0x55BC40 (470B) — the volley/attack gate: the missile gating (missile_id @+340 word; volley_missile_id
+    @+440 vs master_object_num @+112), the volley count (max_attacks @+424 u8, cvf @+432 float→ftol, next_volley @+436
+    u8), the no-spread groups {32,49}, the spread roll (rand*2)/RAND_MAX_INTERNAL+1, attack_timer @+372 = 0.05f, the fan
+    (offset = rand×spread×(1/32767) − spread×0.5; flt_654CC8 = 00 01 00 38 = 1/32767 float → written 1.0f/32767.0f),
+    the tail gates (!first_shot→0; missile_id<0→0) → the base RGE attack3 @0x004443C0 (the UNOWNED RGE fire fn, the
+    direct idb-constant call). Exit: loc_55BE0E(0)/0x55BE0B(the attack3 result).
+    volley_attack @0x55C0C0 (490B) — the volley shot: the facing rotation (cos/sin of angle @+200, the ≤1-ulp CRT class),
+    the muzzle offset (adj @+436 > 0 → the offset/adj + the weapon offsets @348/352/356; else the raw), in_range =
+    sqrt(rx²+ry²) + weapon_range @+324 + 6.0f (flt_659F3C = 00 00 C0 40), the two-missile ladder (the volley master
+    master_objects[volley_missile_id] → make_new_obj slot 12 → init_missile2(m, 0, ...) — the launcher NULL; the
+    fallback master_objects[missile_id movsx] → init_missile2(m, attacker, ...); the creation failure → straight to
+    the notify), fired_from_id @+388 = id, the notify (512/600/−1, slot 120), ONE return site: always 1.
+    setup @0x55A110 (526B) — the 5 clears + the base Combat setup (routes) + the capture gate (owner id 0 + the groups
+    {28,1,42,20,21,0,4,60,5} + master id 826 → capture_flag @+376 = 1) + type @+94 = 70 + raider_build_countdown @+396
+    = 0 + initUnitAI (slot 254 = +0x3F8) + own_master @+430 = 0 + cvf @+432 = master's @+420 + next_volley @+436 = 0 +
+    using_special @+437 = 0 + the population attrs ([37]/[40], slots 9/8) + the Jedi seed (group 50 → amount_held @+84
+    = 100.0, type_held @+92 = 34) + attr_amt[0..5] = 0 (the 3 dword stores @+380/384/388) + decay_timer @+392 WORD =
+    (WORD)__ftol(attributes[65] × 1000.0f) (flt_662B80 = 00 00 7A 44) + the town-bell inits + the Building early-out
+    (master_type 80 → return 1) + the build-cost sum (the inventory: the id ≥ 0 signed && flag == 1 → += amount, ×3 =
+    _countof) → add_attribute_num(owner, 98, za, 0) + (owner, 164, za, 0) (slot 32 = +0x80) + return 1.
+    canAttackUnit @0x55FE90 (534B) — !unit → 1; the id ladder = the three byte-indexed jump tables (byte_5600B4[86]
+    for [192..277] / byte_560114[31] for [603..633] / byte_56013C[64] for [645..708]) + the outlier chains → the
+    scan-set ids → the ally-blast scan (±(area_effect_range @+328 + 0.5f), the ftol pairs, the map clamps); per tile
+    object: != this && master_type 70|80 && state < 3 && isAlly → return 0; exhausted → 1. THE SWITCH-TABLE BYTE
+    COMPARISON at the /Fa gate: byte_5600B4[86]/byte_560114[31]/byte_56013C[64] + jpt_55FEE1/jpt_55FF17/jpt_55FF39.
+    notify_of_relation @0x55E670 (553B) — VOID; relation == 0 → return; nullsub_1(player_id, relation) @0x408FC0
+    (retn 8 = the 2-arg no-op, kept faithful); the garrison eject (inside_obj @+44 owned → Building(80):
+    unload_object + the group-53 find_drop_location → the settle arm; then exit_obj(85) + destroy_obj(56) while
+    inside_obj persists) + the gather-drop (the master group 53 → the DOWNWARD objects loop → the settle/not-found
+    arms). VOID.
+    setup_read @0x55A330 (584B) — the 2 clears + the base Combat setup_read (routes) + type @+94 = 70 + cvf = master's
+    + the stream (next_volley(1)/using_special(1)/own_master(1) → the own-master reconstruction 70→0x1C8/80→0x228 →
+    attr_amt 6×(2) → decay_timer(2) → raider(4) → locked_down(4) → inside_garrison(1) → the scratch(4)==1 →
+    initUnitAI + load → the town-bell flag(1)/id(4)/x(4)/y(4)/id2(4)/type(4)/action(4) → berserker_timer(4) →
+    num_builders(1)/num_healers(1)). All widths sizeof-exact. The SEH chunk 0x644A10. return 1.
+    THE COLLISION SCAN: 3,207 sites / 0 in-range hits across all seven ranges. GATES: TU 0 errors; LINK closed
+    (efpatch.dll 769,536). IN-GAME VALIDATION OWED for the batch. The owner will apply the save-load fix after
+    TRIBE_Object_List::Load + RGE_Player_Object_List::Load are decoded (the loader decode = the next session's work).
+- THE LOADER DECODE QUEUE (the owner-directed next work): TRIBE_Object_List::Load + RGE_Player_Object_List::Load
+    (the save-game object deserialization loops). The owner will apply the fix after these are decoded. CARRIED: the
+    idb regen items; the common.h collisionUnits comment fix; the DECOMP_HIERARCHY Building-row re-walk; the registry
+    candidates owed (master ids 156/222 the repair-transform, the canAttackUnit id-ladder scan-set, the 826 capture-exempt
+    id); the TC7 in-game validation owed. PROTOCOL: all edits approval-gated; the strict single-function re-verification =
+    the minimum for the desync re-verifications; the DIAG harness removed at ship.
+
+## SESSION (2026-11-29): THE TRIBE_COMBAT DESYNC ROUNDS + THE LEGACY-OPTION RULING + THE HARNESS CYCLE
+
+- DESYNC FIX — TRIBE_Combat_Object__do_attack_new (the owner bisect; the strict re-verification per the new minimum): the area-attack split branch INVERTED — X87_LT_NAN(weapon_range, 0.99f) was the AREA-proceed set written as a BASE-entering disjunct (the asm `test ah,1; jz` takes BASE on {>= ordered}; the .c's `>=` render was RIGHT). Fixed: `X87_LE_NAN(area_effect_range, 0.0f) || weapon_range >= 0.99f`. The callee-address verification by .lst proc lines (the new minimum): RGE do_attack 0x00444720 (XREF do_attack+167 = 0x55C417 ✓); the five TRIBE vtbl slots line-arith exact (area_attack = slot 237/+0x3B4 — the written "slot 253" was wrong arithmetic, fixed in the comment); the 80010003h idiom = /32767 scripted-exact (imul treats eax SIGNED — the unsigned-magic emulation was wrong). LESSON: the split polarity attaches to the BRANCH TARGET — the jz/jnz taken-set is the if-condition, never the fall-through set (the TEST MASK class, second instance). Re-verify: the split lines; the /Fa jbe/jae.
+- DESYNC FIX — TRIBE_Combat_Object__moveTo_new + __moveTo2_new (the owner bisect + the sweep directive): THE SAME MISSING-BASE-FALL-THROUGH class — the group != 36 check after the Pack/Unpack gate routes the UNDEPLOYED CANNON (34) to the base (moveTo: 0x55FDF5 jnz loc_55FE4F → RGE_Combat_Object__moveTo 0x00445660; moveTo2: 0x55FD05 jnz loc_55FD5F → moveTo3 0x00445510, XREF moveTo2+CB = 0x55FD6B); the written forms returned 0 with no base call (the header comments NAMED the fall-through — the decode knew, the write dropped it). FIXED: the else-if/else restructure; result = the base return. Callee verification: get_action 0x00406EA0 / Pack2 0x0056F7C0 / moveTo3 0x00445510 / moveTo 0x00445660; sizeof(TRIBE_Action_Pack) = 72 = 0x48 walked exact. THE SWEEP: every base-call-bearing owned TRIBE_Combat hook walked vs its asm (attack's 5 attack2 arms, setUnitAIAction's byte_55F800 raw partition, the modify trio, remove_obj, heal2, heal_other, save, destructor, enter, move_to, transform, enter_obj, new_sprite, die_die_die, cancel_object, copy_obj, garrisoned_count) — ALL CLEAN; the builder family = no base-call class. Emission = the merged-base-block form (each path calls once — the codegen-neutral class). LESSON: when the asm's second gate's ELSE is the base call, the written else must BE the base call — the result-assignment audit extends to base-call reachability per arm. Re-verify: the two else arms; the /Fa merged blocks.
+- DESYNC (3 ROUNDS) — TRIBE_Master_Building_Object__check_placement_for_units_new (an old desync from the 2026-11-15 master tier). R1 fixed 4 real divergences (the desolid ally polarity INVERTED — the non-mutual-ally desolid Building SKIPPED per the two test/jz @0x5C8188/0x5C81A3, the allies fall through and CAN block, the sibling check_placement's verified semantics; the rule-(f) doubles at the scan bounds + the evacuate args; the AABB |dx| unrounded on st0 + the X87_LT_NAN macros; the casts failed to resist the /fp:fast shrink → the float_control(precise) function bracket, the rule-(k)) — still desyncing. R2: static exhausted (3 walks + the .c + the emission + the scan 3207/2775/1=self) → the A/B harness (the cpf logger + the exe-verified trampolines + the evac observer, the 2×2 body×callee leg matrix) — leg A1 (the vanilla cpf + the shipped evac) DESYNCS → the cpf body exonerated. R3 THE ROOT CAUSE (the owner's debugger inspection @0x4A6EA3/0x4A6EAF): the vanilla var_4 = 0, var_10 = a random pointer → the vanilla Y-exit NEVER fires; our mirrorY = 0 fired at probeY == 0 (the top-edge placements). THE OWNER RULING — THE LEGACY OPTION FIDELITY DROPPED: find_evacuate_area_new = the deterministic budget-only walk for ALL player options (the walkers-met test + the mirrors REMOVED); the legacy-option player (owner[0x21] == 0x0B) is NOTIFIED via log() + chat() "(legacy player option, expect desync)" — the detection feature, SHIPPED. LESSONS: (a) the bisect attribution confounds when the hook under test shares the diverging CALLEE with the unhooked reference — the 2×2 body×callee matrix resolves it; (b) the deduced-garbage values come from the debugger at the read sites, never from a zeros default; (c) the vanilla find_evac is UN-OBSERVABLE in-chain — the owner's instruction traces PROVED the identical head execution + the 0x174-deeper stack; the offline instruction tracer = the only valid instrument for the stack-history-sensitive functions. Re-verify: the desolid gate; the bracket pragmas; the loop = the pure budget iteration; the notification emission.
+- THE DIAG HARNESS CYCLE: the cpf/evac/fea loggers + the 3 exe-verified trampolines + the leg matrix BUILT, USED, and REMOVED (the zero-symbol sweep at the source/listing/binary: cpf_log/evac_log/fea_log/build_new_log ABSENT from the DLL; "legacy player option" PRESENT). The build_new DIAG block in TRIBE_Combat_Object.cpp removed too (g_buildTraceOrig/build_orig/build_new_logger/build_log_row + the installer flip residue). The shipped hook lines restored clean (cpf _new @0x5C8000; the evac/fea trampolines @0x4A6BA0/0x4A6C20; build_new @0x55D090). The owner's own conversion-era additions in RGE_Moving_Object.cpp (g_origRGEMoving, rmo_movementPriority_orig, the site→method leg-gate table) untouched. GATES: every round 0/0 + the LINK gate closed; the final efpatch.dll 763,392 (the owner's re-enabled tree). The R1/R2 cpf corrections STAND as independent fixes. CARRIED: the idb regen items; the common.h collisionUnits comment fix; the DECOMP_HIERARCHY Building-row re-walk. NEXT: the TC7 batch (repair 452 / attack2 470 / volley_attack 490 / setup 526 / canAttackUnit 534 / notify_of_relation 553 / setup_read 584).

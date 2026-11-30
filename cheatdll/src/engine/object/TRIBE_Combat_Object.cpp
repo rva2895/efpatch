@@ -2351,6 +2351,568 @@ int __fastcall TRIBE_Combat_Object__attack_new(TRIBE_Combat_Object* this_, DWORD
     return result;                                                          // asm retn 8 on every path
 }
 
+// ===================================================================
+// BATCH TC7 - the remaining TRIBE_Combat_Object runtime hooks (7):
+// repair 452 / attack2 470 / volley_attack 490 / setup 526 /
+// canAttackUnit 534 / notify_of_relation 553 / setup_read 584.
+// All single-pass (the measured extents 452-584 B).
+// ===================================================================
+
+// The repair order - the builder-family skeleton (the repair flavor).
+// Arms: no-target->0; the already-check (the same-target same-type
+// re-target)->1; the in-progress work arm->1; the self-repair-transform
+// (task_by_group 1 -> master_objects[156] / 2 -> master_objects[222] -
+// the registry candidates - non-null -> transform, falls through);
+// getTask (slot 233) -> 0 on null; the Repair action create (Repair2,
+// operator_new 0x48 = 72 = sizeof walked) -> 0 on null; delete_list +
+// set_only_action (slot 231) -> 1. The .c's tail `return result` render
+// = the artifact (the asm's task-null path returns eax = 0: no eax set
+// at 0x55CFF8-0x55D009). Exit paths: 0x55CF04 (0), 0x55D009 (0),
+// 0x55D055 (0), 0x55D084 (1). The SEH chunk 0x644AB0 (the alloc unwind).
+// asm 0x55CEC0-0x55D084; retn 8.
+int __fastcall TRIBE_Combat_Object__repair_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    int targetID, int unconditional)
+{
+    void* node = 0;
+    int result = 0;
+    __try
+    {
+        RGE_Static_Object* target = (RGE_Static_Object*)RGE_Game_World__object(   // asm 0x55CEE8 (:6086)
+            (RGE_Game_World*)this_->owner->world, targetID);                      // asm 0x55CEDF-0x55CEE2
+        if (target == 0)                                                          // asm 0x55CEEF-0x55CEF1
+            return 0;                                                             // asm 0x55CF04
+        if (unconditional == 0                                                    // asm 0x55CF0B-0x55CF0D
+            && RGE_Action_List__have_action(this_->actions) == 1)                 // asm 0x55CF0F-0x55CF1C (cmp al,1)
+        {
+            RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CF24 (:78)
+            if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target   // asm 0x55CF2D (slot 20 = +0x50)
+                && current->vfptr->type(current) == RGE_ACTION_TYPE_REPAIR)       // asm 0x55CF43-0x55CF4A (slot 6 = +0x18; cmp ax,6Ah)
+                return 1;                                                         // asm jz loc_55D06E
+        }
+        if (RGE_Action_List__have_action(this_->actions) == 1)                    // asm 0x55CF50-0x55CF5D
+        {
+            RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CF65
+            if (current->vfptr->type(current) == RGE_ACTION_TYPE_REPAIR)          // asm 0x55CF6E-0x55CF75
+            {
+                RGE_Action* in_progress = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CF7D
+                in_progress->vfptr->work(in_progress, (RGE_Static_Object_idb *)target,   // asm 0x55CF93 (slot 13 = +0x34)
+                    target->world_x, target->world_y, target->world_z);           // asm 0x55CF82-0x55CF90 (@+72/76/80)
+                return 1;                                                         // asm 0x55CF96 jmp loc_55D06E
+            }
+        }
+        unsigned __int8 task_by_group = this_->master_obj->task_by_group;         // asm 0x55CF9E (@+284, byte)
+        RGE_Master_Static_Object* transform_target = 0;
+        if (task_by_group == 1)                                                   // asm 0x55CFA4-0x55CFA7
+            transform_target = this_->owner->master_objects[156];                 // asm 0x55CFAF ([edx+270h] = [156]; the registry candidate)
+        else if (task_by_group == 2)                                              // asm 0x55CFB9-0x55CFBC
+            transform_target = this_->owner->master_objects[222];                 // asm 0x55CFC4 ([ecx+378h] = [222]; the registry candidate)
+        if (transform_target != 0)                                                // asm 0x55CFB5-0x55CFCC
+            this_->vfptr->transform(this_, transform_target);                     // asm 0x55CFD3 (slot 51 = +0xCC; the fall-through - NOT a return)
+        RGE_Task* task = this_->vfptr->getTask((TRIBE_Combat_Object*)this_, (RGE_Static_Object_idb *)target,   // asm 0x55CFEC (slot 233 = +0x3A4)
+            target->world_x, target->world_y, target->world_z,                    // asm 0x55CFD9-0x55CFE8
+            RGE_ACTION_TYPE_REPAIR);                                              // asm 0x55CFE1 (push 6Ah; the __int16 arg)
+        if (task == 0)                                                            // asm 0x55CFF4-0x55CFF6
+            return 0;                                                             // asm 0x55D009 (eax = 0 - the getTask result)
+        node = operator_new_internal(sizeof(TRIBE_Action_Repair));                // asm 0x55D00C-0x55D013 (push 48h; sizeof walked = 72)
+        RGE_Action* action = 0;
+        if (node != 0)                                                            // asm 0x55D01A-0x55D024
+            action = (RGE_Action*)TRIBE_Action_Repair__TRIBE_Action_Repair2(      // asm 0x55D02B (:4232 -> 0x56FB10)
+                (TRIBE_Action_Repair*)node, (RGE_Action_Object*)this_,
+                task, target);                                                    // asm 0x55D026-0x55D029 (obj_in, task_in, target_obj_in)
+        if (action == 0)                                                          // asm 0x55D036-0x55D040
+            return 0;                                                             // asm 0x55D055
+        RGE_Action_List__delete_list(this_->actions);                             // asm 0x55D05E (:62)
+        this_->vfptr->set_only_action(this_, action);                             // asm 0x55D068 (slot 231 = +0x39C)
+        result = 1;                                                               // asm 0x55D074 (loc_55D06E)
+    }
+    __except (operator_delete_internal(node), EXCEPTION_CONTINUE_SEARCH)          // SEH chunk 0x644AB0
+    {
+    }
+    return result;
+}
+
+// The volley/attack gate (attack_new's base arm): the missile gating
+// (missile_id @+340 word < 0 -> the volley_missile check @+440 vs
+// owner->master_object_num @+112), the volley count machinery
+// (max_attacks_in_volley @+424 u8, current_volley_fire_amount @+432 float
+// -> __ftol, next_volley @+436 u8), the no-spread groups {32 Artillery,
+// 49 Grenadier Trooper}, the spread roll (rand*2)/RAND_MAX_INTERNAL + 1,
+// attack_timer @+372 = 0.05f (the immediate float store), the volley fan
+// (offset_x/y = rand*spread*(1/32767) - spread*0.5 per volley_attack -
+// flt_654CC8 = 00 01 00 38 = the float 1/32767), the tail gates
+// (!v20 -> 0; missile_id < 0 -> 0) and the base RGE attack3 @0x004443C0
+// (the UNOWNED RGE fire function - the direct idb-constant call, the
+// .c's tail render CORRECT). Exit paths: loc_55BE0E (0, 4 inbounds) and
+// 0x55BE0B (the attack3 passthrough). asm 0x55BC40-0x55BE16; retn 10h.
+unsigned __int8 __fastcall TRIBE_Combat_Object__attack2_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    float target_x, float target_y, float target_z, RGE_Combat_Object* attacker)
+{
+    unsigned __int8 first_shot = 0;                                        // asm 0x55BC48 (var_9 = 0)
+    TRIBE_Master_Combat_Object* master = this_->master_obj;                // asm 0x55BC4D
+    if (master->missile_id >= 0)                                           // asm 0x55BC50-0x55BC58 (word, jge -> the volley block)
+    {
+        // fall through to the volley block
+    }
+    else if (master->volley_missile_id < 0                                 // asm 0x55BC5A-0x55BC62
+        || master->volley_missile_id >= this_->owner->master_object_num)   // asm 0x55BC68-0x55BC6E (@+112)
+        return 0;                                                          // asm loc_55BE0E
+    if (master->max_attacks_in_volley != 0)                                // asm 0x55BC74-0x55BC7C (u8)
+    {
+        int count = (int)this_->current_volley_fire_amount;                // asm 0x55BC82-0x55BC88 (__ftol)
+        unsigned __int8 next_volley = this_->next_volley;                  // asm 0x55BC8D (@+436)
+        if (next_volley == 0)                                              // asm 0x55BC93-0x55BC95
+            first_shot = 1;                                                // asm 0x55BC97
+        if (count > master->max_attacks_in_volley)                         // asm 0x55BC9C-0x55BCA4 (the u8 and)
+            count = master->max_attacks_in_volley;                         // asm 0x55BCA6
+        count -= next_volley;                                              // asm 0x55BCAE
+        short group = this_->master_obj->object_group;                     // asm 0x55BCB2 (@+30, word)
+        int shots;
+        if (group == 32 || group == 49)                                    // asm 0x55BCB6-0x55BCC0 (Artillery / Grenadier Trooper)
+            shots = count;                                                 // asm 0x55BD11 via jz (count >= count always)
+        else if (master->volley_x_spread > 0.0f || master->volley_y_spread > 0.0f)   // asm 0x55BCC2-0x55BCE6 (the two test ah,41h; jz -> the roll)
+            shots = (rand_internal() * 2) / RAND_MAX_INTERNAL + 1;         // asm 0x55BCEF-0x55BD09 (the /32767 magic, x2 via shl)
+        else
+            shots = 1;                                                     // asm 0x55BCE8
+        if (shots >= count)                                                // asm 0x55BD0D-0x55BD0F (the group path: always)
+        {
+            shots = count;                                                 // asm 0x55BD11 (mov eax, ebx)
+            this_->next_volley = 0;                                        // asm 0x55BD13
+        }
+        else
+        {
+            this_->attack_timer = 0.050000001f;                            // asm 0x55BD22 (the immediate float store @+372)
+            this_->next_volley = (unsigned __int8)(next_volley + shots);   // asm 0x55BD2C-0x55BD2E (the u8 add)
+        }
+        if (first_shot)                                                    // asm 0x55BD34-0x55BD3A
+            --shots;                                                       // asm 0x55BD3C
+        if (shots > 0)                                                     // asm 0x55BD3D-0x55BD3F
+        {
+            int n = shots;                                                 // asm 0x55BD46 (ebp)
+            do
+            {
+                TRIBE_Master_Combat_Object* m = this_->master_obj;         // asm 0x55BD48 (the re-read)
+                int r1 = rand_internal();                                  // asm 0x55BD4B
+                float offset_x = (float)((double)r1 * (double)m->volley_x_spread * (double)(1.0f / 32767.0f)   // asm 0x55BD54-0x55BD5E (fild/fmul/fmul flt_654CC8)
+                    - (double)m->volley_x_spread * 0.5);                   // asm 0x55BD64-0x55BD73; the store-round @0x55BD75 (rule (e))
+                int r2 = rand_internal();                                  // asm 0x55BD79
+                float offset_y = (float)((double)r2 * (double)m->volley_y_spread * (double)(1.0f / 32767.0f)   // asm 0x55BD86-0x55BD98
+                    - (double)m->volley_y_spread * 0.5);                   // asm 0x55BD9E-0x55BDAA; the store-round @0x55BDAC
+                TRIBE_Combat_Object__volley_attack(this_, target_x, target_y, target_z,   // asm 0x55BDC8
+                    attacker, offset_x, offset_y, 0.0f, 0);                // asm 0x55BD8E-0x55BDC5 (offset_z = the 0.0f bits; target = 0)
+                --n;                                                       // asm 0x55BDCD
+            } while (n != 0);                                              // asm 0x55BDCE
+        }
+        if (!first_shot)                                                   // asm 0x55BDD5-0x55BDDB
+            return 0;                                                      // asm loc_55BE0E
+    }
+    if (this_->master_obj->missile_id < 0)                                 // asm 0x55BDDD-0x55BE08 (the final gate)
+        return 0;                                                          // asm loc_55BE0E
+    return RGE_Combat_Object__attack3((RGE_Combat_Object *)this_, target_x, target_y, target_z, (RGE_Combat_Object *)attacker);   // asm 0x55BE00 (the UNOWNED RGE fire fn @0x4443C0)
+}
+
+// The volley shot: the facing rotation (cos/sin of angle @+200 - the
+// <=1-ulp CRT-vs-fcos accepted class), the target-shift (x/y/z), the
+// muzzle offset (volley_start_spread_adjustment @+436 > 0 -> the
+// offset/adj + the weapon offsets @348/352/356; else the raw), the muzzle
+// world position (the rotation applied + world_x/y/z @+72/76/80),
+// in_range = sqrt(rx^2+ry^2) + weapon_range @+324 + 6.0f (flt_659F3C =
+// 00 00 C0 40), the two-missile ladder (the volley master
+// master_objects[volley_missile_id @+440] -> make_new_obj slot 12 at the
+// muzzle -> init_missile2(missile, 0, ...) - the volley launcher NULL;
+// the fallback master_objects[missile_id @+340 movsx] -> init_missile2
+// (missile, attacker, ...); the creation failure -> straight to the
+// notify), fired_from_id @+388 = id, the notify (512/600/-1, slot 120),
+// ONE return site: always 1 (all paths converge at 0x55C2A3). The .c's
+// frame labels (in_range @ebp+14h = offset_x etc.) = the IDA label
+// inheritance - the asm is the authority. asm 0x55C0C0-0x55C2AA;
+// retn 20h.
+unsigned __int8 __fastcall TRIBE_Combat_Object__volley_attack_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    float target_x, float target_y, float target_z, RGE_Combat_Object* attacker,
+    float offset_x, float offset_y, float offset_z, RGE_Static_Object* target)
+{
+    double cs = cos((double)this_->angle);                                 // asm 0x55C0C7-0x55C0CD (fld/fcos; the <=1-ulp class)
+    TRIBE_Master_Combat_Object* master = this_->master_obj;                // asm 0x55C0CF
+    double sn = sin((double)this_->angle);                                 // asm 0x55C0D2-0x55C0D8 (fld/fsin)
+    float x = (float)(-sn * (double)offset_x + cs * (double)offset_y + (double)target_x);    // asm 0x55C0DA-0x55C0F2 (the unrounded chain, ONE store-round)
+    float y = (float)(cs * (double)offset_x + sn * (double)offset_y + (double)target_y);     // asm 0x55C0F6-0x55C108
+    float z = (float)((double)target_z + (double)offset_z);                // asm 0x55C10C-0x55C114
+    double x_offset_sum;
+    double y_offset_sum;
+    double z_offset_sum;
+    if (master->volley_start_spread_adjustment > 0.0f)                     // asm 0x55C118-0x55C129 (test ah,41h; jz -> the divide arm)
+    {
+        x_offset_sum = (double)offset_x / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_x;   // asm 0x55C143-0x55C14D (fdiv/fadd)
+        y_offset_sum = (double)offset_y / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_y;   // asm 0x55C153-0x55C15D
+        z_offset_sum = (double)offset_z / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_z;   // asm 0x55C163-0x55C16D; the store @0x55C173
+    }
+    else
+    {
+        x_offset_sum = master->weapon_offset_x;                            // asm 0x55C12B ([ecx+15Ch] = @348)
+        y_offset_sum = master->weapon_offset_y;                            // asm 0x55C137 ([ecx+160h] = @352)
+        z_offset_sum = master->weapon_offset_z;                            // asm 0x55C131/0x55C13D ([ecx+164h] = @356)
+    }
+    float muzzle_x = (float)(-sn * x_offset_sum + cs * y_offset_sum + (double)this_->world_x);   // asm 0x55C177-0x55C186 (+@72)
+    float muzzle_y = (float)(cs * x_offset_sum + sn * y_offset_sum + (double)this_->world_y);    // asm 0x55C18A-0x55C19D (+@76)
+    float muzzle_z = (float)(z_offset_sum + (double)this_->world_z);       // asm 0x55C1A7-0x55C1B2 (+@80)
+    double in_range = sqrt((double)master->radius_x * (double)master->radius_x                  // asm 0x55C1B6-0x55C1C6 (rx^2+ry^2, fsqrt)
+        + (double)master->radius_y * (double)master->radius_y)
+        + (double)master->weapon_range + 6.0;                              // asm 0x55C1CC (+@324) / 0x55C1DA (+flt_659F3C = 6.0f); the store @0x55C1E0
+    RGE_Missile_Object* missile = 0;
+    if (master->volley_missile_id >= 0                                     // asm 0x55C1D2-0x55C1E4 (the flags persist across the fadd - test BEFORE)
+        && master->volley_missile_id < this_->owner->master_object_num)    // asm 0x55C1E6-0x55C1EC
+    {
+        RGE_Master_Static_Object* volley_master = this_->owner->master_objects[master->volley_missile_id];   // asm 0x55C1F7 ([edx+ecx*4])
+        missile = (RGE_Missile_Object*)volley_master->vfptr->make_new_obj(volley_master,   // asm 0x55C1FE (slot 12 = +0x30)
+            (RGE_Player*)this_->owner, muzzle_x, muzzle_y, muzzle_z);      // asm 0x55C1F1-0x55C1FB
+        if (missile != 0)                                                  // asm 0x55C203-0x55C205
+        {
+            missile->RGE_Missile_Object::init_missile2(0, x, y, z, in_range,          // asm 0x55C207-0x55C278 (:2104 OWNED -> routes)
+                this_->attack_count, target);                              // asm 0x55C207-0x55C227 (the launcher = 0; attack_count @+368)
+            missile->fired_from_id = this_->id;                            // asm 0x55C27D-0x55C280 (@+388)
+        }
+    }
+    if (missile == 0)                                                      // asm 0x55C22B (the 3-inbound fallback)
+    {
+        RGE_Master_Static_Object* normal_master = this_->owner->master_objects[(unsigned __int16)master->missile_id];   // asm 0x55C235-0x55C242 (movsx word @+340)
+        missile = (RGE_Missile_Object*)normal_master->vfptr->make_new_obj(normal_master,   // asm 0x55C248 (slot 12)
+            (RGE_Player*)this_->owner, muzzle_x, muzzle_y, muzzle_z);      // asm 0x55C23F-0x55C245
+        if (missile != 0)                                                  // asm 0x55C24D-0x55C24F
+            missile->RGE_Missile_Object::init_missile2(attacker, x, y, z, in_range,   // asm 0x55C251-0x55C278 (the launcher = the attacker arg)
+                this_->attack_count, target);                              // asm 0x55C251-0x55C275
+    }
+    this_->vfptr->notify(this_, this_->id, this_->id, 512,                 // asm 0x55C29D (slot 120 = +0x1E0)
+        RGE_UNITAI_ACTION_ATTACK, -1, 0);                                  // asm 0x55C28B-0x55C29A (p2 = -1 - the volley variant)
+    return 1;                                                              // asm 0x55C2A3-0x55C2AA (the single return site)
+}
+
+// The TRIBE setup: the 5 extension clears (unitAIValue @+124,
+// locked_down_count @+440, inside_garrison_count @+400 byte,
+// user_released @+444 byte, berserker_timer @+448 float), the base Combat
+// setup (HOOKED -> routes), the capture gate (owner->id @+160 == 0 AND
+// the group not in {28 Holocron, 1 Herd, 42 Bridge, 20 Other, 21 Command
+// Base, 0, 4 Wild Animal, 60 Dangerous Animal, 5 Monster} AND master id
+// != 826 -> capture_flag @+376 = 1), type @+94 = 70, raider_build_countdown
+// @+396 = 0, initUnitAI (slot 254 = +0x3F8), own_master @+430 = 0,
+// current_volley_fire_amount @+432 = master's @+420, next_volley @+436 = 0,
+// using_special_attack_animation @+437 = 0, the population attrs
+// (gbg_isCivilianUnit slot 9 -> attributes[37] += 1.0f; else
+// gbg_isMilitaryUnit slot 8 -> attributes[40] += 1.0f), the Jedi seed
+// (group 50 -> attribute_amount_held @+84 = 100.0, attribute_type_held
+// @+92 = 34 Force), attr_amt[0..5] = 0 (the 3 dword stores), decay_timer
+// @+392 WORD = (WORD)__ftol(attributes[65] x 1000.0f) (flt_662B80 =
+// 00 00 7A 44; the .c's (__int64) = the artifact - the asm stores AX),
+// the town-bell inits (id/type/action/id2 = -1, flag = 0, x/y = -1.0f),
+// the Building early-out (master_type 80 -> return 1), the build-cost sum
+// (the inventory: id >= 0 signed word && flag == 1 -> += count, x3) ->
+// add_attribute_num(owner, 98, za, 0) + (owner, 164, za, 0) (slot 32 =
+// +0x80; za = the float). return 1. asm 0x55A110-0x55A31E; retn 14h.
+int __fastcall TRIBE_Combat_Object__setup_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    TRIBE_Master_Combat_Object* tobj, RGE_Player* obj_owner, float x, float y, float z)
+{
+    this_->unitAIValue = 0;                                                // asm 0x55A132 (@+124)
+    this_->locked_down_count = 0;                                          // asm 0x55A135 (@+440)
+    this_->inside_garrison_count = 0;                                      // asm 0x55A13B (byte @+400)
+    this_->user_released = 0;                                              // asm 0x55A141 (byte @+444)
+    this_->berserker_timer = 0.0f;                                         // asm 0x55A147 (float @+448)
+    RGE_Combat_Object__setup((RGE_Combat_Object *)this_, (RGE_Master_Combat_Object *)tobj, (RGE_Player *)obj_owner, x, y, z);   // asm 0x55A14D (HOOKED -> routes)
+    if (this_->owner->id == 0)                                             // asm 0x55A155-0x55A15B (@+160)
+    {
+        short group = this_->master_obj->object_group;                     // asm 0x55A160 (@+30)
+        if (group != 28 && group != 1 && group != 42 && group != 20        // asm 0x55A164-0x55A180 (the jz chain -> the skip)
+            && group != 21 && group != 0 && group != 4 && group != 60
+            && group != 5 && this_->master_obj->id != 826)                 // asm 0x55A199 (cmp word,33Ah = 826)
+            this_->capture_flag = 1;                                       // asm 0x55A1A1 (@+376)
+    }
+    this_->type = 70;                                                      // asm 0x55A1AC (@+94 = 0x46)
+    this_->raider_build_countdown = 0;                                     // asm 0x55A1B0 (@+396)
+    this_->vfptr->initUnitAI(this_);                                       // asm 0x55A1B6 (slot 254 = +0x3F8)
+    this_->own_master = 0;                                                 // asm 0x55A1C1 (@+430)
+    this_->current_volley_fire_amount = this_->master_obj->volley_fire_amount;   // asm 0x55A1C7-0x55A1CF (@+420)
+    this_->next_volley = 0;                                                // asm 0x55A1D5 (@+436)
+    this_->using_special_attack_animation = 0;                             // asm 0x55A1DB (@+437)
+    if (this_->vfptr->gbg_isCivilianUnit(this_))                           // asm 0x55A1E1 (slot 9 = +0x24)
+        this_->owner->attributes[37] += 1.0f;                              // asm 0x55A1F1-0x55A1FD ([eax+94h])
+    else if (this_->vfptr->gbg_isMilitaryUnit(this_))                      // asm 0x55A205-0x55A20E (slot 8 = +0x20)
+        this_->owner->attributes[40] += 1.0f;                              // asm 0x55A219-0x55A225 ([eax+0A0h])
+    if (this_->master_obj->object_group == 50)                             // asm 0x55A22E-0x55A233 (Jedi)
+    {
+        this_->attribute_amount_held = 100.0f;                             // asm 0x55A235 (@+84)
+        this_->attribute_type_held = 34;                                   // asm 0x55A23C (@+92 = 0x22)
+    }
+    this_->attr_amt[0] = 0;                                                // asm 0x55A244-0x55A250 (the 3 dword stores @+380/384/388)
+    this_->attr_amt[1] = 0;
+    this_->attr_amt[2] = 0;
+    this_->attr_amt[3] = 0;
+    this_->attr_amt[4] = 0;
+    this_->attr_amt[5] = 0;
+    this_->decay_timer = (unsigned __int16)(int)((double)this_->owner->attributes[65] * (double)1000.0f);   // asm 0x55A25F-0x55A270 (fld [eax+104h]; fmul flt_662B80 = 00 00 7A 44; __ftol; mov [esi+188h], ax)
+    this_->town_bell_target_id = -1;                                       // asm 0x55A27A (@+404)
+    this_->town_bell_target_type = -1;                                     // asm 0x55A280 (@+408)
+    this_->town_bell_action = -1;                                          // asm 0x55A286 (@+412)
+    this_->town_bell_target_id2 = -1;                                      // asm 0x55A28C (@+416)
+    this_->town_bell_flag = 0;                                             // asm 0x55A297 (byte @+401)
+    this_->town_bell_target_x = -1.0f;                                     // asm 0x55A29D (@+412)
+    this_->town_bell_target_y = -1.0f;                                     // asm 0x55A2A3 (@+416)
+    if (this_->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)        // asm 0x55A2AC-0x55A2B0 (cmp byte 50h)
+        return 1;                                                          // asm loc_55A316
+    int cost = 0;                                                          // asm 0x55A2B2 (edx)
+    for (size_t i = 0; i < _countof(this_->master_obj->build_inventory); ++i)   // asm 0x55A2BE-0x55A2D8 (ecx = 3; the stride 6)
+    {
+        if (this_->master_obj->build_inventory[i].type >= 0                  // asm 0x55A2C3 (cmp [eax-4], bx; jl - the signed word)
+            && this_->master_obj->build_inventory[i].flag == 1)            // asm 0x55A2C9 (cmp byte,1)
+            cost += this_->master_obj->build_inventory[i].amount;           // asm 0x55A2CE-0x55A2D2 (movsx the amount word)
+    }
+    float za = (float)cost;                                                // asm 0x55A2DA-0x55A2E7 (fild/fstp)
+    this_->owner->vfptr->add_attribute_num(this_->owner, 98, za, 0);       // asm 0x55A2EF-0x55A2F2 (slot 32 = +0x80)
+    this_->owner->vfptr->add_attribute_num(this_->owner, 164, za, 0);      // asm 0x55A2FB-0x55A304 (slot 32)
+    return 1;                                                              // asm 0x55A30D-0x55A313
+}
+
+// The attack-capability gate: !unit -> 1; the id ladder = the scan-set
+// membership (the area-effect attackers: the three byte-indexed jump
+// tables [192..277] / [603..633] / [637..700] + the outlier chains -
+// byte_5600B4[86] / byte_560114[31] / byte_56013C[64], the scan bytes 0
+// = jpt entry loc_55FF6B) -> the ally-blast scan; the default -> 1. THE
+// SWITCH-TABLE BYTE COMPARISON at the /Fa gate: the rebuilt tables vs the
+// originals. The scan = +(area_effect_range @+328 + 0.5f) around the
+// unit (the ftol pairs, the map clamps - the check_placement_for_units
+// form): the tile walk; per object: != this && master_type 70|80 &&
+// object_state < 3 && isAlly(owner, obj->owner->id) -> return 0; the
+// exhausted scan -> 1. Exit paths: 0x5600A0 (1 - the def), 0x56009A (0 -
+// the ally-blast). asm 0x55FE90-0x5600A6; retn 4.
+unsigned __int8 __fastcall TRIBE_Combat_Object__canAttackUnit_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    RGE_Static_Object* unit)
+{
+    if (unit == 0)                                                         // asm 0x55FE9D-0x55FE9F
+        return 1;                                                          // asm def_55FEE1 (the jz target)
+    switch (this_->master_obj->id)                                         // asm 0x55FEA4-0x55FF69 (the ladder)
+    {
+        case 192: case 203: case 249: case 277:                            // byte_5600B4[0, 11, 57, 85]
+        case 500:                                                          // asm 0x55FEC9 (jz)
+        case 502: case 508: case 514:                                      // asm 0x55FEE8-0x55FEF7 (the chains)
+        case 517:                                                          // asm 0x55FEBC (jz)
+        case 603: case 622: case 624: case 626: case 629: case 631: case 633:   // byte_560114[0, 19, 21, 23, 26, 28, 30]
+        case 635:                                                          // asm 0x55FEBC region (jz)
+        case 637: case 639:                                                // the loc_55FF40 chains
+        case 691: case 693: case 695: case 698: case 700:                  // byte_56013C (the scan bytes)
+        case 919:                                                          // asm 0x55FF25 (jz)
+        case 923: case 989: case 991:                                      // asm 0x55FF49-0x55FF58 (the chains)
+        case 1539: case 1541: case 1551: case 1553:                        // asm 0x55FF5A-0x55FF69 (the chains)
+            break;                                                         // -> loc_55FF6B (the scan)
+        default:
+            return 1;                                                      // asm def_55FEE1
+    }
+    TRIBE_Master_Combat_Object* master = this_->master_obj;
+    double half_range = (double)master->area_effect_range + 0.5;           // asm 0x55FF6B-0x55FF71 (fld aer; fadd const_f_half)
+    int scan_x0 = (int)((double)unit->world_x - half_range);               // asm 0x55FF77-0x55FF7C (fsub/__ftol)
+    int scan_y0 = (int)((double)unit->world_y - half_range);               // asm 0x55FF81-0x55FF84
+    int scan_x1 = (int)((double)unit->world_x + half_range);               // asm 0x55FF8D-0x55FF92 (fadd/__ftol)
+    int scan_y1 = (int)((double)unit->world_y + half_range);               // asm 0x55FF9B-0x55FFA0
+    RGE_Map* map = this_->owner->world->map;                               // asm 0x55FFB0-0x55FFBA (world @+0x8C; map @+0x34)
+    if (scan_x0 < 0)                                                       // asm 0x55FFC1-0x55FFC9
+        scan_x0 = 0;
+    if (scan_y0 < 0)                                                       // asm 0x55FFC5-region
+        scan_y0 = 0;
+    if (scan_x1 >= map->map_width)                                         // asm 0x55FFD5-0x55FFDD ([edx+8])
+        scan_x1 = map->map_width - 1;
+    if (scan_y1 >= map->map_height)                                        // asm 0x55FFE3-0x55FFEB ([edx+0Ch])
+        scan_y1 = map->map_height - 1;
+    if (scan_x0 > scan_x1)                                                 // asm 0x55FFF1-0x55FFF7
+        return 1;                                                          // asm loc_56009D
+    for (int tx = scan_x0; tx <= scan_x1; ++tx)                            // asm 0x560080-0x56008B (the OUTER walk = the columns)
+    {
+        for (int ty = scan_y0; ty <= scan_y1; ++ty)                        // asm 0x55FFFD-0x560012 (the inner walk = the rows)
+        {
+            RGE_Tile& tile = map->map_row_offset[ty][tx];                  // asm 0x560012 ([edx+0BF18h] + the stride 32)
+            for (unsigned i = 0; i < tile.TileObject_Count; ++i)           // asm 0x560023/0x560064 ([esi+ecx+0Dh]; TileObject_Count @+13 - RE-READ per iteration)
+            {
+                RGE_Static_Object* obj = (RGE_Static_Object *)tile.Object_List[i];   // asm 0x560018 ([eax+ebx*4]; Object_List @tile+20, RGE_Static_Object **
+                if (obj == (RGE_Static_Object *)this_)                     // asm 0x56002E-0x560031
+                    continue;
+                unsigned __int8 obj_master_type = obj->master_obj->master_type;   // asm 0x560038 ([edx+4])
+                if ((obj_master_type == RGE_MASTER_TYPE_COMBAT              // asm 0x56003B (cmp cl,46h)
+                    || obj_master_type == RGE_MASTER_TYPE_BUILDING)         // asm 0x560040 (cmp cl,50h)
+                    && obj->object_state < 3                                // asm 0x560045 (cmp byte [eax+58h],3; jnb -> skip)
+                    && this_->owner->vfptr->isAlly(this_->owner, obj->owner->id))   // asm 0x560057-0x56005A (slot 9 = +0x24)
+                    return 0;                                              // asm 0x56005F (jnz loc_56009D)
+            }
+        }
+    }
+    return 1;                                                              // asm loc_56009D-region (the exhausted scan)
+}
+
+// The owner-change notify (the capture-eject / gather-drop machinery).
+// VOID; relation == 0 -> return; nullsub_1(player_id, relation) kept
+// faithful (the ABI verified at the write gate). The garrison eject:
+// inside_obj @+44 owned by player_id -> Building(80):
+// unload_object(inside_obj, this, -1.0, -1.0); group 53: find_drop_location
+// -> set_location + exit_obj (slot 85 = +0x154) + teleport (slot 42 =
+// +0xA8, the double discarded) + the unitAI setState (slot +0xC4,
+// stateValue byte @+361) + removeCurrentTarget; then exit_obj +
+// destroy_obj (slot 56 = +0xE0) while inside_obj persists. The gather-drop:
+// the master group == 53 -> the DOWNWARD objects loop (count-1 -> 0): the
+// owner match -> find_drop_location -> found: the settle arm; not-found:
+// exit_obj + destroy_obj. VOID return. asm 0x55E670-0x55E899; retn 8.
+void __fastcall TRIBE_Combat_Object__notify_of_relation_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    int player_id, unsigned __int8 relation)
+{
+    static void (__stdcall *const combat_nullsub_1)(int, unsigned __int8) = (void (__stdcall *)(int, unsigned __int8))0x00408FC0;
+    combat_nullsub_1(player_id, relation);                                 // asm 0x55E681 (the faithful no-op; nullsub_1 @0x408FC0 = retn 8)
+    if (relation == 0)                                                     // asm 0x55E686-0x55E688
+        return;
+    TRIBE_Building_Object* inside = (TRIBE_Building_Object*)this_->inside_obj;   // asm 0x55E68E (@+44)
+    if (inside != 0 && inside->owner->id == player_id)                     // asm 0x55E69E-0x55E6A7 (@+160)
+    {
+        if (inside->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)   // asm 0x55E6AD-0x55E6B4 (cmp byte 50h)
+            TRIBE_Building_Object__unload_object((TRIBE_Building_Object *)inside, (RGE_Static_Object *)this_, -1.0f, -1.0f);   // asm 0x55E6C3 (the direct call)
+        else if (inside->master_obj->object_group == 53)                   // asm 0x55E6CD-0x55E6D1 (cmp bx = 53)
+        {
+            float drop_x = 0.0f;
+            float drop_y = 0.0f;
+            if (RGE_Static_Object__find_drop_location((RGE_Static_Object *)inside, -1,   // asm 0x55E6FD (:2212 OWNED -> routes)
+                    &drop_x, &drop_y, (RGE_Master_Static_Object *)this_->master_obj, (RGE_Static_Object *)this_,
+                    inside->world_x, inside->world_y,                      // asm 0x55E6E0-0x55E6EC (@+72/76)
+                    inside->master_obj->radius_x, inside->master_obj->radius_y))   // asm 0x55E6DA-0x55E6E3 (@+60/64)
+            {
+                RGE_Static_Object__set_location((RGE_Static_Object *)this_, inside->world_x,    // asm 0x55E714 (:2216)
+                    inside->world_y, inside->world_z);                     // asm 0x55E706-0x55E712 (@+72/76/80)
+                this_->vfptr->exit_obj(this_);                             // asm 0x55E71D (slot 85 = +0x154)
+                this_->vfptr->teleport(this_, drop_x, drop_y,              // asm 0x55E735 (slot 42 = +0xA8; the double discarded; the .c's player_id/relation render = the find_drop_location out-buffer slot labels - the arg-slot reuse artifact)
+                    inside->world_z);                                      // asm 0x55E723-0x55E732 (@+80)
+                if (RGE_Static_Object__unitAI((RGE_Static_Object *)this_))   // asm 0x55E743-0x55E746
+                {
+                    unsigned __int8 state = RGE_Static_Object__unitAI((RGE_Static_Object *)this_)->stateValue;   // asm 0x55E74F (byte @+361)
+                    RGE_Static_Object__unitAI((RGE_Static_Object *)this_)->vfptr->setState(   // asm 0x55E769 (slot +0xC4)
+                        RGE_Static_Object__unitAI((RGE_Static_Object *)this_), state);
+                    UnitAIModule__removeCurrentTarget(RGE_Static_Object__unitAI((RGE_Static_Object *)this_));   // asm 0x55E778 (:501)
+                }
+            }
+        }
+        if (this_->inside_obj != 0)                                        // asm 0x55E77D-0x55E782 (the persist check)
+        {
+            this_->vfptr->exit_obj(this_);                                 // asm 0x55E788 (slot 85)
+            this_->vfptr->destroy_obj(this_);                              // asm 0x55E792 (slot 56 = +0xE0)
+        }
+    }
+    if (this_->master_obj->object_group == 53)                             // asm 0x55E79B-0x55E79F (the gather-drop)
+    {
+        RGE_New_Object_List* list = this_->objects;                        // asm 0x55E7A5 (@+48)
+        int count = 0;
+        if (list != 0)                                                     // asm 0x55E7A8-0x55E7AC
+            count = list->Number_of_objects;                               // asm 0x55E7AC (@+4)
+        for (int i = count - 1; i >= 0; --i)                               // asm 0x55E7AF-0x55E7B4 (the DOWNWARD walk)
+        {
+            RGE_Static_Object_idb* obj = this_->objects->List[i];          // asm 0x55E7BF ([edx+ebx*4])
+            if (obj->owner->id != player_id)                               // asm 0x55E7C5-0x55E7CB (@+160)
+                continue;
+            float drop_x = 0.0f;
+            float drop_y = 0.0f;
+            if (RGE_Static_Object__find_drop_location((RGE_Static_Object *)this_, -1,   // asm 0x55E7F7 (:2212)
+                    &drop_x, &drop_y, (RGE_Master_Static_Object *)obj->master_obj, (RGE_Static_Object *)obj,
+                    this_->world_x, this_->world_y,                        // asm 0x55E7D4-0x55E7DE (@+72/76)
+                    this_->master_obj->radius_x, this_->master_obj->radius_y))   // asm 0x55E7D7-0x55E7DD (@+60/64)
+            {
+                RGE_Static_Object__set_location((RGE_Static_Object *)obj, this_->world_x,   // asm 0x55E80E (:2216)
+                    this_->world_y, this_->world_z);                       // asm 0x55E800-0x55E80C
+                obj->vfptr->exit_obj(obj);                                 // asm 0x55E817 (slot 85)
+                obj->vfptr->teleport(obj, drop_x, drop_y,                  // asm 0x55E82F (slot 42; the .c's player_id/relation render = the out-buffer slot labels)
+                    this_->world_z);                                       // asm 0x55E81D-0x55E82C (@+80)
+                if (RGE_Static_Object__unitAI((RGE_Static_Object *)obj))     // asm 0x55E839-0x55E840
+                {
+                    unsigned __int8 state = RGE_Static_Object__unitAI((RGE_Static_Object *)obj)->stateValue;   // asm 0x55E849
+                    RGE_Static_Object__unitAI((RGE_Static_Object *)obj)->vfptr->setState(   // asm 0x55E863
+                        RGE_Static_Object__unitAI((RGE_Static_Object *)obj), state);
+                    UnitAIModule__removeCurrentTarget(RGE_Static_Object__unitAI((RGE_Static_Object *)obj));   // asm 0x55E872 (:501)
+                }
+            }
+            else                                                           // asm 0x55E879
+            {
+                obj->vfptr->exit_obj(obj);                                 // asm 0x55E87D (slot 85)
+                obj->vfptr->destroy_obj(obj);                              // asm 0x55E887 (slot 56)
+            }
+        }
+    }
+}
+
+// The TRIBE setup_read: the two clears only (unitAIValue @+124,
+// user_released @+444 - vs setup's five, faithful); the base Combat
+// setup_read (HOOKED -> routes); type @+94 = 70; current_volley_fire_amount
+// @+432 = master's @+420; the stream: next_volley(1)/using_special(1)/
+// own_master(1) -> IF own_master: the tier byte -> 70: operator_new(0x1C8) +
+// TRIBE_Master_Combat_Object2(infile, sprites, sounds, 1) (the push labels =
+// the right-to-left artifact; the census order sprites @+44/sounds @+3C) /
+// 80: operator_new(0x228) + TRIBE_Master_Building_Object2(...) / the alloc
+// fail -> master_obj = 0 faithful; else master_obj unchanged. attr_amt 6x(2);
+// decay_timer(2); raider_build_countdown(4); locked_down_count(4);
+// inside_garrison_count(1); the scratch(4) == 1 -> initUnitAI (slot 254) +
+// unitAI->load (the UnitAIModule slot 2); the town-bell ladder
+// flag(1)/id(4)/x(4)/y(4)/id2(4)/type(4)/action(4); berserker_timer(4
+// float); num_builders(1)/num_healers(1). All widths sizeof-exact. The SEH
+// chunk 0x644A10 (the own-master alloc unwind). return 1.
+// asm 0x55A330-0x55A578; retn 8.
+int __fastcall TRIBE_Combat_Object__setup_read_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    int infile, RGE_Game_World* gworld)
+{
+    this_->unitAIValue = 0;                                                // asm 0x55A358 (@+124)
+    this_->user_released = 0;                                              // asm 0x55A35B (byte @+444)
+    RGE_Combat_Object__setup_read((RGE_Combat_Object *)this_, infile, gworld);   // asm 0x55A361 (HOOKED -> routes)
+    this_->type = 70;                                                      // asm 0x55A369 (@+94)
+    this_->current_volley_fire_amount = this_->master_obj->volley_fire_amount;   // asm 0x55A36D-0x55A377 (@+420)
+    rge_read(infile, &this_->next_volley, sizeof(this_->next_volley));     // asm 0x55A37D-0x55A383 (1)
+    rge_read(infile, &this_->using_special_attack_animation, sizeof(this_->using_special_attack_animation));   // asm 0x55A388-0x55A392 (1)
+    rge_read(infile, &this_->own_master, sizeof(this_->own_master));       // asm 0x55A397-0x55A3A3 (1)
+    if (this_->own_master != 0)                                            // asm 0x55A3A8-0x55A3AC
+    {
+        unsigned __int8 tier = 0;                                          // asm 0x55A3B2-0x55A3BA (the gworld scratch reuse)
+        rge_read(infile, &tier, sizeof(tier));                             // asm 0x55A3B4-0x55A3BA (1)
+        if (tier == 70)                                                    // asm 0x55A3C3-0x55A3C5 (cmp 46h)
+        {
+            TRIBE_Master_Combat_Object* built = (TRIBE_Master_Combat_Object*)operator_new_internal(sizeof(TRIBE_Master_Combat_Object));   // asm 0x55A3C7-0x55A3D1 (push 1C8h; sizeof = 456 walked)
+            if (built != 0)                                                // asm 0x55A3D8-0x55A3DA
+                TRIBE_Master_Combat_Object__TRIBE_Master_Combat_Object2(built, infile,   // asm 0x55A3F6 (:4227-region)
+                    this_->owner->world->sprites, this_->owner->world->sounds, 1);   // asm 0x55A3E0-0x55A3F4 (sprites @+44/sounds @+3C; do_setup = 1)
+            else
+                built = 0;                                                 // asm 0x55A43B path
+            this_->master_obj = built;                                     // asm 0x55A445
+        }
+        else if (tier == 80)                                               // asm 0x55A3FD-0x55A3FF (cmp 50h)
+        {
+            TRIBE_Master_Building_Object* built = (TRIBE_Master_Building_Object*)operator_new_internal(sizeof(TRIBE_Master_Building_Object));   // asm 0x55A401-0x55A40B (push 228h; sizeof = 552 walked)
+            if (built != 0)                                                // asm 0x55A412-0x55A414
+                TRIBE_Master_Building_Object__TRIBE_Master_Building_Object2(built, infile,   // asm 0x55A434
+                    this_->owner->world->sprites, this_->owner->world->sounds, 1);   // asm 0x55A41E-0x55A432
+            else
+                built = 0;                                                 // asm 0x55A43B path
+            this_->master_obj = (TRIBE_Master_Combat_Object*)built;        // asm 0x55A445 (the ladder-prefix store)
+        }
+    }
+    for (size_t i = 0; i < _countof(this_->attr_amt); ++i)                 // asm 0x55A448-0x55A462 (6 x the stride 2)
+        rge_read(infile, &this_->attr_amt[i], sizeof(this_->attr_amt[i])); // (2)
+    rge_read(infile, &this_->decay_timer, sizeof(this_->decay_timer));     // asm 0x55A464-0x55A46E (2 @+392)
+    rge_read(infile, &this_->raider_build_countdown, sizeof(this_->raider_build_countdown));   // asm 0x55A473-0x55A47D (4 @+396)
+    rge_read(infile, &this_->locked_down_count, sizeof(this_->locked_down_count));   // asm 0x55A482-0x55A48C (4 @+440)
+    rge_read(infile, &this_->inside_garrison_count, sizeof(this_->inside_garrison_count));   // asm 0x55A491-0x55A49B (1 @+400)
+    int init_ai = 0;                                           // asm 0x55A4A0-0x55A4A8 (the infile-scratch reuse)
+    rge_read(infile, &init_ai, sizeof(init_ai));                           // asm 0x55A4A0-0x55A4A8 (4)
+    if (init_ai == 1)                                                      // asm 0x55A4AD-0x55A4B2
+    {
+        this_->vfptr->initUnitAI(this_);                                   // asm 0x55A4B8 (slot 254 = +0x3F8)
+        if (this_->unitAIValue != 0)                                       // asm 0x55A4BE-0x55A4C3 (@+124)
+            this_->unitAIValue->vfptr->load(this_->unitAIValue, infile);   // asm 0x55A4C8 (the UnitAIModule slot 2 = +8)
+    }
+    rge_read(infile, &this_->town_bell_flag, sizeof(this_->town_bell_flag));   // asm 0x55A4CB-0x55A4D5 (1 @+401)
+    rge_read(infile, &this_->town_bell_target_id, sizeof(this_->town_bell_target_id));   // asm 0x55A4DA-0x55A4E4 (4 @+404)
+    rge_read(infile, &this_->town_bell_target_x, sizeof(this_->town_bell_target_x));   // asm 0x55A4E9-0x55A4F3 (4 @0x1A4 = +420)
+    rge_read(infile, &this_->town_bell_target_y, sizeof(this_->town_bell_target_y));   // asm 0x55A4F8-0x55A502 (4 @0x1A8 = +424)
+    rge_read(infile, &this_->town_bell_target_id2, sizeof(this_->town_bell_target_id2));   // asm 0x55A507-0x55A511 (4 @+416)
+    rge_read(infile, &this_->town_bell_target_type, sizeof(this_->town_bell_target_type));   // asm 0x55A516-0x55A520 (4 @0x198 = +408)
+    rge_read(infile, &this_->town_bell_action, sizeof(this_->town_bell_action));   // asm 0x55A525-0x55A52F (4 @0x19C = +412)
+    rge_read(infile, &this_->berserker_timer, sizeof(this_->berserker_timer));   // asm 0x55A534-0x55A53E (4 float @+448)
+    rge_read(infile, &this_->num_builders, sizeof(this_->num_builders));   // asm 0x55A543-0x55A54D (1 @+428)
+    rge_read(infile, &this_->num_healers, sizeof(this_->num_healers));     // asm 0x55A552-0x55A55C (1 @+429)
+    return 1;                                                              // asm 0x55A568-0x55A575
+}
+
 void install_TRIBE_Combat_Object()
 {
     setHook((void*)0x00559E00, TRIBE_Combat_Object__TRIBE_Combat_Object_new);
@@ -2411,4 +2973,11 @@ void install_TRIBE_Combat_Object()
     setHook((void*)0x0055EA20, TRIBE_Combat_Object__canPlayerObjectBeEntered_new);
     setHook((void*)0x0055F650, TRIBE_Combat_Object__setUnitAIAction_new);
     setHook((void*)0x0055FAE0, TRIBE_Combat_Object__attack_new);
+    setHook((void*)0x0055CEC0, TRIBE_Combat_Object__repair_new);
+    setHook((void*)0x0055BC40, TRIBE_Combat_Object__attack2_new);
+    setHook((void*)0x0055C0C0, TRIBE_Combat_Object__volley_attack_new);
+    setHook((void*)0x0055A110, TRIBE_Combat_Object__setup_new);
+    setHook((void*)0x0055FE90, TRIBE_Combat_Object__canAttackUnit_new);
+    setHook((void*)0x0055E670, TRIBE_Combat_Object__notify_of_relation_new);
+    setHook((void*)0x0055A330, TRIBE_Combat_Object__setup_read_new);
 }

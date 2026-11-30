@@ -20,6 +20,8 @@ void install_RGE_Master_Missile_Object();
 void install_TRIBE_Master_Combat_Object();
 void install_TRIBE_Master_Building_Object();
 void install_TRIBE_Master_Tree_Object();
+void install_RGE_Player_Object_List();
+void install_TRIBE_Object_List();
 
 void install_object()
 {
@@ -43,4 +45,6 @@ void install_object()
     install_TRIBE_Master_Combat_Object();
     install_TRIBE_Master_Building_Object();
     install_TRIBE_Master_Tree_Object();
+    install_RGE_Player_Object_List();
+    install_TRIBE_Object_List();
 }
