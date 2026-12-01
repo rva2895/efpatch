@@ -2001,14 +2001,8 @@ int RGE_Combat_Object::attack2(int oID, int unconditional)
 // divergence in the muzzle position is possible (the multiplayer is
 // safe - all clients run our code; the vanilla-comparison traces may
 // show it).
-extern FILE* a3log;   // DIAG (the attack3 A/B harness; remove at ship)
-
 unsigned __int8 RGE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Combat_Object* launcher)
 {
-    if (a3log) fprintf(a3log, "A4m id=%d tgt=%d lnc=%d mi=%d rnd=%u\n",
-        this->master_obj->id, target ? target->id : -1, launcher ? launcher->id : -1,
-        ((RGE_Master_Combat_Object*)this->master_obj)->missile_id, *(unsigned int*)0x0069EC98);
-
     if (target == 0)                                                // asm 0x44417D-0x44417F (test/jnz)
         return 0;                                                   // asm 0x444181-0x44418A (xor al,al)
     ++this->attack_count;                                          // asm 0x44418D-0x44419D (@+0x170 = 368)
