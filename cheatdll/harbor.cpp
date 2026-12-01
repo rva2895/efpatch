@@ -370,8 +370,12 @@ void setHarborHooks()
     setHook((void*)0x0054BDE3, harbor_power);
     setHook((void*)0x00505BAB, harbor_back_to_work_1);
     setHook((void*)0x005D56E8, harbor_back_to_work_2);
-    setHook((void*)0x0055F15E, harbor_back_to_work_3);
-    setHook((void*)0x0055F198, harbor_back_to_work_4);
+    // retired 2026-11-30: baked into TRIBE_Combat_Object__work2_new
+    // (cheatdll/src/engine/object/TRIBE_Combat_Object.cpp), see 0x0055F15E
+    // setHook((void*)0x0055F15E, harbor_back_to_work_3);
+    // retired 2026-11-30: baked into TRIBE_Combat_Object__work2_new
+    // (cheatdll/src/engine/object/TRIBE_Combat_Object.cpp), see 0x0055F198
+    // setHook((void*)0x0055F198, harbor_back_to_work_4);
 
     // retired 2026-11-25: baked into RGE_Action_Enter__enter_target_new
     // (cheatdll/src/engine/action/RGE_Action_Enter.cpp), see 0x0040375F
