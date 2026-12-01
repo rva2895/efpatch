@@ -123,7 +123,7 @@ extends the Combat(70) tier.
 | Combat_Base | 0x0065AFF8 | :6939 | :7316 |
 | Missile | 0x0065B1FC | :21287 | :20933 |
 | Combat (70) | 0x0066738C | :15690 | :16322 |
-| Building (80) | 0x00667280 | :14163 | :9724 |
+| Building (80) | 0x00667280 | :14217 | :9774 |
 
 Factory identity: each tier's make_new_obj instantiates ITS OWN
 tier's runtime class (Static -> RGE_Static_Object, ...; Missile ->
@@ -170,6 +170,25 @@ they justify future cast hard stops.
 
 ## History
 
+- 2026-11-30: THE BUILDING ROW RE-WALK (the rot rule executed after the
+  2026-11-16..25 regens; re-verify hint refreshed): master
+  TRIBE_Master_Building_Object extension re-derived field-by-field from
+  the raw idb (sequence + offsets identical, :14217): construction_sound/
+  sprite/snow_sprite@456/460/464 ... salvage_id@544, pillage_attr[6]@546,
+  total 552 = 0x228 = the asm pin (TRIBE_Load/setup_read's push 278h/228h
+  family; the factories' operator_new). Runtime TRIBE_Building_Object
+  (:9774) hand-walked off the raw lines through the census anchors:
+  burning@452/last_burn_time@456 (the fields the 1b-6 census skipped —
+  they fill 452-459), save_damage_percent@460, linked_owner@476,
+  linked_child[4]@480, production_queue@500, desolid_flag@565,
+  building_terrain_type@612, unique_build_id@616, DoppleInstalled@624,
+  total 632 = 0x278 = the asm pin. Ctor anchors re-verified:
+  0x5C6A50/0x5C6AC0/0x5C6B40 (lst :761991/:762057/:762127); SEH chunks
+  0x6465E0/0x646600/0x646620 = mov ecx,[ebp-10h] / jmp
+  TRIBE_Master_Combat_Object__destructor (ctor2/3/4). VERDICT: zero
+  drift; only the line cites rotted. Walk-tool note: the mechanical
+  walker mis-sized Attribute_Cost (6, align 2 — v1 gave 4, v2 rounded
+  the struct total to 4-alignment = 8); the pinned anchors arbitrated.
 - 2026-11-15: the tree above replaced an earlier chat-only diagram
   whose second row wrongly implied a linear Missile -> Combat(70) ->
   Building(80) descent and whose Doppleganger connector was ambiguous.

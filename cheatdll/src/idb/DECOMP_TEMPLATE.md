@@ -1172,7 +1172,46 @@ no pseudocode restatements of the function body:
      authority; the 15.7 amendment in DECOMP_CPP_MIGRATION.md
      extends this to the type-identity asserts; this rule covers
      the pre-assert transcription). The mechanical script:
-     src/tools/store_read_width_diff.ps1.
+     src/tools/store_read_width_diff.ps1 — RUN IT ON EVERY BATCH
+      (owner-directed 2026-11-30; it was NEVER able to fail before
+      2026-11-30 — the diff counters incremented a dead variable, so
+      every prior "width-verified pass" printed vacuously). The
+      2026-11-30 semantics: the verdict classes CRITICAL (the same
+      offset at different widths = the truncation class), SUSPICIOUS
+      (the offset on ONE side only = the wrong-field class — the
+      canAttackUnit ObjectDeleteLock@15 vs TileObject_Count@13
+      signature), benign-CSE (the count delta at a matching
+      (offset,width) — the pure-load dedup class, not a divergence);
+      exit 1 on CRITICAL/SUSPICIOUS only. Usage: -Lst <lst> -LstStart
+      <line> -LstEnd <line> -AsmNew <compiled.fa> -AsmOrig
+      <baseline.fa> -Proc <name> (the .lst auto-finds the proc by
+      name when the range is omitted). Validated 2026-11-30: the
+      synthesized canAttackUnit +15 signature → SUSPICIOUS ×2
+      exit 1; the fixed tree → PASS (benign-CSE 2 = the world_x/y
+      fld-twice CSE); the Gather update_new fold → PASS (benign-CSE
+      14, the .lst-vs-/Fa merge/duplication counts enumerated per
+      offset).
+    - STREAM WIDTH VERIFICATION (owner-directed 2026-11-30; the
+      init_ai desync — TRIBE_Combat_Object__setup_read_new's scratch
+      local declared u8 where the original reads 4 bytes: the
+      sizeof-form width rule faithfully preserved the wrong
+      DECLARATION, so the read consumed 1 byte per object = the
+      3-byte-per-object stream shift = the save-load issue). The
+      rge_read/rge_write transfer widths are CALL ARGUMENTS —
+      invisible to the memory-operand (offset,width) diff above.
+      THE SCRIPT: src/tools/stream_width_diff.ps1 — extracts the
+      ordered (call#, type, size) sequence from the .lst original
+      (the `push N ; size` immediates) and the compiled /Fa (the
+      folded `mov reg, <imm> ; <addr>H` loads: rge_read = 0x4D5550,
+      rge_write = 0x4D5790 per common.h/cpp) and diffs element-wise.
+      Usage: -Lst <lst> -LstStart <line> -LstEnd <line> -FaNew
+      <compiled.fa> -Proc <name>. RUN IT on every batch that touches
+      a save/load-side function (any body with rge_read/rge_write
+      calls: the setup_read/save/ctor_read families and the
+      loaders). Validated 2026-11-30: the setup_read pair → 20/20
+      calls PASS; the synthesized push-1 signature → `MISMATCH at
+      call 10: lst=4 fa=1` exit 1 — the exact shipped bug, caught
+      at the exact call index.
    - INTERLEAVED CALL-STORE-CALL ENUMERATION (owner-directed 2026-11-27;
      the set_sleep_flag_new crash - the store dropped between the
      removeObject/addObject re-registration pair, the object re-registered

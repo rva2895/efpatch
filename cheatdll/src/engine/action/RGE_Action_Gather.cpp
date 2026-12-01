@@ -1002,9 +1002,8 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
         this_->timer = (float)ticked;                                    // asm 0x4052EA (fst)
         if (X87_LE_NAN(ticked, 0.0f))                                    // asm 0x4052ED-0x4052F8 (fcomp const_f_zero(m32); test ah,41h; jnz default)
             return 0;
-        unsigned __int8 stops = this_->numberStops;                      // asm 0x4052FE ([esi+44h])
         this_->timer = 0.0f;                                             // asm 0x405301 ([esi+2Ch] = ebp)
-        if (stops > 1u) {                                                // asm 0x405304-0x405306 (cmp al, 1; ja)
+        if (this_->numberStops > 1u) {                                   // asm 0x4052FE-0x405306 ([esi+44h]; cmp al, 1; ja)
             this_->vfptr->set_state(this_, RGE_ACTION_STATE_GOTO);       // asm LABEL_187 (0x405B3C-0x405B42, 4)
             return 0;
         }
@@ -1028,8 +1027,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             this_->vfptr->set_state(this_, 243u);                        // asm LABEL_96
             return 0;
         }
-        __int16 targetMasterId = target->master_obj->id;                 // asm 0x4053F4-0x4053FB ([eax+14h]; mov cx,[ecx+18h])
-        if (targetMasterId == 50 || targetMasterId == 199 /* Aqua Harvester - the original's own 0xC7 test */) {  // asm 0x4053FF-0x405406 (cmp 32h / cmp 0C7h)
+        if (target->master_obj->id == 50 || target->master_obj->id == 199 /* Aqua Harvester - the original's own 0xC7 test */) {  // asm 0x4053F4-0x405406 (mov cx,[ecx+18h]; cmp 32h / cmp 0C7h)
             if (target->object_state < 2u) {                             // asm 0x405408-0x40540C (cmp byte [eax+58h], 2)
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_SEARCH); // asm LABEL_53
                 return 0;
@@ -1078,12 +1076,11 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
             return 0;
         }
         if (this_->numberStops > 1u) {                                   // asm 0x40552E-0x405533 (mov al,[esi+44h]; cmp 1; jbe)
-            unsigned __int8 stop = this_->currentStop;                   // asm 0x405535 ([esi+45h])
-            if (this_->numberStops > (unsigned __int8)(stop + 1) && !(*base_game)->quick_build) {  // asm 0x405538-0x405555 (and/zero-extend; inc edi; cmp; jle; base_game+9E0h = 2528 - the deref rule)
+            if (this_->numberStops > (unsigned __int8)(this_->currentStop + 1) && !(*base_game)->quick_build) {  // asm 0x405538-0x405555 (and/zero-extend; inc edi; cmp; jle; base_game+9E0h = 2528 - the deref rule)
                 double stopTicked = (double)this_->obj->owner->world->world_time_delta_seconds + (double)this_->timeAtCurrentStop;  // asm 0x405557-0x405569 (the 53-bit tick on timeAtCurrentStop; /Fa: cvtps2pd x2 + addsd)
                 this_->timeAtCurrentStop = (float)stopTicked;            // asm 0x40556C (fst [esi+4Ch])
                 if (stopTicked >= this_->timePerStop) {                  // asm 0x40556F-0x405577 (fcom [esi+48h]; test ah,1; jnz skip - the literal >= MATCH row: NaN skips in both)
-                    this_->currentStop = (unsigned __int8)(stop + 1);    // asm 0x405579-0x40557D (inc dl; mov [esi+45h], dl)
+                    this_->currentStop = (unsigned __int8)(this_->currentStop + 1);  // asm 0x405579-0x40557D (inc dl; mov [esi+45h], dl)
                     this_->vfptr->set_state(this_, RGE_ACTION_STATE_GOTO);  // asm 0x40557B-0x405584 (push 4)
                     return 0;
                 }
@@ -1099,10 +1096,9 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
         if (gain > target->attribute_amount_held)                        // asm 0x4055C4-0x4055CC (fcom [ecx+54h] NO-POP; test ah,41h; jnz keep - the literal > MATCH row: NaN keeps the computed gain in both)
             gain = target->attribute_amount_held;
         RGE_Action_Object_idb* unit = this_->obj;                            // asm 0x405607 ([esi+8]) - HOISTED BEFORE the mult branch: the == -1 path skips the obj reload (the /Og placement of mov ecx,edx inside the !=-1 branch made the cap/held reads stale-register on that path - the chapter-load desync round 2026-11-28); the hoist keeps the obj register live on both paths
-        __int16 attrType2 = this_->task->attribute_type2;                // asm 0x4055D3-0x4055DA ([esi+30h]; mov ax,[eax+16h])
         double mult = 1.0;                                               // asm 0x405601 (fld const_f_one - the seed)
-        if (attrType2 != -1) {                                           // asm 0x4055DA-0x4055DE (cmp ax, 0FFFFh)
-            mult = this_->obj->owner->attributes[attrType2];             // asm 0x4055E0-0x4055EF (fld [edx+eax*4])
+        if (this_->task->attribute_type2 != -1) {                        // asm 0x4055DA-0x4055DE (cmp ax, 0FFFFh)
+            mult = this_->obj->owner->attributes[this_->task->attribute_type2];  // asm 0x4055E0-0x4055EF (fld [edx+eax*4])
             if (X87_LE_NAN(mult, 0.0))                                   // asm 0x4055F2-0x4055FD (fcom const_f_zero; test ah,41h; jz keep - the {<=0, NaN} set seeds 1.0; the .c's literal <= would keep a NaN multiplier)
                 mult = 1.0;
         }
@@ -1214,8 +1210,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_WAIT);   // asm LABEL_164 (0x405A33-0x405A39, push 2)
                 return 0;
             }
-            __int16 unitId = this_->obj->master_obj->id;                 // asm 0x4059D0-0x4059DA
-            if (unitId == 259 || unitId == 214 || unitId == 13 && this_->targetType == 7) {  // asm 0x4059DA-0x4059F4 (cmp 103h/0D6h/0Dh; cmp dword [esi+40h], 7 - the && binds tighter)
+            if (this_->obj->master_obj->id == 259 || this_->obj->master_obj->id == 214 || this_->obj->master_obj->id == 13 && this_->targetType == 7) {  // asm 0x4059D0-0x4059F4 (movsx the master id; cmp 103h/0D6h/0Dh; cmp dword [esi+40h], 7 - the && binds tighter)
                 this_->vfptr->set_state(this_, 243u);                    // asm LABEL_96 (0x4059FA-0x405A03, push 0F3h)
                 return 0;
             }
@@ -1266,8 +1261,7 @@ unsigned __int8 __fastcall RGE_Action_Gather__update_new(RGE_Action_Gather* this
                 this_->vfptr->set_state(this_, RGE_ACTION_STATE_WAIT);   // asm LABEL_164
                 return 0;
             }
-            __int16 unitId = this_->obj->master_obj->id;                 // asm 0x4059D0-0x4059DA
-            if (unitId == 259 || unitId == 214 || unitId == 13 && this_->targetType == 7) {  // asm 0x4059DA-0x4059F4
+            if (this_->obj->master_obj->id == 259 || this_->obj->master_obj->id == 214 || this_->obj->master_obj->id == 13 && this_->targetType == 7) {  // asm 0x4059D0-0x4059F4
                 this_->vfptr->set_state(this_, 243u);                    // asm LABEL_96
                 return 0;
             }

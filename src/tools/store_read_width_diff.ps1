@@ -48,6 +48,8 @@ function Get-AccessWidth([string]$line) {
     if ($line -match '(?i)dword\s+ptr') { return 4 }
     if ($line -match '(?i)word\s+ptr') { return 2 }
     if ($line -match '(?i)byte\s+ptr') { return 1 }
+    # the x87/qword forms (no ptr prefix in some .lst renders)
+    if ($line -match '(?i)qword') { return 8 }
     # the .lst register-inferred form: `mov eax, [esi+18h]` / `mov cl, [eax+1BCh]`
     # the destination register after `mov ` = the access width
     if ($line -match '\s(movzx|movsx)\s+(\w+),\s*(\w+)\s+word') { return 2 }
@@ -59,6 +61,24 @@ function Get-AccessWidth([string]$line) {
     if ($line -match '\sfild\s+word') { return 2 }
     if ($line -match '\sfild\s+dword') { return 4 }
     if ($line -match '\sfld\s+st') { return 0 }  # the register-only, skip
+    # cmp/test REG, [mem] and cmp/test [mem], REG: the mem operand's width = REG's
+    # (the canAttackUnit class: `cmp BYTE PTR [ebx+13], 0` caught by the ptr
+    # check above; `cmp eax, [ecx+18h]` / `cmp ax, [edx+18h]` land here)
+    if ($line -match '\s(cmp|test)\s+(e[a-z]{2}x?),\s*\[') { return 4 }
+    if ($line -match '\s(cmp|test)\s+([a-d][xh]|[s d]i|[sd]i|bp),\s*\[') { if ($Matches[2] -match '^[a-d][lh]$') { return 1 } else { return 2 } }
+    if ($line -match '\s(cmp|test)\s+\[,\s*(e[a-z]{2}x?)') { return 4 }
+    # the cmp/test mem-FIRST forms: `cmp [eax+9E0h], ebp` (no ptr prefix) -
+    # the width = the register operand (the Gather quick_build class)
+    if ($line -match '\s(cmp|test)\s*\[.*,\s*(e[a-z]{2})\s*,?\s*') { return 4 }
+    if ($line -match '\s(cmp|test)\s*\[.*,\s*([a-d][xhl]|[sd][il])\s*,?\s*') { if ($Matches[2] -match '^[a-d][lh]$') { return 1 } else { return 2 } }
+    # the mem-FIRST store/register forms: `mov [esi+5Eh], al` / `mov [eax+edx*4], ecx`
+    # the width = the SOURCE register
+    if ($line -match '\smov\s*\[.*,\s*(e[a-z]{2})\s*$') { return 4 }
+    if ($line -match '\smov\s*\[.*,\s*([a-d][xhl]|[sd][il])\s*$') {
+        $r = $Matches[1]
+        if ($r -match '^[a-d][lh]$') { return 1 }
+        return 2
+    }
     # the generic mov: infer from the destination register
     if ($line -match '\smov\s+(e[a-z]{2})\s*,\s*\[') { return 4 }
     if ($line -match '\smov\s+([a-z]{2})\s*,\s*\[') {
@@ -74,12 +94,42 @@ function Get-AccessWidth([string]$line) {
 function Get-OffWidthMultiset([string[]]$lines, [string]$label) {
     $m = @{}
     foreach ($l in $lines) {
-        # skip the non-instruction lines
-        if ($l -notmatch '\[e[a-z]{2}\+') { continue }
-        if ($l -notmatch '\s(mov|movzx|movsx|fld|fild|fcom|fcomp|comiss|comisd)\s') { continue }
+        # skip the non-instruction lines; the whitelist extended per the
+        # canAttackUnit round: cmp/test (the count-read class), the x87
+        # store/compare forms (fst/fstp/fistp/fadd/fsub/fmul/fdiv + the P
+        # forms), the SSE scalar forms (movss/mulss/addss/subss/divss/
+        # sqrtss), push/call through [mem] (the vtbl-slot dispatches), the
+        # integer arith on memory (add/sub/and/or/xor/inc/dec)
+        if ($l -notmatch '\[e[a-z]{2}') { continue }
+        if ($l -notmatch '\s(mov|movzx|movsx|movsxd|cmp|test|add|sub|and|or|xor|inc|dec|push|call|fld|fst|fstp|fistp|fild|fcom|fcomp|fadd|fsub|fmul|fdiv|fiadd|fisub|fimul|fidiv|faddp|fsubp|fmulp|fdivp|fsubr|fdivr|comiss|comisd|ucomiss|ucomisd|movss|movsd|mulss|mulsd|addss|addsd|subss|subsd|divss|divsd|sqrtss|sqrtsd)\s') { continue }
+        # the esp-relative scratch ([esp+NN]/[esp+NN+var]): excluded per the
+        # store-and-read rule (the frame scratch, not the object body)
+        if ($l -match '\[esp') { continue }
+        # the scaled-index forms: [eax+ebx*4] - the registers dropped, the
+        # key = the scale (the Object_List-walk class)
+        foreach ($mm in [regex]::Matches($l, '\[e[a-z]{2}\+e[a-z]{2}\*(2|4|8)\]')) {
+            $w = Get-AccessWidth $l
+            if ($w -le 0) { continue }
+            $k = "IDX*$($mm.Groups[1].Value)($($w)B)"
+            $m[$k] = 1 + [int]$m[$k]
+        }
+        # the base+index+disp forms: [esi+ecx+0Dh] / [eax+ebx*4+24] - the
+        # DISP is the object-body offset (the index = the stride multiplier),
+        # keyed like the flat form so it joins the constant-folded /Fa reads
+        foreach ($mm in [regex]::Matches($l, '\[e[a-z]{2}\+e[a-z]{2}\*(2|4|8)\+(0x[0-9A-Fa-f]+|[0-9A-Fa-f]+h?)\]|\[e[a-z]{2}\+e[a-z]{2}\+(0x[0-9A-Fa-f]+|[0-9A-Fa-f]+h?)\]')) {
+            $raw = if ($mm.Groups[2].Value -ne '') { $mm.Groups[2].Value } else { $mm.Groups[3].Value }
+            $dec = if ($raw -match 'h$') { [Convert]::ToInt32($raw.TrimEnd('h'), 16) }
+                   elseif ($raw -match '^0x') { [Convert]::ToInt32($raw.Substring(2), 16) }
+                   else { [int]$raw }
+            if ($dec -lt 2) { continue }
+            $w = Get-AccessWidth $l
+            if ($w -le 0) { continue }
+            $k = "0x{0:X}({1}B)" -f $dec, $w
+            $m[$k] = 1 + [int]$m[$k]
+        }
         # extract ALL [reg+disp] with the width
-        # the .lst: [esi+18h] / [eax+1BCh] / [edx+8Ch] — hex with 'h'
-        # the /Fa:  [ebx+44] — decimal
+        # the .lst: [esi+18h] / [eax+1BCh] / [edx+8Ch] - hex with 'h'
+        # the /Fa:  [ebx+44] - decimal
         foreach ($mm in [regex]::Matches($l, '\[e[a-z]{2}\+(0x[0-9A-Fa-f]+|[0-9A-Fa-f]+h?)\]')) {
             $raw = $mm.Groups[1].Value
             $dec = if ($raw -match 'h$') { [Convert]::ToInt32($raw.TrimEnd('h'), 16) }
@@ -139,26 +189,81 @@ $mFaNew = Get-OffWidthMultiset $faNew 'the /Fa new'
 "the /Fa new (offset,width): $($mFaNew.Count) distinct"
 
 # ---- diff 1: the .lst original vs the /Fa baseline (the compile fidelity) ----
-"=== DIFF 1: the .lst original vs the /Fa baseline (the compile-fidelity check) ==="
-$all1 = ($mOrigLst.Keys + $mFaOrig.Keys) | Sort-Object -Unique
-$d1 = 0
-foreach ($k in $all1) {
-    $a = if ($mOrigLst[$k]) { [int]$mOrigLst[$k] } else { 0 }
-    $b = if ($mFaOrig[$k]) { [int]$mFaOrig[$k] } else { 0 }
-    if ($a -ne $b) { "  $k : lst=$a fa_orig=$b (d=$($b-$a))"; $d++ }
+# The classification (the tuner semantics, 2026-11-30):
+#   CRITICAL  = the same offset accessed at DIFFERENT widths (the invented-
+#               truncation class; the Gather targetID/i16 case)
+#   SUSPICIOUS= the offset present on ONE side only (the wrong-field class;
+#               the canAttackUnit ObjectDeleteLock@15 vs TileObject_Count@13
+#               case: two one-sided offsets, the exact signature)
+#   BENIGN-CSE= the count delta at a matching (offset,width) - a pure load
+#               the compiler deduplicated (the canAttackUnit world_x/y
+#               fld-twice vs xmm2-reuse case)
+function Parse-Key([string]$k) {
+    if ($k -match '^0x([0-9A-F]+)\((\d+)B\)$') { return [pscustomobject]@{ off = [Convert]::ToInt32($Matches[1], 16); w = [int]$Matches[2] } }
+    return $null
 }
-"DIFF 1 mismatches: $d"
+function Diff-Multisets($mA, $mB, [string]$labelA, [string]$labelB) {
+    $crit = 0; $sus = 0; $benign = 0; $details = @()
+    # rebuild: offset -> width -> [countA, countB]
+    $table = @{}
+    foreach ($k in ($mA.Keys + $mB.Keys | Sort-Object -Unique)) {
+        $p = Parse-Key $k
+        if ($null -eq $p) { continue }
+        if (-not $table.ContainsKey($p.off)) { $table[$p.off] = @{} }
+        if (-not $table[$p.off].ContainsKey($p.w)) { $table[$p.off][$p.w] = @(0, 0) }
+        $pair = $table[$p.off][$p.w]
+        $cA = 0; $cB = 0
+        if ($mA[$k]) { $cA = [int]$mA[$k] }
+        if ($mB[$k]) { $cB = [int]$mB[$k] }
+        $pair[0] += $cA
+        $pair[1] += $cB
+        $table[$p.off][$p.w] = $pair
+    }
+    foreach ($off in ($table.Keys | Sort-Object)) {
+        $widthsA = @($table[$off].Keys | Where-Object { $table[$off][$_][0] -gt 0 })
+        $widthsB = @($table[$off].Keys | Where-Object { $table[$off][$_][1] -gt 0 })
+        $wMatch = (($widthsA | Sort-Object) -join ',') -eq (($widthsB | Sort-Object) -join ',')
+        if (-not $wMatch) {
+            if ($widthsA.Count -eq 0 -or $widthsB.Count -eq 0) {
+                # the offset present on ONE side only = the wrong-field /
+                # lost-access class (the canAttackUnit +13-vs-+15 signature)
+                $sus++
+                $wa = if ($widthsA.Count) { ($widthsA | Sort-Object) -join '/' } else { '-' }
+                $wb = if ($widthsB.Count) { ($widthsB | Sort-Object) -join '/' } else { '-' }
+                $details += "  SUSPICIOUS 0x{0:X}: {1}={{{2}}} vs {3}={{{4}}}" -f $off, $labelA, $wa, $labelB, $wb
+            }
+            else {
+                # the same offset at different widths = the truncation class
+                $crit++
+                $wa = if ($widthsA.Count) { ($widthsA | Sort-Object) -join '/' } else { '-' }
+                $wb = if ($widthsB.Count) { ($widthsB | Sort-Object) -join '/' } else { '-' }
+                $details += "  CRITICAL 0x{0:X}: widths {1}={{{2}}} vs {3}={{{4}}}" -f $off, $labelA, $wa, $labelB, $wb
+            }
+            continue
+        }
+        $countDelta = $false
+        foreach ($w in $widthsA) {
+            $pair = $table[$off][$w]
+            if ($pair[0] -ne $pair[1]) { $countDelta = $true }
+        }
+        if ($countDelta) {
+            $benign++
+            foreach ($w in $widthsA) { $pair = $table[$off][$w]; if ($pair[0] -ne $pair[1]) { $details += "  benign-CSE 0x{0:X}({1}B): {2}={3} vs {4}={5}" -f $off, $w, $labelA, $pair[0], $labelB, $pair[1] } }
+        }
+    }
+    return [pscustomobject]@{ crit = $crit; sus = $sus; benign = $benign; details = $details }
+}
+"=== DIFF 1: the .lst original vs the /Fa baseline (the compile-fidelity check) ==="
+$r1 = Diff-Multisets $mOrigLst $mFaOrig 'lst' 'fa_orig'
+$r1.details
+"DIFF 1: critical=$($r1.crit) suspicious=$($r1.sus) benign-CSE=$($r1.benign)"
 
 # ---- diff 2: the /Fa baseline vs the /Fa new (the conversion-fidelity check) ----
 "=== DIFF 2: the /Fa baseline vs the /Fa new (the conversion-fidelity check) ==="
-$all2 = ($mFaOrig.Keys + $mFaNew.Keys) | Sort-Object -Unique
-$d2 = 0
-foreach ($k in $all2) {
-    $a = if ($mFaOrig[$k]) { [int]$mFaOrig[$k] } else { 0 }
-    $b = if ($mFaNew[$k]) { [int]$mFaNew[$k] } else { 0 }
-    if ($a -ne $b) { "  $k : fa_orig=$a fa_new=$b (d=$($b-$a))"; $d++ }
-}
-"DIFF 2 mismatches: $d"
+$r2 = Diff-Multisets $mFaOrig $mFaNew 'fa_orig' 'fa_new'
+$r2.details
+"DIFF 2: critical=$($r2.crit) suspicious=$($r2.sus) benign-CSE=$($r2.benign)"
 
-if ($d1 -gt 0 -or $d2 -gt 0) { exit 1 }
+if ($r1.crit -gt 0 -or $r2.crit -gt 0 -or $r1.sus -gt 0 -or $r2.sus -gt 0) { exit 1 }
 "WIDTH-VERIFIED PASS"
+
