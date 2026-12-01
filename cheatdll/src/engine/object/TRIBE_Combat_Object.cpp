@@ -2431,6 +2431,26 @@ int __fastcall TRIBE_Combat_Object__repair_new(TRIBE_Combat_Object* this_, DWORD
     return result;
 }
 
+// flt_654CC8 = float32(1/32767) (.rdata:00654CC8, bytes 00 01 00 38) - the
+// attack2/attack3 fan divisor (the dd-constant mandate: the consumed value
+// = THIS float's widened double 3F00002000000000). THE FOLD HAZARD: the
+// expression 1.0f/32767.0f folds to the EXACT double 3F00002000400080 in
+// the front end - under /fp:fast AND under float_control(precise) alike
+// (the folding precedes the pragmas) - so the value is written as the
+// EXACT hex-float 0x1.0002p-15f = (1 + 2^-15)*2^-15 = 2^-15 + 2^-30, the
+// float's own bits; no rounding exists for the fold to skip. The /Fa pool
+// check caught the folded form in BOTH attack2_new's shipped emission and
+// the attack3 Pass-1 gate (~4 float-ULP per fan product).
+static const float flt_654CC8 = 0x1.0002p-15f;
+
+// THE PRECISE BRACKETS (rule (k)): the /fp:fast license folds the float
+// division 1.0f/32767.0f in double (skipping the float rounding the
+// original's m32 constant carries) even through a named float const -
+// precise semantics restore the float value and the widened pool. The
+// brackets also pin the fan chains to the uniform PC53 model (the
+// capstone precedent; the pragma only - control flow unchanged).
+
+#pragma float_control(precise, on, push)
 // The volley/attack gate (attack_new's base arm): the missile gating
 // (missile_id @+340 word < 0 -> the volley_missile check @+440 vs
 // owner->master_object_num @+112), the volley count machinery
@@ -2492,10 +2512,10 @@ unsigned __int8 __fastcall TRIBE_Combat_Object__attack2_new(TRIBE_Combat_Object*
             {
                 TRIBE_Master_Combat_Object* m = this_->master_obj;         // asm 0x55BD48 (the re-read)
                 int r1 = rand_internal();                                  // asm 0x55BD4B
-                float offset_x = (float)((double)r1 * (double)m->volley_x_spread * (double)(1.0f / 32767.0f)   // asm 0x55BD54-0x55BD5E (fild/fmul/fmul flt_654CC8)
+                float offset_x = (float)((double)r1 * (double)m->volley_x_spread * (double)flt_654CC8   // asm 0x55BD54-0x55BD5E (fild/fmul/fmul flt_654CC8)
                     - (double)m->volley_x_spread * 0.5);                   // asm 0x55BD64-0x55BD73; the store-round @0x55BD75 (rule (e))
                 int r2 = rand_internal();                                  // asm 0x55BD79
-                float offset_y = (float)((double)r2 * (double)m->volley_y_spread * (double)(1.0f / 32767.0f)   // asm 0x55BD86-0x55BD98
+                float offset_y = (float)((double)r2 * (double)m->volley_y_spread * (double)flt_654CC8   // asm 0x55BD86-0x55BD98
                     - (double)m->volley_y_spread * 0.5);                   // asm 0x55BD9E-0x55BDAA; the store-round @0x55BDAC
                 TRIBE_Combat_Object__volley_attack(this_, target_x, target_y, target_z,   // asm 0x55BDC8
                     attacker, offset_x, offset_y, 0.0f, 0);                // asm 0x55BD8E-0x55BDC5 (offset_z = the 0.0f bits; target = 0)
@@ -2509,6 +2529,7 @@ unsigned __int8 __fastcall TRIBE_Combat_Object__attack2_new(TRIBE_Combat_Object*
         return 0;                                                          // asm loc_55BE0E
     return RGE_Combat_Object__attack3((RGE_Combat_Object *)this_, target_x, target_y, target_z, (RGE_Combat_Object *)attacker);   // asm 0x55BE00 (the UNOWNED RGE fire fn @0x4443C0)
 }
+#pragma float_control(pop)
 
 // The volley shot: the facing rotation (cos/sin of angle @+200 - the
 // <=1-ulp CRT-vs-fcos accepted class), the target-shift (x/y/z), the
@@ -2913,6 +2934,434 @@ int __fastcall TRIBE_Combat_Object__setup_read_new(TRIBE_Combat_Object* this_, D
     return 1;                                                              // asm 0x55A568-0x55A575
 }
 
+// ----------------------------------------------------------------------------
+// TRIBE_Combat_Object::create_own_master - the own-master factory.
+// Original: @ 0x0055F350 (idb_functions.h:4043). Range [0x55F350,
+// 0x55F390), int, __thiscall this-only. Decode (asm 0x55F350-0x55F384):
+// if own_master (@+430, u8) -> 1; the master_obj->vfptr->make_new_master
+// dispatch (the MASTER vtbl slot 13 = +0x34 - the sec 15.2 master-tier
+// vtbl; the idb member returns RGE_Master_Static_Object* - the pointer
+// form, NO int pun); null -> return 0; else master_obj = the new master
+// (the base->derived downcast: the factory identity - make_new_master
+// called on the Combat-tier master returns the same-tier own-master),
+// own_master = 1, return 1. Exit paths: 0x55F363 (1 - the already),
+// 0x55F371 (0 - the make's null), 0x55F384 (1). Callers:
+// TRIBE_Player__open_and_close_gates, TRIBE_Trigger_Effect__update.
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Combat_Object__create_own_master_new(TRIBE_Combat_Object* this_)
+{
+    if (this_->own_master != 0)                                                  // asm 0x55F353-0x55F35B
+        return 1;                                                                // asm 0x55F35D-0x55F363
+    RGE_Master_Static_Object* created = this_->master_obj->vfptr->make_new_master(this_->master_obj);   // asm 0x55F364-0x55F36D (slot 13 = +0x34; the idb member = the RGE_Master_Static_Object* return)
+    if (created == 0)                                                            // asm 0x55F36C-0x55F371
+        return 0;
+    this_->master_obj = (TRIBE_Master_Combat_Object*)created;                     // asm 0x55F372 (the downcast - the factory identity: the same-tier own-master)
+    this_->own_master = 1;                                                       // asm 0x55F37A
+    return 1;                                                                    // asm 0x55F375-0x55F384
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Combat_Object::exit_obj - the garrison-exit bookkeeping.
+// Original: @ 0x0055C980 (idb_functions.h:4010). Range [0x55C980,
+// 0x55C9FC), void, __thiscall this-only. DATA XREF: BOTH the
+// TRIBE_Combat and TRIBE_Building vftables - the hook covers the
+// Building-tier dispatch. Decode: inside_obj @+44; remove_obj (the
+// Static vtbl slot 87 = +0x15C); the THREE inside_obj re-read gates
+// (the container may release during the call); the master_type >= 70
+// branch: garrisoned_count (slot 162 = +0x288 - OUR hook routes; the AL
+// read = the u8 truncation) vs the container's inside_garrison_count
+// @+400 (the .c's v2[2].tile render = the base-pointer artifact; the asm
+// pins [esi+190h]): count > inside -> inside = 0, else inside -= count;
+// the master_type == 80 branch: unexplore_terrain (slot 89 = +0x164,
+// idb_types.h:4049 arg-for-arg); raider_build_countdown @+396 = 0.
+// Exit paths: ONE shared epilogue (0x55C9FA).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Combat_Object__exit_obj_new(TRIBE_Combat_Object* this_)
+{
+    RGE_Static_Object* inside = (RGE_Static_Object*)this_->inside_obj;           // asm 0x55C984 (@+44; the idb->class result cast)
+    if (inside == 0)                                                             // asm 0x55C987-0x55C989
+        return;
+    inside->remove_obj((RGE_Static_Object*)this_);                                // asm 0x55C98B-0x55C990 (slot 87 = +0x15C; the named virtual on the converted base)
+    if ((RGE_Static_Object*)this_->inside_obj == inside)                                             // asm 0x55C996-0x55C999 (the re-read gate 1)
+        return;
+    if (inside->master_obj->master_type >= RGE_MASTER_TYPE_COMBAT)               // asm 0x55C99E-0x55C9A2 (jb skips < 70)
+    {
+        TRIBE_Combat_Object* container = (TRIBE_Combat_Object*)inside;            // the downcast - the master_type >= 70 gate = the runtime evidence
+        unsigned __int8 garrisoned = (unsigned __int8)this_->vfptr->garrisoned_count(this_);   // asm 0x55C9A4-0x55C9AE (slot 162 = +0x288; the AL read)
+        if (garrisoned > container->inside_garrison_count)                        // asm 0x55C9AE-0x55C9B4 (cmp al, cl; jbe -> the subtract arm)
+            container->inside_garrison_count = 0;                                 // asm 0x55C9B8-0x55C9BB
+        else
+            container->inside_garrison_count -= garrisoned;                       // asm 0x55C9C1-0x55C9C3 (sub cl, al)
+    }
+    if ((RGE_Static_Object*)this_->inside_obj == inside)                                             // asm 0x55C921-0x55C9CC (the re-read gate 2)
+        return;
+    if (inside->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)             // asm 0x55C9CE-0x55C9D5 (cmp 50h)
+        inside->unexplore_terrain((RGE_Player*)this_->owner, 0, 5, 0);            // asm 0x55C9D7-0x55C9E5 (slot 89 = +0x164; (owner, u8 0, int 5, int 0) arg-for-arg; the dual-naming owner cast)
+    if ((RGE_Static_Object*)this_->inside_obj == inside)                                             // asm 0x55C936-0x55C9EE (the re-read gate 3)
+        return;
+    this_->raider_build_countdown = 0;                                           // asm 0x55C9F0 (@+396)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Combat_Object::add_obj - the volley balance + the garrison-sprite
+// swap. Original: @ 0x0055EC20 (idb_functions.h:4034). Range [0x55EC20,
+// 0x55ECC0), void, __thiscall + 1 stack arg. DATA XREF: both vftables +
+// the Building add_obj forwarder. Decode: if the TARGET's master_type ==
+// 70: the volley balance (the add_volley_info twin - the divisor-float/
+// gate-double split: calc_volley_base_info(this) fst m32 store-rounds the
+// DIVISOR (rule (e)) while the gate fcomp's the UNROUNDED st0 - test
+// ah,41h; jnz skips {<=0,NaN}, the literal > MATCH row); the target's
+// calc fdiv by the rounded m32 divisor, fadd the float field @+432, ONE
+// fstp store-round. The base RGE_Static_Object::add_obj (OWNED - the
+// qualified member routes). The garrison-sprite swap: master->garrison_
+// sprite @+452, objects @+48 Number_of_objects == 1, the master id !=
+// 319 (the exemption - the registry candidate), remove_sprite, then
+// add_sprite with the FRESH garrison_sprite re-read (asm 0x55EC9C) and
+// order 90 (0x5A). Exit paths: ONE shared epilogue (0x55ECAD).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Combat_Object__add_obj_new(TRIBE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target)
+{
+    if (target->master_obj->master_type == RGE_MASTER_TYPE_COMBAT)               // asm 0x55EC28-0x55EC2F (cmp 46h)
+    {
+        double ownBase = TRIBE_Combat_Object__calc_volley_base_info(this_);       // asm 0x55EC31-0x55EC38 (the constant - routes into calc_volley_base_info_new)
+        float divisor = (float)ownBase;                                           // asm 0x55EC38 fst m32 (rule (e) - the divisor)
+        if (ownBase > 0.0)                                                        // asm 0x55EC3C-0x55EC47 (the UNROUNDED st0 gate; the literal > MATCH row)
+            this_->current_volley_fire_amount =                                   // asm 0x55EC4B-0x55EC5A (fdiv m32; fadd m32; the ONE fstp store-round)
+                this_->current_volley_fire_amount
+                + TRIBE_Combat_Object__calc_volley_base_info((TRIBE_Combat_Object*)target) / divisor;   // the cast carries the master_type gate as the runtime evidence
+    }
+    ((RGE_Static_Object*)this_)->RGE_Static_Object::add_obj(target);              // asm 0x55EC60-0x55EC63 (the QUALIFIED member - HOOKED -> routes)
+    TRIBE_Master_Combat_Object* master = this_->master_obj;                        // asm 0x55EC68 (@+20)
+    RGE_Sprite* garrisonSprite = master->garrison_sprite;                          // asm 0x55EC6B (@+452; the Building census)
+    if (garrisonSprite != 0)                                                      // asm 0x55EC6E-0x55EC73
+    {
+        RGE_New_Object_List* objects = this_->objects;                             // asm 0x55EC75 (@+48)
+        if (objects != 0 && objects->Number_of_objects == 1                        // asm 0x55EC7A-0x55EC80 (@+4)
+            && master->id != 319)                                                  // asm 0x55EC82-0x55EC88 (cmp 13Fh - the exemption; the registry candidate)
+        {
+            RGE_Active_Sprite_List__remove_sprite(this_->sprite_list, garrisonSprite);   // asm 0x55EC8A-0x55EC8E (the DIRECT proc - the constant form)
+            RGE_Active_Sprite_List__add_sprite(this_->sprite_list, master->garrison_sprite, 90, 0, 0, 0);   // asm 0x55EC93-0x55ECA8 (the FRESH garrison_sprite re-read at 0x55EC9C; order 90 = 0x5A)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Combat_Object::heal - the re-target/aware heal builder (the
+// builder-family skeleton). Original: @ 0x0055CD30 (idb_functions.h:4013;
+// the .lst proc NAMED heal2 - the idb name = heal, the heal/heal2 alias
+// per the recount; heal2_new owns the OTHER body @0x55E000). Range
+// [0x55CD30, 0x55CEB6), int, __thiscall + 2 stack args. DATA XREF: both
+// vftables. The SEH chunk 0x644A90 = the allocation-unwind fold (the
+// Heal alloc). Decode: the target = RGE_Game_World::object(owner->world
+// @+0x8C, oID); null -> return 0 (the eax passthrough). THE ACCEPTED
+// NO-OP: !unconditional && have_action (@+0x13C) == 1 && get_target_obj
+// (slot 20 = +0x50) == target && type (slot 6 = +0x18) == 105
+// RGE_ACTION_TYPE_HEAL -> return 1, nothing done (loc_55CEA0). The
+// re-drive: have_action + type RE-READ fresh (the list-update semantics):
+// both -> the work arm (the third get_action re-read; the work slot 13 =
+// +0x34, (target, world_x/y/z @+72/76/80)) -> return 1; else the create
+// arm: getTask (slot 233 = +0x3A4, (target, x, y, z, -1)) -> null ->
+// return 0; operator_new(sizeof(TRIBE_Action_Heal) = 64 walked,
+// idb_types.h:34144-34164 - the base Action mirror, zero extension) +
+// the guarded TRIBE_Action_Heal2 ctor (the idb :4149, arg-for-arg;
+// UNOWNED - the original executes); the alloc/ctor fail -> return 0;
+// delete_list + set_only_action (slot 231 = +0x39C) -> return 1. Exit
+// paths: 0x55CD74 (0), 0x55CE3B (0), 0x55CE87 (0), 0x55CEB6 (1).
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Combat_Object__heal_new(TRIBE_Combat_Object* this_, DWORD dummy, int oID, int unconditional)
+{
+    RGE_Static_Object* target = (RGE_Static_Object*)RGE_Game_World__object((RGE_Game_World*)this_->owner->world, oID);   // asm 0x55CD4F-0x55CD58 (world @+0x8C; the idb->class result cast)
+    if (target == 0)                                                             // asm 0x55CD5F-0x55CD61
+        return 0;                                                                // asm 0x55CD74 (the eax passthrough = 0)
+    if (unconditional == 0                                                       // asm 0x55CD7B-0x55CD7D
+        && RGE_Action_List__have_action(this_->actions) == 1                      // asm 0x55CD7F-0x55CD8C (actions @+0x13C)
+        && RGE_Action_List__get_action(this_->actions)->vfptr->get_target_obj(RGE_Action_List__get_action(this_->actions)) == (RGE_Static_Object_idb*)target   // asm 0x55CD8E-0x55CDA2 (slot 20 = +0x50; the get_action re-read; the class->idb compare cast - the shipped builder-family form)
+        && RGE_Action_List__get_action(this_->actions)->vfptr->type(RGE_Action_List__get_action(this_->actions)) == RGE_ACTION_TYPE_HEAL)   // asm 0x55CDA4-0x55CDBA (slot 6 = +0x18; 105)
+        return 1;                                                                // asm loc_55CEA0 (the accepted no-op - nothing done)
+    if (RGE_Action_List__have_action(this_->actions) == 1                         // asm 0x55CDC3-0x55CDCD (the FRESH re-read)
+        && RGE_Action_List__get_action(this_->actions)->vfptr->type(RGE_Action_List__get_action(this_->actions)) == RGE_ACTION_TYPE_HEAL)   // asm 0x55CDCF-0x55CDE5 (the fresh re-read)
+    {
+        RGE_Action* action = RGE_Action_List__get_action(this_->actions);          // asm 0x55CDED-0x55CDF5 (the third re-read)
+        action->vfptr->work(action, (RGE_Static_Object_idb*)target,                // asm 0x55CDF7-0x55CE03 (slot 13 = +0x34; the class->idb arg cast)
+            target->world_x, target->world_y, target->world_z);                    // (@+72/76/80)
+        return 1;                                                                // asm 0x55CE06 -> loc_55CEA0
+    }
+    RGE_Task* task = this_->vfptr->getTask(this_, (RGE_Static_Object_idb*)target, // asm 0x55CE0B-0x55CE1E (slot 233 = +0x3A4; the class->idb arg cast)
+        target->world_x, target->world_y, target->world_z, -1);
+    if (task == 0)                                                               // asm 0x55CE26-0x55CE28
+        return 0;                                                                // asm 0x55CE3B (the eax passthrough = 0)
+    TRIBE_Action_Heal* heal = (TRIBE_Action_Heal*)operator_new_internal(sizeof(TRIBE_Action_Heal));   // asm 0x55CE3E-0x55CE45 (push 40h = 64 walked)
+    __try
+    {
+        if (heal != 0)                                                           // asm 0x55CE4C-0x55CE56
+            heal = (TRIBE_Action_Heal*)TRIBE_Action_Heal__TRIBE_Action_Heal2(heal, (RGE_Action_Object*)this_, task, target);   // asm 0x55CE58-0x55CE5D (the idb :4149, arg-for-arg; the verified-ladder obj cast; UNOWNED - the original executes)
+        else
+            heal = 0;                                                            // asm 0x55CE66
+    }
+    __except (operator_delete_internal(heal), EXCEPTION_CONTINUE_SEARCH)          // asm the chunk 0x644A90
+    {
+    }
+    if (heal == 0)                                                               // asm 0x55CE68-0x55CE72
+        return 0;                                                                // asm 0x55CE87
+    RGE_Action_List__delete_list(this_->actions);                                 // asm 0x55CE8A-0x55CE90
+    this_->vfptr->set_only_action(this_, (RGE_Action*)heal);                       // asm 0x55CE95-0x55CE9A (slot 231 = +0x39C)
+    return 1;                                                                    // asm loc_55CEA0-0x55CEB6
+}
+
+// THE EXPL_DROID BAKE externs (expldroid.cpp - the suicide-attack-unit list
+// loaded from the txt; the AT1 form)
+extern bool expl_installed;
+extern bool __fastcall is_not_expl(__int16 id);
+
+FILE* a3log = NULL;   // DIAG (the attack3 A/B harness; remove at ship)
+
+#pragma float_control(precise, on, push)
+// ----------------------------------------------------------------------------
+// TRIBE_Combat_Object::attack3 - the volley orchestrator. PASS 1 - the
+// ALIGNED TRANSCRIPTION from the .lst/binary ONLY (the .c cross-check
+// DISABLED per the owner override: the conditional-capture ternary render,
+// the v2[2].tile base-pointer artifact, the allocation-failed note).
+// Original: @ 0x0055BE20 [0x55BE20, 0x55C0B2), u8, __thiscall + 2 stack
+// args (retn 8). DATA XREF: both TRIBE vftables.
+// Decode: the suicide gate (the EXPL3 bake - <EXPL_DROID>) -> the slot-45
+// flash (THIS->owner, 112, the result DISCARDED) + the slot-57 die_die_die
+// -> 0; the missile gating -> the attack4 CONSTANT (the entry -> E9 -> the
+// trampoline -> the member); the volley bookkeeping (the cvf ftol, the
+// firstShot flag on next_volley == 0, the signed min-clamp, the count, the
+// {32,49} DIRECT jumps to the count arm - NO roll, NO compare; the
+// spread-gate roll ((rand*2)/RAND_MAX_INTERNAL + 1 - the magic-imul
+// 80010003h form, the scripted-exact /32767; the literal > MATCH rows -
+// the jz arms fire on the ordered >0, NaN falls to the roll-1 arm), the
+// count arm (shots = count, next_volley = 0) vs the partial arm
+// (attack_timer = 0.05f, next_volley += roll byte-wrap, shots = roll), the
+// firstShot shots-1); the fire gate (the SEPARATE ARMS - the mixed-target
+// jumps are never a compound); the fire block (THE RECEIVER = TARGET->
+// OWNER - asm 0x55BFA3, vs the suicide flash's THIS->owner at 0x55BE51;
+// the make_new_object(112) flash CAPTURED, the group-36 Cannon double-hold
+// on the created object's attribute_amount_held @+84 - the exact x87
+// doubling; the fan do-while in the asm's guard + dec/jnz shape: the two
+// 53-bit rand chains (rand x spread x flt_654CC8 - spread x 0.5, the
+// fsubp roll-minus-half order, ONE fstp m32 store-round; flt_654CC8 =
+// float32 1/32767, bytes 00 01 00 38), target_z = the target master
+// radius_z * 0.5 + world_z) -> the volley_attack CONSTANT (8 stack args,
+// idb_functions.h:4003; the .lst frame label 'in_range' = IDA's mislabel
+// of arg5 offset_x); the tail: !firstShot || missile_id < 0 -> 0 (the
+// shared exit = the OR form), else the attack4 CONSTANT.
+// Exit paths: loc_55BE73 (0 - shared, 4 inbounds), 0x55BEAD (the early
+// attack4), 0x55C0B2 (the tail attack4).
+// THE SCRATCH-SLOT REUSE (value-invisible, documented): the asm reuses the
+// offset_x slot as the shot count then the x-offset float; the target-arg
+// slot as the rand stashes; the attacker-arg slot as the y-offset scratch.
+// The PASS-2 restructure (the goto dissolution, the for-form fan) lands on
+// this suite-verified baseline per the two-pass protocol.
+// ----------------------------------------------------------------------------
+unsigned __int8 __fastcall TRIBE_Combat_Object__attack3_new(TRIBE_Combat_Object* this_, DWORD dummy,
+    RGE_Static_Object* target, RGE_Combat_Object* attacker)
+{
+    // The asm's frame slots, declared at function scope (the aligned form -
+    // every goto precedes no initialized declaration).
+    int shots_slot = 0;                                        // asm 0x55BE2E (offset_x @P+10h init 0)
+    unsigned __int8 firstShot = 0;                             // asm 0x55BE36 (var_5 @P+Fh init 0)
+    TRIBE_Master_Combat_Object* master;
+    unsigned __int8 maxAttacks;
+    int fired;
+    int count;
+    __int16 group;
+    int roll;
+    int shot;
+    TRIBE_Master_Combat_Object* master2;
+    float offset_xa;
+    float offset_ya;
+    float target_z;
+    RGE_Static_Object* created;
+
+    if (target == 0)                                           // asm 0x55BE2A-0x55BE3B (test edi,edi; jz)
+        return 0;                                              // asm loc_55BE73 (the shared zero-return)
+
+    master = this_->master_obj;                                // asm 0x55BE3D (ebp = [esi+14h])
+
+    // THE EXPL_DROID BAKE (expl3 @0x55BE40 // <EXPL_DROID>): the live
+    // binary gates the suicide on expl_list membership (the stub replays
+    // the id read; the original jnz at 0x55BE46 consumes the stub's
+    // flags); expl_installed == false -> the vanilla id == 1239 gate.
+    if ((expl_installed ? !is_not_expl(master->id)                              // asm 0x55BE40-0x55BE46 (cmp word ptr [ebp+18h], 4D7h = 1239 - the vanilla sentinel)
+         : master->id == 1239u)
+        && this_->object_state == 2)                                            // asm 0x55BE48-0x55BE4C (cmp byte ptr [esi+58h], 2)
+    {
+        this_->owner->vfptr->make_new_object(this_->owner, 112,                 // asm 0x55BE4E-0x55BE63 (slot 45 = +0xB4; the result DISCARDED; 112 = the REGISTRY CANDIDATE)
+            this_->world_x, this_->world_y, this_->world_z, 0);
+        this_->vfptr->die_die_die(this_);                                       // asm 0x55BE69-0x55BE6D (slot 57 = +0xE4 - OUR hook routes)
+        return 0;                                                               // asm loc_55BE73
+    }
+
+    // THE MISSILE GATING: the non-missile / volley-invalid units delegate
+    // to attack4 and return its result (the mixed-target jumps kept as the
+    // separate arms per the multi-jcc rule).
+    if (master->missile_id >= 0)                               // asm 0x55BE7E-0x55BE86 (cmp word ptr [ebp+154h], 0; jge -> loc_55BEB0)
+        goto volley_bookkeeping;
+    if (master->volley_missile_id < 0)                         // asm 0x55BE88-0x55BE90 (jl -> the attack4 epilogue)
+        return RGE_Combat_Object__attack4((RGE_Combat_Object*)this_, target, attacker);   // asm 0x55BE9A-0x55BEAD (the CONSTANT form; the A4 diaglog fires)
+    if (master->volley_missile_id >= this_->owner->master_object_num)   // asm 0x55BE92-0x55BE98 (cmp eax,[ecx+70h]; the FALL = >= -> attack4; owner->master_object_num @112)
+        return RGE_Combat_Object__attack4((RGE_Combat_Object*)this_, target, attacker);   // asm 0x55BE9A-0x55BEAD
+    // asm 0x55BE98 jl -> loc_55BEB0 (fall through)
+
+volley_bookkeeping:                                            // asm loc_55BEB0
+    maxAttacks = master->max_attacks_in_volley;                // asm 0x55BEB1 (mov bl, [ebp+1A8h])
+    if (maxAttacks == 0)                                       // asm 0x55BEB7-0x55BEB9 (test bl,bl; ja = the not-zero proceeds)
+    {
+        firstShot = 1;                                         // asm 0x55BEBB-0x55BEC0
+        goto fire_gate;                                        // asm 0x55BEC0 (jmp loc_55BF8A)
+    }
+
+    fired = (int)this_->current_volley_fire_amount;            // asm 0x55BEC5-0x55BECD (fld [esi+1B0h]; call __ftol - the truncation)
+    if (this_->next_volley == 0)                               // asm 0x55BED0-0x55BEDA (mov cl,[esi+1B4h]; test cl,cl)
+        firstShot = 1;                                         // asm 0x55BEDA
+    if (fired > (int)maxAttacks)                               // asm 0x55BEDF-0x55BEEB (cmp eax,edx SIGNED; jle keeps - the u8 zero-extends)
+        fired = (int)maxAttacks;                               // asm 0x55BEEB
+    count = fired - (int)this_->next_volley;                   // asm 0x55BEED-0x55BEF5 (and ecx,0FFh; sub eax,ecx)
+    group = master->object_group;                              // asm 0x55BEF7 (mov ax, [ebp+1Eh])
+
+    if (group == 32 || group == 49)                            // asm 0x55BEFB-0x55BF05 (cmp ax,20h / cmp ax,31h; jz - the DIRECT jumps to the count arm: NO roll, NO compare - the attack2 twin form)
+        goto count_arm;                                        // asm loc_55BF56
+
+    if (master->volley_x_spread > 0.0f                         // asm 0x55BF07-0x55BF18 (fld [ebp+1ACh]; fcomp const_f_zero; test ah,41h; jz fires on the ordered >0 - NaN falls through; the literal > MATCH row)
+        || master->volley_y_spread > 0.0f)                     // asm 0x55BF1A-0x55BF2B (the same idiom; both NaN -> the roll-1 arm)
+    {
+        // the roll arm: (rand*2)/32767 + 1 - the magic-imul 80010003h form,
+        // the scripted-exact /32767 (rand_internal = the game's 0x00632BDD).
+        roll = (rand_internal() * 2) / RAND_MAX_INTERNAL + 1;  // asm 0x55BF34-0x55BF4E (call _rand; shl ecx,1; imul; sar edx,0Eh; lea eax,[edx+eax+1])
+    }
+    else
+    {
+        roll = 1;                                              // asm 0x55BF2D-0x55BF32 (mov eax,1; jmp loc_55BF52)
+    }
+    if (roll >= count)                                         // asm 0x55BF52-0x55BF54 (cmp eax,ebx; jl = the partial when roll < count)
+        goto count_arm;                                        // asm loc_55BF56
+
+    // THE PARTIAL ARM                                         // asm loc_55BF61
+    this_->attack_timer = 0.05f;                               // asm 0x55BF67-0x55BF6D (mov dword ptr [esi+174h], 0.050000001 - the 0.05f bits; @+372)
+    this_->next_volley = (unsigned __int8)(this_->next_volley + roll);   // asm 0x55BF6F-0x55BF73 (add cl,al - the BYTE wrap; [esi+1B4h])
+    shots_slot = roll;                                         // asm (eax = roll held into the 0x55BF7D store)
+    goto firstshot_check;                                      // asm (fall into loc_55BF79)
+
+count_arm:                                                     // asm loc_55BF56
+    shots_slot = count;                                        // asm 0x55BF56 (mov eax,ebx)
+    this_->next_volley = 0;                                    // asm 0x55BF58 (mov byte ptr [esi+1B4h], 0)
+
+firstshot_check:                                               // asm loc_55BF79
+    if (firstShot)                                             // asm 0x55BF7F-0x55BF83 (mov cl,[esp+18h+var_5]; test cl,cl)
+        shots_slot = shots_slot - 1;                           // asm 0x55BF85-0x55BF86 (dec eax)
+
+fire_gate:                                                     // asm loc_55BF8A
+    // THE FIRE GATE: the SEPARATE ARMS - the asm's jge -> fire and the
+    // jle -> skip target different labels (never a compound).
+    if (this_->master_obj->missile_id >= 0)                    // asm 0x55BF8A-0x55BF95 (mov ecx,[esi+14h] - the RE-READ; cmp word ptr [ecx+154h], 0; jge -> loc_55BFA3)
+        goto fire_block;
+    if (shots_slot <= 0)                                       // asm 0x55BF97-0x55BF9D (mov eax,[esp+18h+offset_x]; test eax,eax; jle -> loc_55C081)
+        goto attack3_tail;
+
+fire_block:                                                    // asm loc_55BFA3
+    // THE MUZZLE FLASH - THE RECEIVER = THE TARGET'S OWNER (ecx = [edi+18h]
+    // at 0x55BFA3; the vtable base edx = [ecx] at 0x55BFB3; the implicit
+    // this at the 0x55BFC2 dispatch). The SUICIDE flash above uses
+    // THIS->owner (asm 0x55BE51) - the two receivers differ.
+    if (target->owner->id > 0)                                 // asm 0x55BFA3-0x55BFAE (mov eax,[ecx+0A0h]; test eax,eax; jle skips)
+    {
+        created = (RGE_Static_Object*)target->owner->vfptr->make_new_object(target->owner, 112,   // asm 0x55BFB0-0x55BFC2 (slot 45 = +0xB4; 112 = the REGISTRY CANDIDATE; the idb->class result cast)
+            this_->world_x, this_->world_y, this_->world_z, 0);
+        if (created != 0                                       // asm 0x55BFC8-0x55BFCA (test eax,eax; jz skips)
+            && this_->master_obj->object_group == 36)          // asm 0x55BFCC-0x55BFD4 (mov ecx,[esi+14h]; cmp word ptr [ecx+1Eh], 24h - the Cannon; the group-36 double-hold)
+            created->attribute_amount_held *= 2.0f;            // asm 0x55BFD6-0x55BFDB (fld dword ptr [eax+54h]; fadd st,st; fstp - the exact doubling; @+84)
+    }
+
+    // THE FAN - the asm = the guard (0x55BFDE-0x55BFE4) + the counted
+    // do-while (dec ebx / jnz 0x55C07A-0x55C07B); the ALIGNED form keeps
+    // the shape (ebx = the register counter against the reusable slot).
+    shot = shots_slot;                                         // asm 0x55BFDE (mov ebx,[esp+18h+offset_x])
+    if (shot > 0)                                              // asm 0x55BFE2-0x55BFE4 (test ebx,ebx; jle -> loc_55C081)
+    {
+        do
+        {
+            master2 = this_->master_obj;                       // asm 0x55BFEA-0x55BFED (the per-iteration re-read; the 0x55C012 re-read is value-invisible scheduling)
+            offset_xa = (float)((double)rand_internal() * (double)master2->volley_x_spread * (double)flt_654CC8   // asm 0x55BFED-0x55C006 (call _rand; fild; fmul [ebp+1ACh]; fmul flt_654CC8 = float32 1/32767, bytes 00 01 00 38)
+                - (double)master2->volley_x_spread * 0.5);     // asm 0x55C006-0x55C019 (fld [ebp+1ACh]; fmul const_f_half; fsubp = the roll-minus-half; fstp m32 - the ONE store-round)
+            offset_ya = (float)((double)rand_internal() * (double)master2->volley_y_spread * (double)flt_654CC8   // asm 0x55C01B-0x55C039 (call _rand; fild; fmul [ebp+1B0h]; fmul flt_654CC8)
+                - (double)master2->volley_y_spread * 0.5);     // asm 0x55C03F-0x55C04D (fld; fmul const_f_half; fsubp; fstp)
+            target_z = (float)((double)target->master_obj->radius_z * 0.5 + (double)target->world_z);   // asm 0x55C05D-0x55C06E (mov edx,[edi+14h]; fld [edx+44h] master radius_z @+68; fmul const_f_half; fadd [edi+50h] world_z; fstp)
+            TRIBE_Combat_Object__volley_attack(this_, target->world_x,  // asm 0x55C073-0x55C075 (mov ecx,esi; call - the CONSTANT -> routes into volley_attack_new; 8 stack args, idb_functions.h:4003)
+                target->world_y, target_z, attacker, offset_xa, offset_ya, 0.0f, target);   // asm 0x55C068-0x55C072 (the pushes: [edi+48h] world_x, [edi+4Ch] world_y, the target_z slot, attacker, the offset bits, 0, edi)
+            --shot;                                            // asm 0x55C07A (dec ebx)
+        } while (shot != 0);                                   // asm 0x55C07B (jnz loc_55BFEA)
+    }
+
+attack3_tail:                                                  // asm loc_55C081
+    if (!firstShot                                             // asm 0x55C081-0x55C088 (mov al,[esp+18h+var_5]; test al,al; jz -> loc_55BE73)
+        || this_->master_obj->missile_id < 0)                  // asm 0x55C08E-0x55C099 (cmp word ptr [edx+154h], 0; jl -> loc_55BE73 - the shared exit = the OR form)
+        return 0;                                              // asm loc_55BE73
+    return RGE_Combat_Object__attack4((RGE_Combat_Object*)this_, target, attacker);   // asm 0x55C09F-0x55C0B2 (the CONSTANT form)
+}
+#pragma float_control(pop)
+
+// ---- THE ESCALATION LOGGERS (DIAG — remove at ship): the unconditional
+// forwards (both A/B legs run the same implementations — the rows
+// comparable across the legs). The volley_attack/attack4 rows expose the
+// per-shot fan args and the attack4 behavior the A3 rows cannot see.
+static unsigned __int8 __fastcall TRIBE_Combat_Object__volley_attack_diaglog(
+    TRIBE_Combat_Object* this_, DWORD dummy, float tx, float ty, float tz,
+    RGE_Combat_Object* attacker, float ox, float oy, float oz, RGE_Static_Object* target)
+{
+    unsigned __int8 ret = TRIBE_Combat_Object__volley_attack_new(this_, 0, tx, ty, tz, attacker, ox, oy, oz, target);
+    if (a3log) fprintf(a3log, "VA id=%d tgt=%d tz=%.9g ox=%.9g oy=%.9g ret=%u\n",
+        this_->master_obj->id, target ? target->id : -1, tz, ox, oy, ret);
+    return ret;
+}
+
+static unsigned __int8 __fastcall RGE_Combat_Object__attack4_diaglog(
+    RGE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target, RGE_Combat_Object* launcher)
+{
+    unsigned __int8 ret = ((RGE_Combat_Object*)this_)->RGE_Combat_Object::attack4(target, launcher);
+    if (a3log) fprintf(a3log, "A4 id=%d tgt=%d lnc=%d ret=%u\n",
+        this_->master_obj->id, target ? target->id : -1, launcher ? launcher->id : -1, ret);
+    return ret;
+}
+
+// ---- THE MAKE_NEW_OBJECT DIAG LOGGER (remove at ship): the created
+// flash objects across BOTH legs (the dispatch = identical in both; the
+// created ids/order = the comparable trace). The filter = obj_id 112
+// (the attack3 muzzle flash) — the log volume control.
+static RGE_Static_Object* __fastcall TRIBE_Player__make_new_object_mnolog(
+    TRIBE_Player* this_, DWORD dummy, int obj_id, float x, float y, float z, int build);
+static RGE_Static_Object* __fastcall TRIBE_Player__make_new_object_orig(
+    TRIBE_Player* this_, DWORD dummy, int obj_id, float x, float y, float z, int build);
+static RGE_Static_Object* __fastcall TRIBE_Player__make_new_object_mnolog(
+    TRIBE_Player* this_, DWORD dummy, int obj_id, float x, float y, float z, int build)
+{
+    RGE_Static_Object* created = TRIBE_Player__make_new_object_orig(this_, 0, obj_id, x, y, z, build);
+    if (obj_id == 112 && a3log)
+        fprintf(a3log, "MNO created=%d x=%.9g y=%.9g rnd=%u\n",
+            created ? created->id : -9999, x, y, *(unsigned int*)0x0069EC98);
+    return created;
+}
+
+// the naked _orig: the replay = mov eax,[esp+14h] / mov edx,[esp+4h] (the 8-byte
+// prefix covering the 5-byte E9 span); the resume = 0x5CFAD8 (push ebx); the
+// [esp] rebasing = the +4 ret-addr shift.
+static RGE_Static_Object* __fastcall TRIBE_Player__make_new_object_orig(
+    TRIBE_Player* this_, DWORD dummy, int obj_id, float x, float y, float z, int build)
+{
+    __asm
+    {
+        mov     eax, [esp+14h]
+        mov     edx, [esp+4h]
+        push    005CFAD8h
+        ret
+    }
+}
+
+bool g_attack3TraceOrig = false;   // DIAG (the attack3 A/B leg; remove at ship)
+static unsigned __int8 __fastcall TRIBE_Combat_Object__attack3_logger(TRIBE_Combat_Object*, DWORD dummy, RGE_Static_Object*, RGE_Combat_Object*);
+static unsigned __int8 __fastcall TRIBE_Combat_Object__attack3_orig(TRIBE_Combat_Object*, DWORD dummy, RGE_Static_Object*, RGE_Combat_Object*);
+
 void install_TRIBE_Combat_Object()
 {
     setHook((void*)0x00559E00, TRIBE_Combat_Object__TRIBE_Combat_Object_new);
@@ -2980,4 +3429,70 @@ void install_TRIBE_Combat_Object()
     setHook((void*)0x0055FE90, TRIBE_Combat_Object__canAttackUnit_new);
     setHook((void*)0x0055E670, TRIBE_Combat_Object__notify_of_relation_new);
     setHook((void*)0x0055A330, TRIBE_Combat_Object__setup_read_new);
+    setHook((void*)0x0055F350, TRIBE_Combat_Object__create_own_master_new);
+    setHook((void*)0x0055C980, TRIBE_Combat_Object__exit_obj_new);
+    setHook((void*)0x0055EC20, TRIBE_Combat_Object__add_obj_new);
+    setHook((void*)0x0055CD30, TRIBE_Combat_Object__heal_new);
+    // DIAG (the escalation loggers; remove at ship; the real lines below).
+    setHook((void*)0x0055C0C0, TRIBE_Combat_Object__volley_attack_diaglog);
+    setHook((void*)0x00444170, RGE_Combat_Object__attack4_diaglog);
+    setHook((void*)0x005CFAD0, TRIBE_Player__make_new_object_mnolog);
+    //setHook((void*)0x0055C0C0, TRIBE_Combat_Object__volley_attack_new);
+    //setHook((void*)0x00444170, RGE_Combat_Object_attack4_trampoline);
+    // DIAG (the attack3 A/B harness, remove at ship): the installer hooks
+    // the LOGGER; g_attack3TraceOrig = 1 -> the vanilla (_orig), 0 -> _new.
+    // The real line restored at ship (the commented line below).
+    setHook((void*)0x0055BE20, TRIBE_Combat_Object__attack3_logger);
+    //setHook((void*)0x0055BE20, TRIBE_Combat_Object__attack3_new);
+}
+
+// ---- THE ATTACK3 A/B HARNESS (DIAG — remove at ship; the diagnostic
+// process exemplar form: the checkAcceleration/build logger construction) ----
+// The logger rows: ONE line per call — the IN row (the id, the state, the
+// target/attacker ids, the volley state cvf/next_volley/max/group/the
+// spreads/the missile ids, the rand STATE before) -> the traced call ->
+// the OUT row appended (the return, the mutated next_volley/attack_timer,
+// the rand STATE after). The diff = the first divergent row names the
+// decision. g_attack3TraceOrig = 1 -> the vanilla (_orig); 0 -> _new.
+static unsigned __int8 __fastcall TRIBE_Combat_Object__attack3_logger(
+    TRIBE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target, RGE_Combat_Object* attacker)
+{
+    char b[640];
+    unsigned int rndBefore = *(unsigned int*)0x0069EC98;
+    int tgtId = target ? target->id : -1;
+    //if (tgtId == 11414)
+    //    __debugbreak();
+    int atkId = attacker ? attacker->id : -1;
+    sprintf(b, "A3 in master_id=%d st=%u tgt=%d atk=%d cvf=%.9g nv=%u max=%u grp=%d xs=%.9g ys=%.9g mi=%d vmi=%d rnd=%u",
+        this_->master_obj->id, this_->object_state, tgtId, atkId,
+        this_->current_volley_fire_amount, this_->next_volley,
+        this_->master_obj->max_attacks_in_volley, this_->master_obj->object_group,
+        this_->master_obj->volley_x_spread, this_->master_obj->volley_y_spread,
+        this_->master_obj->missile_id, this_->master_obj->volley_missile_id, rndBefore);
+    unsigned __int8 ret = g_attack3TraceOrig
+        ? TRIBE_Combat_Object__attack3_orig(this_, 0, target, attacker)
+        : TRIBE_Combat_Object__attack3_new(this_, 0, target, attacker);
+    sprintf(b + strlen(b), " | out ret=%u nv=%u tmr=%.9g rnd=%u",
+        ret, this_->next_volley, this_->attack_timer, *(unsigned int*)0x0069EC98);
+    if (!a3log)
+        a3log = fopen("attack3_log.txt", "at");
+    if (a3log) { fputs(b, a3log); fputc('\n', a3log); fflush(a3log); }
+    return ret;
+}
+
+// the naked _orig trampoline: the replay = the .lst-derived minimal prefix
+// [0x55BE20, 0x55BE25) = sub esp,8 / push ebp / push esi (the exact 5-byte
+// E9 span; the resume = 0x55BE25 = the .lst boundary = push edi); the
+// transfer = the esp-neutral push imm32 / ret pair.
+static __declspec(naked) unsigned __int8 __fastcall TRIBE_Combat_Object__attack3_orig(
+    TRIBE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target, RGE_Combat_Object* attacker)
+{
+    __asm
+    {
+        sub     esp, 8
+        push    ebp
+        push    esi
+        push    0055BE25h
+        ret
+    }
 }

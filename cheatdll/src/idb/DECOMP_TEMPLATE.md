@@ -236,6 +236,55 @@ NOT triggers (measured non-separating): st(1-7) reference counts
 operand-precision trace and the x87 stack audit, which apply to EVERY
 function regardless of the decode protocol.
 
+## THE .C-UNRELIABILITY OVERRIDE (owner-directed 2026-11-30, the attack3 precedent)
+
+When the owner rules a function's .c render UNRELIABLE, the decode grounds
+on the .lst/binary ONLY and the two-pass protocol applies REGARDLESS of the
+mechanical bar (the owner override, bar (d)).
+
+THE RULING EVIDENCE CLASSES (any one suffices; the owner's finding is
+recorded in the state entry):
+(a) the conditional-capture render - a direct-jump partition mangled into
+    a ternary (attack3's {32,49});
+(b) the base-pointer artifact renders the base-pointer rule cannot resolve
+    cleanly;
+(c) the IDA "local variable allocation has failed" note (the variable-
+    allocation risk class);
+(d) a .c-vs-asm contradiction the suspicion gate cannot resolve;
+(e) a regen that re-renders the body differently from its own prior form.
+
+THE RULES:
+1. THE .C IS DISABLED - not pulled, not opened, not cross-checked. No
+   anchoring on its structure, its variable decomposition, or its control
+   flow. Every statement grounds on the .lst instruction stream and the
+   binary bytes; every line of the transcription carries its asm citation.
+   The known-good elements from prior bodies (the twin fixes, the bakes,
+   the constant forms) carry only as cited LEADS - re-derived from the asm
+   before use.
+2. THE PASS-1 FORM = THE ASM-SHAPED TRANSCRIPTION: the labels = the asm
+   labels (the goto/label form), the frame slots declared at function
+   scope, the scratch-slot reuse documented where load-bearing, the
+   multi-jcc compounds decoded per the connective-follows-the-target rule
+   (mixed targets = the separate arms). No control-flow changes; the
+   value-level fixes only (the named-finding classes).
+3. THE VERIFICATION SHIFTS - the .c cross-check step is REPLACED, never
+   skipped, by:
+   (i)   the /Fa emission walk against the .lst range - the primary
+         equivalence proof, instruction-for-instruction (the ABI, the slot
+         offsets, the call forms + the folded immediates, the jcc
+         partitions, the stack-arg staging);
+   (ii)  the store-and-read WIDTH diff (.lst range vs the /Fa PROC) -
+         mandatory, quoted;
+   (iii) the exit-path + join-convergence inventories - mandatory;
+   (iv)  the constant-pool BIT check - every consumed .rdata constant's
+         emitted DQ/DD bits compared against the binary bytes
+         (mechanically computed, never re-parsed from a render).
+4. PASS 2 lands on the suite-verified Pass-1 baseline per the two-pass
+   protocol; the aligned transcription retires at ship; VCS keeps the
+   diff reference.
+5. THE RE-OPENING RULE: the .c stays disabled for the function until the
+   owner re-rules; a regenerated .c does not re-enable it by itself.
+
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below
    exactly (rendered compilable per the project's conventions; the original
@@ -321,6 +370,28 @@ no pseudocode restatements of the function body:
   401921FB60000000 / 400921FB60000000 / C00921FB60000000 /
   3FC45F3060000000, verified 2026-11-18). In-file exemplar:
   RGE_Moving_Object.cpp:775, (double)6.2831855f.
+   THE FRONT-END CONSTANT-FOLD CLASS (owner-directed 2026-11-30, the
+   attack3/attack2 round): an m32-consumed constant written as an
+   EXPRESSION folds to the exact double in the compiler FRONT END - under
+   /fp:fast AND under float_control(precise) alike, and even through a
+   named `static const float` initialized from the expression (the
+   folding precedes the pragmas; the narrowing is elided by constant
+   propagation). The folded value = the exact double of the expression,
+   NOT the widened float bits (1.0f/32767.0f -> 3F00002000400080 vs the
+   widened 3F00002000000000 - ~4 float-ULP per consumed product,
+   boundary-flippable). THE FOLD-PROOF SPELLING: the EXACT hex-float
+   literal - the float's own value (0x1.0002p-15f = 0x38000100's bits),
+   or its exact finite decimal expansion - there is no rounding for the
+   fold to skip. THE GATE UPGRADE: the /Fa pool check compares the
+   emitted DQ/DD bits against the MECHANICALLY COMPUTED widened float
+   bits (the float32 bytes -> double) - a source-form check alone misses
+   this class (attack2_new carried the fold from its TC7 gate, which
+   verified the .lst bytes instead; the fold was live in the shipped
+   binary). THE SCOPE: float-DIVISION expressions consumed at 53-bit are
+   the hazard; the integer RAND_MAX_INTERNAL magic-imul forms are
+   unaffected (integer folding is exact). Swept 2026-11-30: the owned
+   tree's rand-division sites are all integer-form; the only
+   float-division sites were attack2/attack3 (both fixed).
 - Replace sub_XXXX / off_XXXX with the exact `Class__method` function-
   pointer constant from idb_functions.h (address-verified per the lookup
   protocol). Resolve data globals through common.h / common.cpp per the

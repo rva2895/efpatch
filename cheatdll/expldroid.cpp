@@ -76,7 +76,11 @@ void __cdecl expl_droid_hooks()
     // replacement (conditional on expl_installed; // <EXPL_DROID> markers).
     //setHook((void*)0x0040215F, &expl1);
     setHook((void*)0x0055A881, &expl2);
-    setHook((void*)0x0055BE40, &expl3);
+    // retired 2026-11-30: baked into TRIBE_Combat_Object__attack3_new
+    // (cheatdll/src/engine/object/TRIBE_Combat_Object.cpp), see 0x0055BE40 -
+    // the suicide gate now tests expl_list membership in the replacement
+    // (conditional on expl_installed; // <EXPL_DROID> markers).
+    //setHook((void*)0x0055BE40, &expl3);
     setHook((void*)0x005B6DF2, &expl4);
 
     efpatch_atexit(expl_droid_hooks_atexit);
