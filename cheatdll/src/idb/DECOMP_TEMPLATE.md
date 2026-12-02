@@ -811,6 +811,15 @@ no pseudocode restatements of the function body:
        reciprocal chain). The owed retroactive division sweep:
        incrementWaypoint, findAvoidancePath (pre-write), the
        doIntelligentMovementUpdate decode.
+    (l) NO LONG DOUBLE CASTS (owner-directed 2026-12-02, the BD11
+        radius-sum round): the long double type is NEVER used as a
+        precision pin - under /fp:fast it folds to the identical shrunk
+        form (the BD11 radius sums: the (double) AND long-double sources
+        both emitted addss + cvttss2si). The mechanism is the rule-(k)
+        precise bracket: when the rule-(j) /Fa scan shows a shrunk form
+        (an ss-op chain where the source cast demanded pd), bracket the
+        function and re-gate (the BD11 explore/unexplore form: the
+        bracket turned the fold into cvtps2pd x2 + addsd + cvttsd2si).
 - Allocation size verification (hard stop): every operator_new /
   operator_new_internal literal size must be mechanically verified as
   sizeof(allocated type) - recursive struct walk over idb_types.h with

@@ -6,6 +6,12 @@
 static TRIBE_Building_ObjectVtbl* const rge_tribe_building_object_vftable =
     (TRIBE_Building_ObjectVtbl*)0x00663110;
 
+// TEMP_HACK_USE_OLD_BLDG_LOS - the byte global @.data:0077FC24 (lst
+// :1104525; read-only in the binary - the old-building-LOS hack knob; the
+// cpp-local pointer-to-slot binding per the temp_disable_sound_playing
+// precedent).
+static char *const temp_hack_use_old_bldg_los = (char *)0x0077FC24;
+
 // unified_map_offsets = project constant (common.h:119, common.cpp:24 =
 // .data:007A1CBC); row-dword reads: unified_map_offsets[row] = table + row*4.
 
@@ -1976,6 +1982,546 @@ int __fastcall TRIBE_Building_Object__setup_new(
     return 1;                                                            // 0x55406E
 }
 
+// ---------------------------------------------------------------------------
+// setup_read @0x00554090 [0x554090,0x55440C) (lst :567553/:567841, retn 8 =
+// 2 stack args: infile, gworld). int, __thiscall. Caller: ctor3+166 (lst
+// :567554) + the runtime vftable slot (DATA XREF :567555).
+// The stream reader mirroring save's 37-write extension stream (BD6): the
+// base TRIBE_Combat setup_read (0x55A330 - UNOWNED, executes the original
+// incl. its own-master reconstruction), type = 80, then the extension reads
+// in the save order. The FAITHFUL QUIRKS: (1) relic_count/specific_relic_
+// count are READ (the stream advances 8 bytes) then immediately ZEROED
+// (0x55413E/0x554144 - later write wins; the loaded values are dead);
+// (2) mEndpoint1 is read TWICE (0x554336/0x554347 - the save writes it
+// twice; mEndpoint2 never streamed; the pair symmetric by construction);
+// (3) the linked_owner/linked_child ids load ENCODED (-1 -> 0, else id+1,
+// 0x5541CA-0x55420C) - the pending-fixup form; rehook @0x554ED0 rebinds
+// via get_object_pointer(id) under savedGame (.c :304328/:304341);
+// (4) the wonder block re-registers master-276 (Monument) buildings in
+// owner->world->wonders @+0x2C0; (5) the semi_asleep reconcile swaps the
+// visible-object-updator registration when the loaded byte differs.
+// GATE TABLE (the 10-branch control-flow verification artifact): rows 1-10
+// in the review presentation; the transcription partitions are per-row
+// exact (the jz/jnz targets = the C else/skip arms, the fall-throughs =
+// the if/bodies). JOIN-INBOUND: 10 labels, all 1:1. EXITS: 1 (return 1).
+// STATEMENT CENSUS: 50/50. The pq second size guard (0x554294/0x55429D)
+// COLLAPSED per the redundant-guard rule (subsumed by the loop condition;
+// the BD6 save precedent).
+// ---------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__setup_read_new(
+    TRIBE_Building_Object *this_, DWORD dummy, int infile, RGE_Game_World *gworld)
+{
+    TRIBE_Combat_Object__setup_read((TRIBE_Combat_Object *)this_, infile, gworld);  // 0x55409F-A0 (0x55A330 - unowned, routes to the original)
+    this_->type = 80;                                                               // 0x5540AF (byte @+0x5E; BUILDING)
+    rge_read(infile, &this_->built, sizeof(this_->built));                          // 0x5540A5-B3 (u8 @+0x26D)
+    rge_read(infile, &this_->build_pts, sizeof(this_->build_pts));                  // 0x5540B8-C2 (f32 @+0x230)
+    rge_read(infile, &this_->unique_build_id, sizeof(this_->unique_build_id));      // 0x5540C7-D1 (int @+0x268)
+    rge_read(infile, &this_->culture, sizeof(this_->culture));                      // 0x5540D6-E0 (u8 @+0x26C)
+    rge_read(infile, &this_->burning, sizeof(this_->burning));                      // 0x5540E5-EF (u8 @+0x1C4)
+    rge_read(infile, &this_->last_burn_time, sizeof(this_->last_burn_time));        // 0x5540F4-FE (u32 @+0x1C8)
+    rge_read(infile, &this_->last_garrison_time, sizeof(this_->last_garrison_time));// 0x554103-0D (u32 @+0x1F0)
+    rge_read(infile, &this_->relic_count, sizeof(this_->relic_count));              // 0x554118-1E (int @+0x208 - the DEAD read, zeroed below)
+    rge_read(infile, &this_->specific_relic_count, sizeof(this_->specific_relic_count));  // 0x554129-2F (int @+0x20C - the DEAD read)
+    this_->relic_count = 0;                                                         // 0x55413E (dword store over the read)
+    this_->specific_relic_count = 0;                                                // 0x554144
+    rge_read(infile, &this_->gather_point_exists, sizeof(this_->gather_point_exists));    // 0x554134-4B (int @+0x214)
+    rge_read(infile, &this_->gather_point_x, sizeof(this_->gather_point_x));        // 0x554150-5A (f32 @+0x218)
+    rge_read(infile, &this_->gather_point_y, sizeof(this_->gather_point_y));        // 0x55415F-69 (f32 @+0x21C)
+    rge_read(infile, &this_->gather_point_z, sizeof(this_->gather_point_z));        // 0x55416E-78 (f32 @+0x220)
+    rge_read(infile, &this_->gather_point_target, sizeof(this_->gather_point_target));    // 0x55417D-87 (int @+0x224)
+    rge_read(infile, &this_->gather_point_target_master, sizeof(this_->gather_point_target_master));  // 0x55418C-96 (i16 @+0x228)
+    rge_read(infile, &this_->desolid_flag, sizeof(this_->desolid_flag));            // 0x55419B-A5 (u8 @+0x235)
+    rge_read(infile, &this_->pending_order, sizeof(this_->pending_order));          // 0x5541AA-B4 (int @+0x238)
+    int id_value;                                                                   // the infile arg-home scratch (E+4; the .c's &infile render)
+    rge_read(infile, &id_value, sizeof(id_value));                                  // 0x5541B9-C1 (w4)
+    if (id_value == -1)                                                             // 0x5541CA-CD (jnz target = the else arm)
+        this_->linked_owner = 0;                                                    // 0x5541CF
+    else
+        this_->linked_owner = (TRIBE_Building_Object *)(id_value + 1);              // 0x5541DB-DC (the ENCODED id+1; rehook rebinds)
+    for (size_t i = 0; i < _countof(this_->linked_child); ++i)                      // 0x5541E2/ED/212 (ebp = 4 = the declared linked_child[4] dimension)
+    {
+        rge_read(infile, &id_value, sizeof(id_value));                              // 0x5541ED-F5 (the same scratch)
+        if (id_value == -1)                                                         // 0x5541FE-201 (jnz target = the else arm)
+            this_->linked_child[i] = 0;                                             // 0x554203
+        else
+            this_->linked_child[i] = (TRIBE_Building_Object *)(id_value + 1);       // 0x55420B-0C (the same encoded form)
+    }
+    this_->extra_actions = this_->vfptr->create_action_list(this_);                 // 0x554214-1E (slot 236 = +0x3B0; the named virtual dispatch)
+    this_->research_actions = this_->vfptr->create_action_list(this_);              // 0x554224-32
+    this_->production_queue_actions = this_->vfptr->create_action_list(this_);      // 0x55422E-38
+    rge_read(infile, &this_->captured_unit_count, sizeof(this_->captured_unit_count));    // 0x55423E-4E (u8 @+0x1CD)
+    RGE_Action_List__load(this_->extra_actions, infile);                            // 0x554253-5A (:59, 0x4063B0)
+    RGE_Action_List__load(this_->research_actions, infile);                         // 0x55425F-66
+    rge_read(infile, &this_->production_queue_size, sizeof(this_->production_queue_size));  // 0x554271-77 (i16 @+0x1F8; ebx = esi+1F8h - the read the guard consumes)
+    if (this_->production_queue_size > 0)                                           // 0x55427C-82 (i16 signed; the skip arm = loc_5542D3)
+    {
+        this_->production_queue = (Production_Queue_Record *)calloc_internal(       // 0x554284-97 (calloc(size, 4); the record stride 4)
+            (size_t)this_->production_queue_size, sizeof(Production_Queue_Record));
+        // RESTRUCTURE (the redundant-guard elimination): the asm re-tests
+        // production_queue_size <= 0 before the loop (0x554294 cmp [ebx],bp /
+        // 0x55429D jle loc_5542D3) - subsumed by the loop condition
+        // (i < size fails for size <= 0); the BD6 save precedent (the
+        // compiler-optimized redundant pair).
+        for (int i = 0; i < this_->production_queue_size; ++i)                      // 0x55429F-D1 (cmp bp,[esi+1F8h]; jl - signed)
+        {
+            rge_read(infile, &this_->production_queue[i].master_id,                 // 0x55429F-B1 (w2, [edx+i*4])
+                sizeof(this_->production_queue[i].master_id));
+            rge_read(infile, &this_->production_queue[i].unit_count,                // 0x5542B6-C4 (w2, [edx+i*4+2])
+                sizeof(this_->production_queue[i].unit_count));
+        }
+    }
+    rge_read(infile, &this_->production_queue_count, sizeof(this_->production_queue_count));              // 0x5542D3-DD (i16 @+0x1FA)
+    rge_read(infile, &this_->production_queue_total_units, sizeof(this_->production_queue_total_units));  // 0x5542E2-EC (i16 @+0x1FC)
+    rge_read(infile, &this_->production_queue_enabled, sizeof(this_->production_queue_enabled));          // 0x5542F1-FB (u8 @+0x1FE)
+    RGE_Action_List__load(this_->production_queue_actions, infile);                 // 0x554300-07
+    if (this_->master_obj->id == 276)                                               // 0x55430C-15 (word @+0x18 vs 114h; 276 = Monument)
+    {
+        RGE_Object_List *wonders = this_->owner->world->wonders;                    // 0x554317-20 (owner @+0x18, world @+0x8C, wonders @+0x2C0)
+        if (wonders != 0)                                                           // 0x554326-28 (jz target = the skip arm)
+            this_->wonder_node = RGE_Object_List__add_node(wonders,                 // 0x55432A-30 (:2286, 0x4AEAF0)
+                (RGE_Static_Object *)this_);
+    }
+    rge_read(infile, &this_->mEndpoint1, sizeof(this_->mEndpoint1));                // 0x554336-42 (BVector w12 @+0x240)
+    rge_read(infile, &this_->mEndpoint1, sizeof(this_->mEndpoint1));                // 0x554347-4D (THE QUIRK - mEndpoint1 AGAIN; mEndpoint2 never streamed)
+    rge_read(infile, &this_->mGateLocked, sizeof(this_->mGateLocked));              // 0x554352-5C (int @+0x258)
+    rge_read(infile, &this_->mFirstUpdate, sizeof(this_->mFirstUpdate));            // 0x554361-6B (int @+0x25C)
+    rge_read(infile, &this_->mCloseTimer, sizeof(this_->mCloseTimer));              // 0x554370-7A (f32 @+0x260)
+    rge_read(infile, &this_->building_terrain_type, sizeof(this_->building_terrain_type));  // 0x55437F-89 (u8 @+0x264)
+    unsigned __int8 semi_asleep_read;                                               // the gworld arg-home scratch (E+8; the .c's &gworld render)
+    rge_read(infile, &semi_asleep_read, sizeof(semi_asleep_read));                  // 0x55438E-96 (u8)
+    if (semi_asleep_read != this_->semi_asleep)                                     // 0x55439F-A7 (jz target = the skip arm)
+    {
+        this_->semi_asleep = semi_asleep_read;                                      // 0x5543AB
+        if (semi_asleep_read != 0)                                                  // 0x5543A9-B1 (test al,al; jz target = the else arm)
+        {
+            RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 1);       // 0x5543B3-B7 (:3891, 0x5529A0)
+            RGE_Visible_Object_Updator__AddObject(                                  // 0x5543BC-C6 (:1124, 0x4463A0)
+                this_->owner->visible_object_updator, (RGE_Combat_Object *)this_);
+        }
+        else
+        {
+            RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);       // 0x5543CD-D1
+            RGE_Visible_Object_Updator__RemoveObject(                               // 0x5543D6-E0 (:1125, 0x446450)
+                this_->owner->visible_object_updator, (RGE_Combat_Object *)this_);
+        }
+    }
+    rge_read(infile, &this_->snow_flag, sizeof(this_->snow_flag));                  // 0x5543E5-EF (u8 @+0x23C)
+    rge_read(infile, &this_->gbg_building_unknown_4, sizeof(this_->gbg_building_unknown_4));  // 0x5543F4-FE (int @+0x274)
+    return 1;                                                                       // 0x554403-0C (the single exit, eax = 1)
+}
+
+// ---------------------------------------------------------------------------
+// draw @0x00557F60 [0x557F60,0x557FF5) (lst :574190/:574256, retn 10h = 4
+// stack args: render_area, x, y, draw_color; idb :3965). void, __thiscall.
+// Vftable-dispatched (the DATA XREF :574190 - the entry hook covers the
+// dispatch).
+// The BUILDING DRAW GATE (shared with shadow_draw/normal_draw - the same
+// 4-branch preamble): the building draws when ACTIVE (object_state != 0),
+// or UNDER CONSTRUCTION (build_pts ordered != 0 - the asm's fcomp
+// const_f_zero + test ah,40h + jz at 0x557F6A-0x557F7B is the C3-only
+// {==,NaN} partition; the written X87_NE_ORD = the ordered-nonzero set -
+// the literal != is unordered-TRUE and would skip the ally gate on a NaN
+// build_pts), or when MUTUAL ALLIES with the local player (the idle
+// construction-site visibility: owner->isAlly(local id) AND local->
+// isAlly(owner id), the PLAYER vtbl slot 9 = +0x24, asm 0x557F8E-0x557FBF;
+// get_player (:689) called once per check on *base_game - the two calls
+// are the .c's v7/v8 form, never one shared call).
+// The body: the one-shot terrain application (building_terrain_type
+// != 0xFF -> set_terrain (:3962, 0x557CF0 - UNOWNED, executes the
+// original) + the 0xFF reset, asm 0x557FC0-0x557FD8), then the base
+// RGE_Static_Object draw (:3810, 0x54C9E0 - OWNED, hooked -> routes into
+// the converted Static member per the hook-routing ruling).
+// GATE TABLE: 5 rows (the review presentation) - the rows 1-2 = the
+// OR-into-body (the same target), the rows 3-4 = the skip-exits (the AND
+// proceed), the row 5 = the plain if. The written outer gate = the De
+// Morgan of the rows 1-2 OR. JOIN-INBOUND: loc_557FC0 x3, loc_557FD9 x2,
+// loc_557FF4 x3 - all 1:1. EXITS: 1 asm epilogue (the ally-fail returns
+// compile into it - the mapping documented).
+// ---------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__draw_new(
+    TRIBE_Building_Object *this_, DWORD dummy, TDrawArea *render_area,
+    __int16 x, __int16 y, RGE_Color_Table *draw_color)
+{
+    if (this_->object_state == 0                                           // 0x557F63-68 (jnz -> the body; the negated arm)
+        && !X87_NE_ORD(this_->build_pts, 0.0f))                            // 0x557F6A-7B (fcomp .rdata:006545A4 = dd 0.0; test ah,40h; jz -> the body)
+    {
+        RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x557F80-89 (:689, 0x428750; the canonical *base_game deref)
+        if (this_->owner->vfptr->isAlly(this_->owner, local->id) == 0)     // 0x557F8E-9D (TRIBE_PlayerVtbl slot 9 = +0x24; the local id @+0xA0)
+            return;                                                        // 0x557F9E (jz -> the EXIT)
+        RGE_Player *local2 = RGE_Base_Game__get_player(*base_game);        // 0x557FA0-A6 (the SECOND get_player call - the .c's v8)
+        if (local2->vfptr->isAlly(local2, this_->owner->id) == 0)          // 0x557FAE-BD (RGE_PlayerVtbl slot 9; the owner id @+0xA0)
+            return;                                                        // 0x557FBE (jz -> the EXIT)
+    }
+    if (this_->building_terrain_type != 0xFF)                              // 0x557FC0-C8 (jz = the skip arm)
+    {
+        TRIBE_Building_Object__set_terrain(this_,                          // 0x557FCA-CD (:3962, 0x557CF0 - unowned)
+            this_->building_terrain_type);
+        this_->building_terrain_type = 0xFF;                               // 0x557FD2 (the .c's -1 = 0xFF)
+    }
+    RGE_Static_Object__draw((RGE_Static_Object *)this_,                    // 0x557FEF-F0 (:3810, 0x54C9E0 - OWNED, routes)
+        render_area, x, y, draw_color);
+}
+
+// ---------------------------------------------------------------------------
+// shadow_draw @0x00558000 [0x558000,0x55807C) (lst :574265/:574323, retn
+// 10h = 4 stack args: render_area, x, y, flag; idb :3966). void,
+// __thiscall. Vftable-dispatched (the DATA XREF :574266). The SAME gate
+// preamble as draw (the rows 1-4; no terrain block) then the base
+// RGE_Static_Object shadow_draw (:3811, 0x54CBD0 - OWNED, hooked ->
+// routes).
+// GATE TABLE: 4 rows, the same partition set (the NaN truth table above
+// applies verbatim). JOIN-INBOUND: loc_558060 x3, loc_55807B x3 - 1:1.
+// EXITS: 1.
+// ---------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__shadow_draw_new(
+    TRIBE_Building_Object *this_, DWORD dummy, TDrawArea *render_area,
+    __int16 x, __int16 y, unsigned __int8 flag)
+{
+    if (this_->object_state == 0                                           // 0x558003-08
+        && !X87_NE_ORD(this_->build_pts, 0.0f))                            // 0x55800A-1B (fcomp const_f_zero; test ah,40h; jz -> the body)
+    {
+        RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x55801D-29
+        if (this_->owner->vfptr->isAlly(this_->owner, local->id) == 0)     // 0x55802E-3D
+            return;                                                        // 0x55803E (the EXIT)
+        RGE_Player *local2 = RGE_Base_Game__get_player(*base_game);        // 0x558040-46 (the second call)
+        if (local2->vfptr->isAlly(local2, this_->owner->id) == 0)          // 0x55804B-5D
+            return;                                                        // 0x55805E (the EXIT)
+    }
+    RGE_Static_Object__shadow_draw((RGE_Static_Object *)this_,             // 0x558076-77 (:3811, 0x54CBD0 - OWNED, routes)
+        render_area, x, y, flag);
+}
+
+// ---------------------------------------------------------------------------
+// normal_draw @0x00558080 [0x558080,0x5580F7) (lst :574332/:574387, retn
+// 0Ch = 3 stack args: render_area, x, y; idb :3967). void, __thiscall.
+// Vftable-dispatched (the DATA XREF :574333). The SAME gate preamble (the
+// rows 1-4; no terrain block) then the base RGE_Static_Object normal_draw
+// (:3812, 0x54CC70 - OWNED, hooked -> routes).
+// GATE TABLE: 4 rows, the same partition set. JOIN-INBOUND: loc_5580E0 x3,
+// loc_5580F6 x3 - 1:1. EXITS: 1.
+// ---------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__normal_draw_new(
+    TRIBE_Building_Object *this_, DWORD dummy, TDrawArea *render_area,
+    __int16 x, __int16 y)
+{
+    if (this_->object_state == 0                                           // 0x558083-88
+        && !X87_NE_ORD(this_->build_pts, 0.0f))                            // 0x55808A-9B (fcomp const_f_zero; test ah,40h; jz -> the body)
+    {
+        RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x55809D-A9
+        if (this_->owner->vfptr->isAlly(this_->owner, local->id) == 0)     // 0x5580AE-BD
+            return;                                                        // 0x5580BE (the EXIT)
+        RGE_Player *local2 = RGE_Base_Game__get_player(*base_game);        // 0x5580C0-C6 (the second call)
+        if (local2->vfptr->isAlly(local2, this_->owner->id) == 0)          // 0x5580CB-DD
+            return;                                                        // 0x5580DE (the EXIT)
+    }
+    RGE_Static_Object__normal_draw((RGE_Static_Object *)this_,             // 0x5580F1 (:3812, 0x54CC70 - OWNED, routes)
+        render_area, x, y);
+}
+
+// ---------------------------------------------------------------------------
+// BD11 - the small band (11 functions, the smallest-first ladder batch).
+// All vftable-dispatched except set_semi_asleep (TRIBE_Trigger_Effect__
+// update) and get_construction_progress (the UI Panel callers).
+// ---------------------------------------------------------------------------
+
+// get_construction_progress @0x005566E0 [0x5566E0,0x556720) 64 B (lst
+// :571486/:571520; idb :3940). The UI progress getter: an active building
+// (or a zero-required master) reads 100; otherwise the percentage =
+// build_pts / build_pts_required * 100 (the x87 fild/fdivr/fmul/__ftol
+// chain at 53-bit - the written double division, rule (c)/(f)).
+// GATE TABLE: 2 rows (the review presentation). Exits: 3. JOIN-INBOUND:
+// none (the labels are single-jmp).
+__int16 __fastcall TRIBE_Building_Object__get_construction_progress_new(
+    TRIBE_Building_Object *this_, DWORD dummy)
+{
+    if (this_->object_state != 0)                                      // 0x5566E1-E6 (jz -> the required test)
+        return 100;                                                    // 0x5566E8-ED (mov ax, 64h)
+    const __int16 required = this_->master_obj->build_pts_required;    // 0x5566EE-F1 (word @+0x18E)
+    if (required == 0)                                                 // 0x5566F4-FB (jnz -> the calc)
+        return 100;                                                    // 0x5566FD-02
+    return (__int16)(int)((double)this_->build_pts / (double)required * 100.0f);   // 0x556703-1A (fild/fdivr [ecx+230h]/fmul flt_6565EC = dd 100.0 @006565EC/__ftol)
+}
+
+// rotate @0x005567D0 [0x5567D0,0x556812) 66 B (lst :571617/:571655; idb
+// :3943). The Gate-facet rotation: master id 70 with a sprite advances the
+// sprite's frame index through the sprite_list (the vtbl frame @+4 /
+// set_frame @+1Ch, the line-arith slots 1/7), wrapping at frame_num
+// @110; then the base Moving rotate. master_id 70 = the registry
+// candidate (the facet-rotating gate id - designation owed).
+// GATE TABLE: 3 rows. JOIN-INBOUND: loc_5567F9 x2, loc_556805 x3 - 1:1.
+// EXITS: 1.
+void __fastcall TRIBE_Building_Object__rotate_new(
+    TRIBE_Building_Object *this_, DWORD dummy, int amount)
+{
+    if (this_->master_obj->id == 70 && this_->sprite != 0)             // 0x5567D3-DB (jnz -> the base call) / 0x5567DD-E2 (jz -> the base call)
+    {
+        const __int16 current = this_->sprite_list->vfptr->frame(      // 0x5567E4-ED (slot 1 = +0x04; the named virtual)
+            this_->sprite_list, this_->sprite);
+        __int16 next = current + 1;                                    // 0x5567F0 (inc eax)
+        if (next >= this_->sprite->frame_num)                          // 0x5567F1-F5 (cmp ax,[edx+6Eh]; jl keeps; else wraps)
+            next = 0;                                                  // 0x5567F7 (xor eax, eax)
+        this_->sprite_list->vfptr->set_frame(                          // 0x5567F9-04 (slot 7 = +0x1C)
+            this_->sprite_list, this_->sprite, next);
+    }
+    RGE_Moving_Object__rotate((RGE_Moving_Object *)this_, amount);     // 0x55680C (:2167, 0x4A2F50)
+}
+
+// set_being_worked_on @0x005586E0 [0x5586E0,0x558723) 67 B (lst :575023/
+// :575055; idb :3976). The base Animated registration, then the WAKE: a
+// semi-asleep building being worked on clears the flag, the sleep flag,
+// and leaves the visible-object updator.
+// GATE TABLE: 1 row. Exits: 1.
+void __fastcall TRIBE_Building_Object__set_being_worked_on_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Action_Object *work_obj,
+    __int16 action_type, unsigned __int8 attack_flag)
+{
+    RGE_Animated_Object__set_being_worked_on((RGE_Animated_Object *)this_,   // 0x5586F4 (:553, 0x422E30)
+        work_obj, action_type, attack_flag);
+    if (this_->semi_asleep != 0)                                       // 0x5586F9-01 (jz -> the exit)
+    {
+        this_->semi_asleep = 0;                                        // 0x558707
+        RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);    // 0x558703-0E (:3891)
+        RGE_Visible_Object_Updator__RemoveObject(                      // 0x558713-1D (:1125)
+            this_->owner->visible_object_updator, (RGE_Combat_Object *)this_);
+    }
+}
+
+// set_semi_asleep @0x00559D90 [0x559D90,0x559DDE) 78 B (lst :577274/
+// :577310; idb :3980). The setter twin of setup_read's reconcile: only a
+// CHANGED value acts - 1 = set_sleep_flag(1) + AddObject, 0 = the remove
+// pair. Caller: TRIBE_Trigger_Effect__update+1052.
+// GATE TABLE: 2 rows (the BD9 rows 9-10 partition forms). Exits: 2
+// physical (the AddObject arm + the shared epilogue).
+void __fastcall TRIBE_Building_Object__set_semi_asleep_new(
+    TRIBE_Building_Object *this_, DWORD dummy, unsigned __int8 val)
+{
+    if (val != this_->semi_asleep)                                     // 0x559D97-9D (jz -> the exit)
+    {
+        this_->semi_asleep = val;                                      // 0x559DA1
+        if (val != 0)                                                  // 0x559D9F-A7 (test al,al; jz = the else arm)
+        {
+            RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 1);    // 0x559DA9-AD
+            RGE_Visible_Object_Updator__AddObject(                     // 0x559DB2-BC (:1124)
+                this_->owner->visible_object_updator, (RGE_Combat_Object *)this_);
+        }
+        else
+        {
+            RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);    // 0x559DC5-C9
+            RGE_Visible_Object_Updator__RemoveObject(                  // 0x559DCE-D8 (:1125)
+                this_->owner->visible_object_updator, (RGE_Combat_Object *)this_);
+        }
+    }
+}
+
+// stop @0x00557F00 [0x557F00,0x557F50) 80 B (lst :574149/:574181; idb
+// :3964). The stop-immune set {50 Farm, 199 Aqua Harvester, 276 Monument}
+// (the registry) ignores stop entirely; other buildings run the base
+// Combat stop, then either stop+delete the RESEARCH action list or, when
+// no research action exists, empty the production queue (OWNED, routes).
+// GATE TABLE: 4 rows (the 3-way OR-skip = the AND proceed). JOIN-INBOUND:
+// loc_557F4F x3 (no fall), loc_557F48 x1. EXITS: 2.
+void __fastcall TRIBE_Building_Object__stop_new(
+    TRIBE_Building_Object *this_, DWORD dummy)
+{
+    const __int16 master_id = this_->master_obj->id;                   // 0x557F03-0A (word @+0x18)
+    if (master_id != 50 && master_id != 199 && master_id != 276)       // 0x557F0A-1A (the 3-way OR-skip; 50/199/276 = the registry set)
+    {
+        RGE_Combat_Object__stop((RGE_Combat_Object *)this_);           // 0x557F1C (:1077, 0x443DF0)
+        if (RGE_Action_List__get_action(this_->research_actions) != 0) // 0x557F21-2E (:78, 0x406EA0; research_actions @+0x1D4)
+        {
+            RGE_Action_List__action_stop(this_->research_actions);     // 0x557F30-36 (:75, 0x406E20)
+            RGE_Action_List__delete_list(this_->research_actions);     // 0x557F3B-41 (:62, 0x4064C0)
+        }
+        else
+        {
+            TRIBE_Building_Object__empty_production_queue(this_);      // 0x557F4A (:3957 - OWNED, routes)
+        }
+    }
+}
+
+#pragma float_control(precise, on, push)
+// explore_terrain @0x00555910 [0x555910,0x555978) 104 B (lst :569930/
+// :569984; idb :3927). An UNBUILT building explores with the literal type
+// 1; a built one with the caller's type and the derived Square: 1 when
+// (int)(radius_y + radius_x) is even, the caller's Square when odd, 0
+// under the TEMP_HACK_USE_OLD_BLDG_LOS byte (.data:0077FC24 - the
+// cpp-local pointer-to-slot binding; the binary reads it, never writes).
+// THE PRECISE BRACKET (rule (k)): the radius sum feeds the parity-on-
+// truncation test (the boundary-sensitive consumer); under /fp:fast the
+// (double) AND long-double forms both folded to addss + cvttss2si (the
+// 24-bit-rounded sum - the TC10 excess-chain class); the bracket pins
+// the fld/fadd-at-53-bit semantics.
+// The radius sum = the widen-before-op form (the asm fld/fadd/__ftol at
+// 53-bit feeding the bit test - the (double) casts emit cvtps2pd+addsd).
+// GATE TABLE: 4 rows. JOIN-INBOUND: loc_555938 x2, loc_555944 x3,
+// loc_55595F x1 - 1:1. EXITS: 2.
+int __fastcall TRIBE_Building_Object__explore_terrain_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Player *whos,
+    unsigned __int8 explore_type, int Override_LOS, int Square)
+{
+    if (this_->built == 0)                                             // 0x555913-1B (jz -> the type-1 arm; built @621)
+        return RGE_Static_Object__explore_terrain(                     // 0x55595F-72 (:3860, 0x5515B0; the literal type 1)
+            (RGE_Static_Object *)this_, whos, 1, Override_LOS, Square);
+    int square = 1;                                                    // 0x55592D (mov eax, 1)
+    const double radius_sum = (double)this_->master_obj->radius_y      // 0x55591D-26 (fld radius_y; fadd radius_x - the 53-bit x87 form; the bracket pins it)
+        + (double)this_->master_obj->radius_x;
+    if ((((int)radius_sum) & 1) != 0)                                  // 0x555926-2B (__ftol; test al,1)
+        square = Square;                                               // 0x555934 (the odd arm keeps the arg)
+    if (*temp_hack_use_old_bldg_los != 0)                              // 0x555938-40 (mov cl, [0077FC24]; test; jz keeps)
+        square = 0;                                                    // 0x555942 (xor eax, eax)
+    return RGE_Static_Object__explore_terrain(                         // 0x555944-72
+        (RGE_Static_Object *)this_, whos, explore_type, Override_LOS, square);
+}
+#pragma float_control(pop)
+
+#pragma float_control(precise, on, push)
+// unexplore_terrain @0x00555980 [0x555980,0x5559D2) 82 B (lst :569993/
+// :570039; idb :3928). The mirror: only a BUILT building applies the
+// derived Square (the identical odd/even + TEMP_HACK rows); the type is
+// always the caller's. The precise bracket per the explore_terrain note.
+// GATE TABLE: 3 rows. JOIN-INBOUND: loc_5559A8 x2, loc_5559BA x3,
+// loc_5559B6 x1 - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__unexplore_terrain_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Player *whos,
+    unsigned __int8 explore_type, int Override_LOS, int Square)
+{
+    int square = Square;                                               // 0x5559B6-BA (the built == 0 arm)
+    if (this_->built != 0)                                             // 0x555983-8B (jz -> the passthrough arm)
+    {
+        square = 1;                                                    // 0x55599D-A2
+        const double radius_sum = (double)this_->master_obj->radius_y  // 0x55598D-96 (fld/fadd - the 53-bit x87 form; the bracket pins it)
+            + (double)this_->master_obj->radius_x;
+        if ((((int)radius_sum) & 1) != 0)                              // 0x555996-9B (__ftol; test al,1)
+            square = Square;                                           // 0x5559A4
+        if (*temp_hack_use_old_bldg_los != 0)                          // 0x5559A8-B0
+            square = 0;                                                // 0x5559B2-4
+    }
+    RGE_Static_Object__unexplore_terrain((RGE_Static_Object *)this_,   // 0x5559BA-D1 (:3861, 0x5516E0)
+        whos, explore_type, Override_LOS, square);
+}
+#pragma float_control(pop)
+
+// calc_attack_modifier @0x00557BA0 [0x557BA0,0x557C00) 96 B (lst :573729/
+// :573778; idb :3960). double return (rule (h)): the base TC modifier
+// (st0 passthrough) times the relic multipliers - the SELF pair first
+// (specific_relic_count > 0 -> x1.2f, else relic_count > 0 -> x1.1f),
+// then the TARGET pair when the target is a Building (master_type 80:
+// specific > 0 -> x0.83333331f, else relic > 0 -> x0.90909088f). The
+// fmuls consume st0 at 53-bit (no intermediate stores) - the written
+// double chain = mulsd. The dd-constant mandate: the f-suffix forms; the
+// /Fa pool must carry the widened bits. The .c's target[2].ei.y2/.ei.x2
+// = the base-pointer artifact resolved to the target's @524/@520 (the
+// mapping presented; the downcast guarded by master_type == 80).
+// GATE TABLE: 4 integer rows. JOIN-INBOUND: loc_557BC0 x2, loc_557BD0 x3,
+// loc_557BEE x2, loc_557BFE x3 - 1:1. EXITS: 2 (both st0-live retn 4).
+double __fastcall TRIBE_Building_Object__calc_attack_modifier_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Static_Object *target)
+{
+    double modifier = TRIBE_Combat_Object__calc_attack_modifier(       // 0x557BA8-B (:4037-region, 0x55BBC0; the DERIVED-ward downcast)
+        (TRIBE_Combat_Object *)this_, target);
+    if (this_->specific_relic_count > 0)                               // 0x557BAE-B6 (jle -> the relic test)
+        modifier *= 1.2f;                                              // 0x557BB8-B4 (fmul flt_663528 = dd 1.2 @00663528)
+    else if (this_->relic_count > 0)                                   // 0x557BC0-C8 (jle -> the target block)
+        modifier *= 1.1f;                                              // 0x557BCA-B4 (fmul flt_65A9D8 = dd 1.1 @0065A9D8)
+    if (target->master_obj->master_type == 80)                         // 0x557BD0-D7 (jnz -> the return)
+    {
+        const TRIBE_Building_Object *target_building = (const TRIBE_Building_Object *)target;   // the master_type-80 downcast (the factory identity)
+        if (target_building->specific_relic_count > 0)                 // 0x557BD9-E1 (jle -> the relic test)
+            modifier *= 0.83333331f;                                   // 0x557BE3-9 (fmul flt_663524 = dd 0.83333331 @00663524)
+        else if (target_building->relic_count > 0)                     // 0x557BEE-F6 (jle -> the return)
+            modifier *= 0.90909088f;                                   // 0x557BF8-FE (fmul flt_663520 = dd 0.90909088 @00663520)
+    }
+    return modifier;
+}
+
+// add_obj @0x00556B30 [0x556B30,0x556B9F) 111 B (lst :571972/:572019; idb
+// :3945). The base TC registration + the counters: a Worker enters ->
+// villager_count++; a Combat(70)-tier object with raider_build_countdown
+// set -> raider_transform_count++ (THE BASE-POINTER RESOLUTION: the .c's
+// obj[2].sprite_list = obj+396 = the TRIBE_Combat raider_build_countdown,
+// the IDA stepped 2x180 and rendered the +36 slot with the base struct's
+// field name - the downcast guarded by master_type == 70); a Holocron
+// under a cultured owner -> relic_count++ and the owner's attributes[7]
+// Holocrons Captured += 1.0f (the exact float+1.0 store form).
+// GATE TABLE: 5 integer rows. JOIN-INBOUND: 3 two-inbound labels + the
+// tail - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__add_obj_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Static_Object *obj)
+{
+    TRIBE_Combat_Object__add_obj((TRIBE_Combat_Object *)this_, obj);   // 0x556B38-9 (:4034, 0x55EC20)
+    if (obj->master_obj->object_group == 58)                           // 0x556B3E-46 (jnz skips; 58 = Worker)
+        ++this_->villager_count;                                       // 0x556B48 (@472)
+    if (obj->master_obj->master_type == 70                             // 0x556B4E-55 (jnz skips; 70 = COMBAT)
+        && ((TRIBE_Combat_Object *)obj)->raider_build_countdown != 0)  // 0x556B57-5F (the BASE-POINTER RESOLUTION: [edi+18Ch] = obj+396; the .c's obj[2].sprite_list render)
+        ++this_->raider_transform_count;                               // 0x556B61 (@528)
+    if (obj->master_obj->object_group == 28                            // 0x556B67-6F (jnz skips; 28 = Holocron)
+        && this_->owner->culture != 0)                                 // 0x556B71-7C (byte @+0xA5; jz skips)
+    {
+        ++this_->relic_count;                                          // 0x556B7E-85 (@520)
+        this_->owner->attributes[7] += 1.0f;                           // 0x556B8B-9A (fld [eax+1Ch]; fadd const_f_one = dd 1.0 @006545B8; fstp - the [7] = Holocrons Captured)
+    }
+}
+
+// remove_obj @0x00556BB0 [0x556BB0,0x556C1F) 111 B (lst :572028/:572075;
+// idb :3946). The exact add_obj mirror (dec / fsub 1.0f).
+// GATE TABLE: 5 rows, the mirror partitions. JOIN-INBOUND: 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__remove_obj_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Static_Object *obj)
+{
+    TRIBE_Combat_Object__remove_obj((TRIBE_Combat_Object *)this_, obj);   // 0x556BB8-9 (:4035, 0x55ECC0)
+    if (obj->master_obj->object_group == 58)                           // 0x556BBE-C6
+        --this_->villager_count;                                       // 0x556BC8
+    if (obj->master_obj->master_type == 70                             // 0x556BCE-D5
+        && ((TRIBE_Combat_Object *)obj)->raider_build_countdown != 0)  // 0x556BD7-DF (the same base-pointer resolution)
+        --this_->raider_transform_count;                               // 0x556BE1
+    if (obj->master_obj->object_group == 28                            // 0x556BE7-EF
+        && this_->owner->culture != 0)                                 // 0x556BF1-FC
+    {
+        --this_->relic_count;                                          // 0x556BFE-C5
+        this_->owner->attributes[7] -= 1.0f;                           // 0x556C0B-1A (fsub const_f_one)
+    }
+}
+
+// notify_of_relation @0x00556E80 [0x556E80,0x556EF1) 113 B (lst :572329/
+// :572391; idb :3948). The base TC notify, then on a non-zero relation
+// the garrisoned-units flush: the objects list (@+0x30, the
+// RGE_New_Object_List) walked DESCENDING; each unit owned by the notified
+// player unloads (OWNED, routes - the -1.0f sentinel form) and, when
+// inside something, exits + destroys (the named virtuals, slots
+// 85/+0x154 and 56/+0xE0). THE REDUNDANT-GUARD COLLAPSE: the asm's count
+// read + the explicit i<0 pre-guard are subsumed by the loop condition
+// (the same skip set; documented). THE INVISIBLE-MUTATOR RE-READ: the
+// list pointer re-reads per iteration (the unload mutates the list); the
+// count reads once before the loop.
+// GATE TABLE: 4 rows. JOIN-INBOUND: loc_556EA2 x2, loc_556EEE x3,
+// loc_556EAA x2 - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__notify_of_relation_new(
+    TRIBE_Building_Object *this_, DWORD dummy, int player_id,
+    unsigned __int8 relation)
+{
+    TRIBE_Combat_Object__notify_of_relation((TRIBE_Combat_Object *)this_,    // 0x556E8F (:4031, 0x55E670)
+        player_id, relation);
+    if (relation != 0)                                                 // 0x556E94-6 (jz -> the exit)
+    {
+        const int count = this_->objects != 0                          // 0x556E98-9D (the null guard: eax = 0 or [eax+4]; objects @+0x30)
+            ? this_->objects->Number_of_objects : 0;
+        for (int i = count - 1; i >= 0; --i)                           // 0x556EA2-A7 (lea ebx,[eax-1]; test; jl - COLLAPSED into the condition)
+        {
+            RGE_Static_Object *obj = (RGE_Static_Object *)this_->objects->List[i];   // 0x556EAA-B2 (the list pointer RE-READ per iteration; the idb->class boundary cast - the holder RGE_New_Object_List is unconverted, 15.1)
+            if (obj->owner->id == player_id)                           // 0x556EB2-BB (owner @0x18; id @+0xA0)
+            {
+                TRIBE_Building_Object__unload_object(this_, obj,       // 0x556EBD-CA (OWNED, routes; the 0xBF800000 sentinel pushes)
+                    -1.0f, -1.0f);
+                if (obj->inside_obj != 0)                              // 0x556ECF-D4 (@0x2C)
+                {
+                    obj->exit_obj();                                   // 0x556ED6-DA (slot 85 = +0x154; the converted class's named virtual - the dispatch through the object's current vfptr)
+                    obj->destroy_obj();                                // 0x556EE0-E4 (slot 56 = +0xE0)
+                }
+            }
+        }
+    }
+}
+
 void install_TRIBE_Building_Object()
 {
     setHook((void*)0x005531A0, TRIBE_Building_Object__TRIBE_Building_Object_new);
@@ -2025,4 +2571,22 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x00555C90, TRIBE_Building_Object__change_ownership_new);
     // BD8 batch (2026-12-02): setup - the construction block + the scenario sleep.
     setHook((void*)0x00553C40, TRIBE_Building_Object__setup_new);
+    // BD9 batch (2026-12-02): setup_read - the save-mirror stream reader.
+    setHook((void*)0x00554090, TRIBE_Building_Object__setup_read_new);
+    // BD10 batch (2026-12-02): the draw trio - the shared ally-visibility gate.
+    setHook((void*)0x00557F60, TRIBE_Building_Object__draw_new);
+    setHook((void*)0x00558000, TRIBE_Building_Object__shadow_draw_new);
+    setHook((void*)0x00558080, TRIBE_Building_Object__normal_draw_new);
+    // BD11 batch (2026-12-02): the small band - 11 functions.
+    setHook((void*)0x005566E0, TRIBE_Building_Object__get_construction_progress_new);
+    setHook((void*)0x005567D0, TRIBE_Building_Object__rotate_new);
+    setHook((void*)0x005586E0, TRIBE_Building_Object__set_being_worked_on_new);
+    setHook((void*)0x00559D90, TRIBE_Building_Object__set_semi_asleep_new);
+    setHook((void*)0x00557F00, TRIBE_Building_Object__stop_new);
+    setHook((void*)0x00555980, TRIBE_Building_Object__unexplore_terrain_new);
+    setHook((void*)0x00557BA0, TRIBE_Building_Object__calc_attack_modifier_new);
+    setHook((void*)0x00555910, TRIBE_Building_Object__explore_terrain_new);
+    setHook((void*)0x00556B30, TRIBE_Building_Object__add_obj_new);
+    setHook((void*)0x00556BB0, TRIBE_Building_Object__remove_obj_new);
+    setHook((void*)0x00556E80, TRIBE_Building_Object__notify_of_relation_new);
 }

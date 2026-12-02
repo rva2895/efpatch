@@ -6,6 +6,15 @@
 # infile/buffer ride in ecx/edx per the __fastcall form); the compiled
 # replacement emits the same `push <sizeof(target)>` immediate.
 #
+# AMENDED 2026-12-02 (the BD9 round, owner-approved): three extraction
+# fixes - (1) the reg-to-reg callee aliasing (mov eax, edi where edi holds
+# a known rge callee) is followed; (2) invalidate-first register tracking
+# (ANY other write to a register kills its stale callee mapping - the vtbl
+# slot `call eax` sites were mis-counted as rge calls otherwise); (3) the
+# push form tolerates the trailing comment (push 12 ; 0000000cH). The BD9
+# validation: the setup_read pair 35/35 PASS (and the amended extractor is
+# what exposed the batch's real dropped-read desync).
+#
 # Usage:
 #   .\stream_width_diff.ps1 -Lst <battlegrounds_x2.lst> -LstStart <line> -LstEnd <line> `
 #       -FaNew <compiled.fa> -Proc <The_Proc_Name>
@@ -49,16 +58,32 @@ $script:rgeByAddr = @{ 0x4D5550 = 'rge_read'; 0x4D5790 = 'rge_write' }
 function Get-FaSequence([string[]]$lines) {
     $seq = @(); $lastPush = $null; $regMap = @{}; $n = 0
     foreach ($l in $lines) {
-        if ($l -match '^\tpush\s+(\d+)\s*$') { $lastPush = [int]$Matches[1]; continue }
-        # the FOLDED form: mov ebp, 5068112 ; 004d5550H
-        if ($l -match 'mov\s+(e[a-z]{2}),\s*(\d+)\s*;\s*([0-9A-Fa-f]+)H') {
-            $addr = [Convert]::ToInt32($Matches[3], 16)
-            if ($script:rgeByAddr.ContainsKey($addr)) { $regMap[$Matches[1]] = $script:rgeByAddr[$addr] }
-            else { $regMap.Remove($Matches[1]) | Out-Null }
+        # the push may carry a trailing comment (push 12 ; 0000000cH)
+        if ($l -match '^\tpush\s+(\d+)\s*(;.*)?$') { $lastPush = [int]$Matches[1]; continue }
+        # ANY write to a register invalidates its callee mapping first (the
+        # BD9 amendment: a memory load into a mapped register must kill the
+        # stale rge alias - else the vtbl slot `call eax` sites mis-count),
+        # then the recognized RHS forms re-map:
+        if ($l -match '^\tmov\s+(e[a-z]{2}),') {
+            $reg = $Matches[1]
+            $regMap.Remove($reg) | Out-Null
+            # the FOLDED form: mov ebp, 5068112 ; 004d5550H
+            if ($l -match '^\tmov\s+(e[a-z]{2}),\s*(\d+)\s*;\s*([0-9A-Fa-f]+)H') {
+                $addr = [Convert]::ToInt32($Matches[3], 16)
+                if ($script:rgeByAddr.ContainsKey($addr)) { $regMap[$Matches[1]] = $script:rgeByAddr[$addr] }
+            }
+            # the symbolic form: mov ebp, DWORD PTR ?rge_read@@3Q6APAXI@ZA
+            elseif ($l -match '^\tmov\s+(e[a-z]{2}),\s*DWORD PTR \?(rge_read|rge_write)@@') { $regMap[$Matches[1]] = $Matches[2] }
+            # the reg-to-reg callee alias: mov eax, edi (edi mapped) - the
+            # BD9 amendment (the compiler hoists `mov ebx, edi` aliases;
+            # `call ebx` was invisible -> a phantom call-count desync)
+            elseif ($l -match '^\tmov\s+(e[a-z]{2}),\s*(e[a-z]{2})\s*(;.*)?$') {
+                if ($regMap.ContainsKey($Matches[2])) { $regMap[$Matches[1]] = $regMap[$Matches[2]] }
+            }
             continue
         }
-        # the symbolic form: mov ebp, DWORD PTR ?rge_read@@3Q6APAXI@ZA
-        if ($l -match 'mov\s+(e[a-z]{2}),\s*DWORD PTR \?(rge_read|rge_write)@@') { $regMap[$Matches[1]] = $Matches[2]; continue }
+        if ($l -match '^\tpop\s+(e[a-z]{2})') { $regMap.Remove($Matches[1]) | Out-Null; continue }
+        if ($l -match '^\txor\s+(e[a-z]{2}),(e[a-z]{2})\s*(;.*)?$') { $regMap.Remove($Matches[1]) | Out-Null; continue }
         if ($l -match '^\tcall\s+(rge_read|rge_write)\b') {
             $n++; $seq += [pscustomobject]@{ idx = $n; type = $Matches[1]; size = $lastPush }; $lastPush = $null; continue
         }

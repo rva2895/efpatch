@@ -10232,3 +10232,62 @@ set {32, 33, 34, 36, 47}, the farm-placed terrain 29); the
 store_read script limitations (the minus/no-disp forms invisible -
 the manual verification disposition); the common.h collisionUnits
 comment resolved (the IDB names fixed)."
+- SETUP_READ WRITTEN + GATED (owner-approved; BD9 batch, the installer 39 -> 40,
+  efpatch.dll 795,648): @0x00554090 [0x554090,0x55440C) 892 B -> TRIBE_Building_
+  Object__setup_read_new + the hook. THE DECODE = the save's 37-write mirror:
+  the base TC setup_read (0x55A330 - UNOWNED, routes; its own-master block
+  outside this range), type = 80, then the extension reads in the save order.
+  THE FAITHFUL QUIRKS: the relic pair read-then-zeroed (0x55413E/0x554144 -
+  the dead reads), mEndpoint1 read TWICE (0x554336/0x554347), the linked ids
+  ENCODED (-1 -> 0 else id+1; rehook @0x554ED0 rebinds via get_object_pointer
+  under savedGame), the wonder re-registration (master 276 Monument ->
+  owner->world->wonders @+0x2C0 -> wonder_node @+0x22C), the semi_asleep
+  reconcile (sleep_flag + Add/RemoveObject on owner->visible_object_updator
+  @+0x94). THE GATE CATCHES (3): the calloc_internal void* cast (C2440);
+  THE STREAM DIFF CAUGHT THE DROPPED PQ_SIZE READ (0x554271-77 - the guard
+  would consume the ctor 0 and skip the queue-record load - the init_ai
+  class, fixed pre-ship); the /Fa jump diff 13/13 MATCH (10 gate rows + 3
+  joins). THE COLLISION SCAN: 1 in-range = the own hook; functionlist.cpp
+  dead-table. THE STREAM DIFF SCRIPT GAPS PROVEN (the temp-extended extractor
+  passed 35/35): (1) the reg-to-reg callee aliasing (mov eax,edi) + (2) the
+  invalidate-first register tracking (a memory load must kill the stale rge
+  alias - else vtbl slot calls mis-count) + (3) the push-with-comment form
+  (push 12 ; 0000000cH breaks the $-anchored pattern). The store_read
+  no-disp blindness re-confirmed (the 0x208/0x20C SUSPICIOUS = the
+  [ebx]/[ebp+0] zero-stores; manual disposition). The verify_bin route
+  UNAVAILABLE (the idb exe = 0 bytes) - the esp-scratch disambiguation
+  settled by the lea/reload pairing + the .c companion. REMAINDER: the draw
+  trio (149/124/119 - the shared ally-visibility gate) / the small band.
+- STREAM_WIDTH_DIFF.PS1 AMENDED (owner-approved, same round): the three
+  extraction fixes landed in src/tools/stream_width_diff.ps1 (the reg-alias
+  + the invalidate-first tracking + the push-comment form); BOTH controls
+  re-run green post-amendment: the TC setup_read pair 20/20 (the 2026-11-30
+  validation) + the BD9 pair 35/35. Re-verify: the two runs above.
+- DRAW TRIO WRITTEN + GATED (owner-approved; BD10, the installer 40 -> 43,
+  efpatch.dll 796,160): draw @0x00557F60 / shadow_draw @0x00558000 /
+  normal_draw @0x00558080. Gate: draw when active, under construction
+  (X87_NE_ORD on build_pts), or mutual allies with the local player
+  (the PLAYER vtbl slot 9 = +0x24); draw adds the one-shot set_terrain +
+  the 0xFF reset. The base Static draws ARE OWNED (the owner correction -
+  the calls route). GATES: the /Fa jump diff x3 all-MATCH; the width diff
+  x3 PASS; the scan 0 external; defs/refs 2/2 x3. IN-GAME owed.
+- SMALL BAND WRITTEN + GATED (owner-approved; BD11, the installer 43 -> 54,
+  efpatch.dll 797,696): 11 hooks 64-113 B (progress/rotate/set_being_
+  worked_on/set_semi_asleep/stop/explore/unexplore/calc_attack_modifier/
+  add_obj/remove_obj/notify_of_relation). Load-bearing: master_id 70 =
+  the rotate facet gate (the registry candidate, designation owed); the
+  stop-immune set {50,199,276}; TEMP_HACK_USE_OLD_BLDG_LOS @0077FC24 =
+  the cpp-local binding; the relic multipliers 1.2/1.1 self +
+  0.83333331/0.90909088 target-80 (the pools exact); obj[2].sprite_list =
+  obj+396 raider_build_countdown (the base-pointer rule, the
+  master_type-70 guard); notify_of_relation = the descending garrison
+  flush in the CONVERTED-CLASS forms (the idb->class boundary cast on
+  the List element + the named virtuals, the slots +340/+224 emitted
+  exact). THE RULE-(j) SCAN CAUGHT the radius-sum shrink (addss +
+  cvttss2si) -> the precise bracket pinned cvtps2pd x2 + addsd +
+  cvttsd2si in both explore/unexplore. GATES: the /Fa jump diff x11
+  all-MATCH; the width diff x11 PASS; the scan 0 external; defs/refs
+  2/2 x11. IN-GAME owed.
+- OWNER DIRECTIVE (2026-12-02): long double casts are NEVER used -
+  useless (the BD11 radius sums folded identically; the precise bracket
+  is the mechanism). Template rule (l) landed.
