@@ -337,6 +337,46 @@ COMPANION GATES (the same session's incidents, owner-directed):
   post-fix discipline: the IR filed → the owner corrects the IDB → the
   regen → the body rebinds to the corrected constant (the interim
   value-correct thunk = the documented deviation, removed at the regen).
+- THE CONTROL-FLOW VERIFICATION GATE (owner-directed 2026-12-02, the
+   setup_new build-pts desync - THE MANDATORY DECODE STEP + THE MANDATORY
+   POST-WRITE GATE): for EVERY conditional branch in the function's asm
+   range, build THE GATE TABLE at decode time - the compared operands,
+   the sense (jz/jnz/jl/jg/ja/jae/jbe/js/jns), the TARGET label, and the
+   fall-through destination - then present the transcription's control
+   flow against it (which block each condition selects, which block each
+   fall-through enters, the truth table per compound) BEFORE any code is
+   written. At post-write, re-enumerate the EMITTED jumps from the /Fa
+   (the sense + the target label) and diff against the same table. THE
+   CLASSES THE VALUE-LEVEL CENSUSES CANNOT SEE: the inverted-or-vs-and
+   compounds (the setup_new build-pts gate: the original's prebuilt =
+   (group == 34) OR (id == 357) OR (construction_id != -1), transcribed
+   as the AND-of-negations with the WRONG body attached - the cannons/
+   Depleted-Farm spawned as construction sites while the ordinary
+   cid == -1 and the scenario cid != -1 buildings matched, why four
+   static passes read clean); the swapped bodies (the branches land in
+   each other's blocks); the gate-ordering/placement differences that
+   change the skip structure (the DESYNC #9 install-gate class); the
+   condition on the wrong base (the argument-identity family). THE
+   KNOWN FEEDER TRAPS (each already a rule; they feed THIS gate's
+   mistakes): the IDA esp-frame AUTO-LABELS (arg_XX) = the raw ENCODING
+   offsets at the defining site, NOT the entry-relative frame offsets
+   (the named args = entry-relative; mixing the two arithmetics
+   manufactures phantom slots - the setup_new arg_20 class); the .c's
+   byte-offset pointer renders ("+ 4 * world_x" through an int* = the
+   byte arithmetic the typed form scales 4x - the setup_new umv_addr
+   class, caught by the /Fa vs the original's lea form); the MULTI-JCC
+   COMPOUND rule (the connective follows the jump target - the same
+   exit = the OR; the same skip = the negated-AND proceed); the TEST
+   MASK IMMEDIATE rule (01h/41h/40h = the partition, read from the
+   listing byte); the switch-table byte comparison (the table-dispatched
+   special case of THIS rule - a plain if/else chain carries its gate
+   table in the branch targets instead and needs the same diff). THE
+   PROCEDURE: (1) at decode, the gate table enumerated from the .lst per
+   branch, BEFORE any code; (2) the transcription presented against it;
+   (3) at post-write, the /Fa jumps enumerated (the sense + the target)
+   and diffed - a branch whose TARGET block differs from the original's
+   = a control-flow transcription bug, fixed before the WRITTEN status,
+   the in-game test, or any "static analysis exhausted" claim.
 
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below

@@ -9668,3 +9668,567 @@ rounds).
   known-positive control; no inline asm (ever); the width diffs + the
   /Fa censuses + the LINK gate per batch; the DIAG harness only on
   owner request."
+
+## SESSION (2026-12-02, part 3): THE 16:37-REGEN ROT SWEEP + UNLOAD_OBJECT DECODE OPENED
+
+- ROT SWEEP COMPLETE (owner-directed, all read-only; anchors re-verified
+  against the regenerated files): idb_types.h 37,087 -> 37,127 lines
+  (+40 accumulated); idb_functions.h 6,415 unchanged; the get_UMV
+  prototype :1957 = the corrected values form (bool, int x1, y1,
+  RefX1..RefY2) - the teleport rebind grounded. Runtime
+  TRIBE_Building_Object (:9774 line unchanged) re-walked: ZERO DRIFT,
+  all census anchors hold (burning@452, last_burn_time@456,
+  save_damage_percent@460, linked_owner@476, linked_child[4]@480,
+  production_queue@500, desolid_flag@565, building_terrain_type@612,
+  unique_build_id@616, DoppleInstalled@624, total 632 = 0x278). Master
+  TRIBE_Master_Building_Object (:14217 unchanged) re-walked: ZERO
+  DRIFT, the full mirror chain re-verified en route (id@24,
+  object_group@30, hp@50, los@52, radius@60/64/68, object_flags@172,
+  volley_missile_id@440, garrison_sprite@452), Building ext@456-551,
+  total 552 = 0x228. .lst anchors all hold at their addresses: master
+  ctors 0x5C6A50/AC0/B40 (:761992/:762058/:762128), master SEH chunks
+  0x6465E0/A0/C0 -> TRIBE_Master_Combat_Object__destructor, ctor2 base
+  call 0x5C6A81 -> TRIBE_Master_Combat_Object2; runtime ctors
+  0x5531A0/0x553410/0x553640, dtor 0x553830, recycle 0x553AA0, SEH
+  chunks 0x6448F0/10/30/50 all -> TRIBE_Combat_Object__destructor;
+  push 228h @0x55A401 (setup_read own-master alloc); master vftable
+  .rdata:00667280 label + ctor2+44/ctor3+49 XREFs.
+  VFTABLE CORRECTION (supersedes the 12-02 recon's "258"): the runtime
+  vftable .rdata:00663110 = 259 SLOTS - two mechanical checks agree
+  (offset-entry count 259; extent 0x663110 -> flt_66351C = 0x40C =
+  1036 B = 259 dwords); tail slots = take/give_building_attribute +
+  setup (appended last) = the banked conversion audit's 256+3. The
+  recon's "258" was the miscount.
+- UNLOAD_OBJECT DECODE OPENED (the ladder's first item; asm-first,
+  the .c companion only): @0x00556C30 [0x556C30,0x556E74) = 580 B
+  (lst :572084/:572320), retn 0Ch = 3 stack args (unit, x, y), this =
+  the building. THE JOIN-INBOUND RECONCILIATION DONE (7 labels, all
+  reconcile 1:1): loc_556D80 (2 jmp in: +10D jnz master_type!=80,
+  +12A jz task=0), loc_556D9E (4 jmp in: exists=0, target==id,
+  target=-1, object=0), loc_556DAF (1 jmp in +1 fall from D9E's
+  x-test), loc_556DD9 (1 jmp in +1 fall), loc_556E0C (2 jmp in: the
+  x/y {==,NaN} tests), loc_556E5C (1 jmp +1 fall), loc_556E6B (1 jmp
+  in). EXITS = 5 sites (0x556D7D/D9B/E09/E68 = 1; 0x556E74 = 0 the
+  position-failure). DECODED SHAPE: get_unload_position(unit->
+  master_obj, &ux, &uy) fail -> 0; vfptr[+4]() no-args,
+  set_location(unit, ux, uy, world_z) (:3876), vfptr[+0x154]
+  exit_obj (85), vfptr[+0xA8] teleport (42, fstp st discard). THE
+  -1.0 SENTINEL LADDER on flt_6545C8 = -1.0f, test ah,40h = the
+  C3-only {==,NaN} set -> X87_EQ_NAN sites (the is_idle precedent).
+  THE GATHER-POINT BLOCK reads gather_point_exists/target/x/y
+  @+0x214/224/218/21C (the re-walked offsets exact); THE x/y PARAM
+  SLOTS ARE REUSED to carry gather_point_x/y BEFORE the target==-1
+  test, so D9E's re-test is polymorphic (one shared variable in the
+  replacement - the slot-reuse class). Building gate: byte
+  [target->master_obj+4] == 80; task path: tasks(+0x104)->vtbl[+4]
+  with 8 stack args (unit, master_obj, target, x, y, 0, 3, 0) - the
+  constant 3 = RGE_ACTION_TYPE_ENTER per the registry; then work2
+  slot +0x38C 7-arg (target, x, y, 0, 0, 0, 3), void return
+  discarded, path returns 1; else slot +0x110 4-arg (0, y, x, target)
+  / slot +1B8 1-arg (1). E0C = the UnitAI-clear block (stopObject
+  +0x54, removeCurrentTarget, stateValue@+0x169 -> setState +0xC4
+  with the x-slot reused as the al holder; FOUR faithful unitAI
+  re-fetches). GROUNDING PULLS RESOLVED (all binary-verified): the
+  runtime vtbl members +0x110 = do_command (slot 68) and +0x1B8 =
+  setWaitingToMove (slot 110, u8) - BOTH the idb line-arith AND the
+  binary DD list agree (the 109 figure in the decode notes = the hex
+  slip, 0x1B8/4 = 110); the RGE_Task_ListVtbl::get_target_task member
+  (idb :6614) declares this + 8 stack args = the asm's 8 pushes
+  arg-for-arg (the 7-vs-8 concern = arithmetic on my side, NO
+  mismatch, no IR); get_unload_position (idb :3978, u8,
+  master/&ux/&uy - the pointer-vs-value gate passes: the asm's
+  lea+push forms are the real addresses); the .c statement census
+  complete (every .c statement maps; the .c's result variable = the
+  consolidation of the asm's four per-path eax=1 returns - the asm
+  wins, direct returns per path; the .c's three == -1.0 renders = the
+  X87_EQ_NAN class corrected; the .c's two cast-form vtbl sites
+  resolved to the binary slots).
+- UNLOAD_OBJECT WRITTEN + GATED (owner-approved with the goto-free
+  form; BD4 batch, the installer 34 -> 35, efpatch.dll 791,040):
+  @0x00556C30 [0x556C30,0x556E74) -> TRIBE_Building_Object__
+  unload_object_new (appended to TRIBE_Building_Object.cpp + the hook
+  line + the RGE_Master_Static_Object.h include for
+  RGE_MASTER_TYPE_BUILDING). THE OWNER DIRECTIVE "eliminate gotos"
+  applied: the loc_556E0C convergence = the flag form (the
+  reposition_artifact idiom, full_reset = the D9E/DAF {==,NaN}
+  conditions); the emitted form SURPASSED the documented value class
+  - the compiler's flag propagation dissolved the bool into PURE
+  BRANCH FORMS for all three sentinel partitions (no setcc): entry
+  {==,NaN} falls to the gather block / ordered!= -> the y-test; D9E
+  {==,NaN} -> E0C (the jbe-taken row incl. unordered) / ordered!= ->
+  the y-test; DAF {==,NaN} -> E0C / ordered!= -> DD9 - each
+  byte-faithful to the asm's jcc partitions (the /Fa-verified truth
+  tables). GATE CATCHES (2, both fixed pre-gate): (1) get_target_task
+  dispatches through the VTBL struct - the first form
+  tasks->get_target_task was C2039 (the member lives on
+  RGE_Task_ListVtbl, not the list struct; the written form
+  tasks->vfptr->get_target_task = the asm's mov edx,[ecx]/call
+  [edx+4]); (2) the explicit this through the function pointer (C2198
+  - tasks as arg 1; the asm's mov ecx,[eax+104h]). THE GROUNDS: the
+  runtime vtbl slots +4 play_unload_sound / +0xA8 teleport (double,
+  fstp ST(0) emitted = the original's 0x556CA8) / +0x154 exit_obj /
+  +0x1B8 setWaitingToMove (u8, M3a-owned routes) / +0x110 do_command
+  (the D80 tail = (target, x, y, 0) and the DD9 tail = (0, x, y, 0) -
+  the compiler merged both call sites into the shared $LN23, each
+  path calls once, the codegen-neutral class) / +0x38C work2 (slot
+  227, the (RGE_Action_Object*) cast; the arg staging
+  (target, x, y, 0, 0, 0, 3) exact); the Task_List vtbl +4
+  get_target_task with the 8 stack args (unit, master, target, x, y,
+  0, RGE_ACTION_TYPE_ENTER 3, 0); the module slots +0x54 stopObject /
+  +0xC4 setState; stateValue byte @+0x169 (the x-slot scratch reuse
+  -> the named local). THE /Fa CENSUS: _this_$ = ecx (0
+  esp-relative this reads); all slot/field offsets exact (gather
+  532/548/536/540, id +16, world_z +80 x2, master_type byte +4); the
+  idb constants folded (0x558810 get_unload_position / 0x551ff0
+  set_location / 0x623db0 object / 0x40c840 unitAI / 0x41e2d0
+  removeCurrentTarget); __real@bf800000 = -1.0f (the comiss float
+  form, both operands float-representable - the
+  checkAcceleration-verified class); the x0.0-fold scan 0 in-PROC; 4
+  physical ret 12 sites = the 5 logical exits (the D80/DD9 merge).
+  THE WIDTH DIFF: critical=0 suspicious=0 (benign-CSE x2 = the
+  master_obj re-reads 0x14 and the do_command vtbl fetch 0x110 - the
+  .lst's re-reads vs the compiler's CSE); no object stores (all
+  mutation call-mediated, the esp-scratch rule). THE COLLISION SCAN
+  (the scripted writer-target extraction): 2 in-range literals = the
+  own hook line + the idb constant - 0 external writers. defs/refs
+  35/35 exact, 0 dupes, 0 missing. THE LINK GATE CLOSED (msbuild
+  Release|Win32, efpatch.dll 791,040; the C4100 dummy class +
+  LNK4098 pre-existing). IN-GAME validation owed (the unload flow:
+  the gather-point re-task, the -1.0 sentinel paths, the UnitAI
+  reset). THE LADDER: 35/76; REMAINDER: damage (777) / save (681) /
+  change_ownership (675) / setup (1077) / setup_read (892) / the draw
+  trio (149/124/119 - the shared ally-visibility gate) / the small
+  band.
+- UNLOAD_OBJECT DESYNC ROOT-CAUSED + FIXED (owner-reported bisect
+  2026-12-02; the strict re-verification per the desync minimum: the
+  from-scratch instruction walk of [0x556C30,0x556E74) + the callee
+  verification BY .LST PROC LINES - all five folded constants 1:1
+  (0x40c840 unitAI / 0x41e2d0 removeCurrentTarget / 0x551ff0
+  set_location / 0x558810 get_unload_position / 0x623db0 object);
+  the control flow/joins/partitions/ABI/x87 balance re-certified
+  CLEAN; the callers pulled (update+21E/+357, change_ownership+26C -
+  ALL THREE pass (-1.0, -1.0) so the gather block is the LIVE
+  in-game path). THE ROOT CAUSE = THE ARGUMENT-IDENTITY CLASS (the
+  BMotion collisionUnits/ignoreUnits precedent, second instance): the
+  task search read the tasks from and passed THE TARGET BUILDING'S
+  master where the asm uses THE UNIT'S OWN master - asm 0x556D3F
+  `mov eax,[esi+14h]` RELOADS the UNIT's master after the master_type
+  test's `mov eax,[edi+14h]` (the target's), then [eax+104h] = the
+  UNIT's master's tasks and push eax = arg2. Semantics: the unit
+  re-adopts a matching task from ITS OWN master's list
+  (get_target_task(unit_master.tasks, unit, unit_master, target, x, y,
+  0, 3=ENTER, 0)); the wrong base searched the target's list -> the
+  branch flipped -> divergent commands. THE .C HAD IT RIGHT
+  (obj->master_obj[1].los = the UNIT's master +260; the arg2 =
+  obj->master_obj) - the draft applied the base-pointer rule to the
+  WRONG BASE OBJECT. WHY EVERY NET MISSED IT: the /Fa census verified
+  the offset (+260) not the BASE-REGISTER identity; the width diff's
+  base-blindness family; the .c diff was correct and overruled. FIX
+  (2 sites): the tasks source + arg2 -> unit->master_obj (the
+  master_type test STAYS on the target's master - [edi+20] in the
+  emission). THE /Fa SPOT: [edi+20] test / [esi+20] fetch / [edx+260]
+  / push edx - base-for-base exact. GATES re-closed: compile 0/0;
+  width diff critical=0 (the 0x14 CSE row vanished - the unit-master
+  chain now reads like the original); defs/refs 35/35; LINK CLOSED
+  (791,040). TEMPLATE CANDIDATE (owner approval owed): THE BASE-
+  REGISTER IDENTITY CHECK - the /Fa slot-offset census must verify
+  WHICH BASE each offset is taken from per site (the edi/esi anchor),
+  not only the offset; the base-pointer rule's named-form application
+  anchors the BASE OBJECT on the register, never on the
+  semantically-plausible narrative. IN-GAME re-test owed.
+- DAMAGE WRITTEN + GATED (owner-approved with the corrected decode;
+  BD5 batch, the installer 35 -> 36, efpatch.dll 792,064):
+  @0x00556820 [0x556820,0x556B29) 777 B -> TRIBE_Building_Object__
+  damage_new + the hook. THE DECODE: the semi-asleep wake (byte
+  @+0x265 -> the clear + set_sleep_flag(this,0) + RemoveObject
+  (owner->visible_object_updator, this-cast)), the first_call&&
+  linked_owner redirect (the named slot-58 dispatch, the explicit
+  this, first_call = 1), the hp > 0 literal-MATCH gate wrapping the
+  base RGE_Combat damage (0x444820, first_call = 1), then the
+  death-score pipeline: the owner-id > 0 gate + THE DEATH GATE
+  X87_LT_NAN(hp, 1.0f) (test ah,1 = C0-only); the master-82
+  history-event-7 + the master-276 (Monument) history-event-5 calls
+  (the attacker's history @+0x23DC - the TRIBE_Player prefix
+  downcast; new_data1 = (float)(int)owner-id, the fild/fstp-m32);
+  the linked_owner == 0 gate + the master-id exclusion set
+  {72, 117, 155, 195}; THE BUILD-COST WALK (the Attribute_Cost
+  stride-6, type >= 0 && flag == 1 -> the 53-bit fiadd chain, the
+  double accumulator; the result = THE KILL-VALUE CREDIT: the
+  attacker's [20] Units Killed / [43] Razings +1, [170] Total Value
+  of Kills += cost (BOTH ARMS), the dead owner's [154]/[155] +1,
+  [152] Value Killed by Others += cost (the shared tail); the
+  per-player ladders [dead_owner+68/109] Killed P1-P8 / Kill Value,
+  [dead_owner+117/125] Razings / Razing Value, [attacker+135/143]
+  Kills by / Razings by - all in the owner-supplied registry); the
+  damaged_lately_timer byte store = 60 (@+0x78) + the linked_child
+  hp sync (the 4-slot _countof walk). THE OWNER CHALLENGE THAT
+  FIXED THE DECODE: the arg_20 reads (0x5569C8 / 0x5569A04) were
+  initially decoded as the past-args SECRET-CHANNEL credit - the
+  owner rejected it (the mundane-error-first discipline); THE RAW
+  BYTES (8B 5C 24 24 = mov ebx,[esp+24h], D9 5C 24 24 = the fstp
+  store, the 1:1 file mapping via the verify_bin route) SETTLED IT:
+  the encoded 24h with 16 bytes pushed = entry+14h = THE
+  ATTACKING_OBJECT SLOT = THE WALKED-COST ACCUMULATOR - the credit
+  = THE BUILD COST, the TC-damage-identical semantics; THE LESSON
+  (owner-directed, the template candidate): THE IDA ESP-FRAME
+  AUTO-LABELS (arg_XX) = THE RAW ENCODING OFFSETS AT THE DEFINING
+  SITE, NOT the entry-relative frame offsets (the named args =
+  entry-relative) - mixing the two arithmetics manufactures the
+  phantom past-args slots; the raw-byte read = the disambiguator
+  (the third instance: the constants, the trampolines, the
+  displacements). THE GATE CATCHES (4, all mechanical): the
+  RemoveObject arg2 ladder cast; the slot-58 dispatch explicit this
+  (the get_target_task class); the attacking_object class->idb arg
+  cast at the dispatch; the history field = the TRIBE_Player
+  downcast. THE /Fa CENSUS: _this_$ = ecx; the slots +232/+128
+  x12; the fields 613/476/60/24/160/20/24w/30w/380-396/120/480-492/
+  9180; the death gate = comiss + jae (the {<,NaN} proceed - the
+  float-pool class, the 1.0 widening exact); the walk UNROLLED x3
+  (movsx + cvtdq2pd + addsd = the exact 53-bit chain); the
+  kill_value cvtpd2ps store-round; the shared $LN55 tail; no setcc;
+  the x0.0-fold 0. THE WIDTH DIFF: critical=0, benign-CSE=4, the
+  13 SUSPICIOUS = the documented minus/no-disp extraction gap (the
+  .lst's [eax-4]/[eax]/[ecx] walk forms invisible; every offset
+  manually verified identical). THE COLLISION SCAN: 2 in-range =
+  the own hook + the idb constant. defs/refs 36/36, 0 dupes.
+  THE LINK GATE CLOSED (792,064). IN-GAME owed (the building-razing
+  score flow: the cannons vs the buildings ladders, the 82/276
+  history, the linked-child sync). THE LADDER: 36/76; REMAINDER:
+  save (681) / change_ownership (675) / setup (1077) / setup_read
+  (892) / the draw trio (149/124/119) / the small band.
+- SAVE WRITTEN + GATED (owner-approved; BD6 batch, the installer 36 -> 37,
+  efpatch.dll 793,088): @0x005559E0 [0x5559E0,0x555C89) 681 B ->
+  TRIBE_Building_Object__save_new + the hook. THE DECODE = the pure
+  stream writer: the base TC save (0x55A5E0 - OWNED, routes; the
+  ladder-prefix downcast), then 37 extension writes in the asm order:
+  built/build_pts/unique_build_id/culture/burning/last_burn_time/
+  last_garrison_time/relic_count/specific_relic_count/gather_point_
+  exists/x/y/z/target/gather_point_target_master/desolid_flag/
+  pending_order/linked_owner-id-or-(-1)/linked_child[4]-ids-or-(-1)
+  (the _countof loop)/captured_unit_count/extra_actions +
+  research_actions + production_queue_actions (the Action_List__save
+  x3)/production_queue_size + the record loop (the .master_id w2 +
+  the .unit_count w2 per record, the i16 counter, the stride-4)/
+  production_queue_count/total_units/enabled/mEndpoint1 w12/
+  mEndpoint1 w12 AGAIN/mGateLocked/mFirstUpdate/mCloseTimer/
+  building_terrain_type/semi_asleep/snow_flag/gbg_building_unknown_4.
+  THE FAITHFUL QUIRKS (the asm + the raw bytes + the .c agree):
+  (1) mEndpoint1 is written TWICE (0x555C00/0x555C11, both
+  `mov edx, ebx` = edi+0x240, the raw 89 D3) - mEndpoint2 is never
+  saved (the save/load pair symmetric by construction); (2) the
+  doubled queue guard (0x555B8A/0x555B8E) = the compiler-optimized
+  redundant (the IDA's own note) - the redundant-guard collapse
+  documented. THE CALLEE VERIFICATION: all three constants by the
+  .lst proc lines (0x55A5E0 the TC save - the XREF = our own +B
+  call site / 0x406480 / 0x4D5790 the rge_write __fastcall(int,
+  void*, unsigned)). ALL SIZES sizeof-form per target (the struct
+  verified: built@621 u8 ... gbg_building_unknown_4@628). GATE
+  CATCHES (1): the base-call cast direction - the TC save's param1
+  = TRIBE_Combat_Object* (the DERIVED-ward downcast, not the
+  base-ward - the damage_new base-call form does not transfer).
+  THE /Fa CENSUS: _this_$ = ecx; the base call ECX = this via the
+  register liveness (no clobber between the entry and the call -
+  the compiler relied on it, the emitted home-slot spill is for the
+  later restore); the sizes folded to the immediates matching the
+  sizeofs; every field offset exact; the id-or-(-1) = `or eax,-1`;
+  the queue loop = the i16 counter + movsx/shl-2 + [edx+edi(+2)];
+  the collapsed SINGLE guard; BOTH mEndpoint writes to [ebx+576];
+  ret 4. THE WIDTH DIFF: WIDTH-VERIFIED PASS (critical=0, the one
+  benign-CSE = the production_queue_size re-read carrier).
+  THE COLLISION SCAN: 2 in-range = the own hook + the idb constant.
+  defs/refs 37/37, 0 dupes. THE LINK GATE CLOSED (793,088).
+  IN-GAME owed (the save/load round-trip: the buildings persist +
+  reload with the queue/endpoint/gate state). THE LADDER: 37/76;
+  REMAINDER: change_ownership (675) / setup (1077) / setup_read
+  (892) / the draw trio (149/124/119) / the small band.
+- CHANGE_OWNERSHIP WRITTEN + GATED (owner-approved with the
+  pointer-arithmetic/_countof corrections; BD7 batch, the installer
+  37 -> 38, efpatch.dll 793,600): @0x00555C90 [0x555C90,0x555F33)
+  675 B -> TRIBE_Building_Object__change_ownership_new + the hook.
+  THE DECODE: (1) the old-owner take-back (the state==2 gate): the
+  master attribute tri-array walk (attribute_flag[i] >= 4 - the
+  "attribute mode" registry candidate - && attribute_type_held[i]
+  >= 0 -> add_attribute_num(this->owner, type, -amount_held[i], 0))
+  + the attribute_type_held == 4 gate -> -attribute_amount_held
+  (the held-type-4 registry candidate); (2) unexplore_terrain
+  (slot 89, the state==0 gate): (this, owner, 1, -1, 0); (3) the
+  teardown: delete_list x3 (actions/extra/research) +
+  empty_production_queue (OWNED, routes) + the DoppleInstalled gate
+  -> remove_doppleganger_check(owner->doppleganger_creator, this)
+  + the semi_asleep gate -> RemoveObject; (4) the base TC
+  change_ownership (0x55B820 - OWNED, routes); (5) the semi_asleep
+  gate -> AddObject(new_owner->visible_object_updator, this);
+  (6) the dopple re-install: add_doppleganger_check(new_owner->
+  doppleganger_creator, this, &unified_map_offsets[(int)world_y]
+  [(int)world_x]) -> DoppleInstalled = the result; (7) explore_
+  terrain (slot 88, the state==0 gate - THE POST-transfer explore);
+  (8) the give pipeline (the state==2 gate + THE FAITHFUL LIVE
+  RE-CHECK before walker2 - 0x555E48): the make_obj dispatch
+  (master_objects[on_build_make_obj]->make_new_obj(this->owner
+  (THE NEW), world_x/y/z) - the master slot 12, the idb member 12
+  verified vs the binary DD list - the result DISCARDED) + the tech
+  grant (do_tech(owner->tech_tree, on_build_make_tech) - the
+  tech_tree @+0x1D94 named by the .c) + walker2 (the same gates ->
+  add_attribute_num(THE NEW owner, type, +MASTER amount_held[i], 0)
+  - THE MASTER's amounts, the .c agrees - the amounts NOT negated)
+  + the type-4 give (the amount NOT negated); (9) the garrison
+  tail: the descending unload_object(objects[i], -1.0f, -1.0f)
+  (OWNED, routes - THE THIRD CALLER completing the caller census)
+  then the descending exit_obj (slot 85) + destroy_obj (slot 56)
+  per garrisoned unit. THE WALKER ARITHMETIC CORRECTION: the
+  master attribute arrays = attribute_type_held[3] @122 (i16),
+  attribute_amount_held[3] @128 (f32), attribute_flag[3] @152 (u8)
+  - the anchors (movement_type@120, max@140, rot@144, mult@148)
+  hold; the earlier "124/132" census = the walker pad bug. THE
+  OWNER REVIEW CORRECTIONS (2): (a) the pointer-arithmetic walkers
+  (*(float*)((char*)master + walk)) -> THE NAMED INDEXED FORM
+  (attribute_type_held[i] / attribute_amount_held[i] /
+  attribute_flag[i], the _countof bounds, the size_t counters -
+  the walker locals dissolved; the draft's manual ++i
+  double-increment eliminated); (b) THE UNIFIED_MAP_OFFSETS 2D
+  INDEXED FORM (&unified_map_offsets[y][x], the M1 Dopple
+  recycle-in precedent) - THE DRAFT'S "+ 4 * x_index" FORM COMPILED
+  TO shl esi,4 = x*16 BYTES (the int* pointer-arithmetic scaling
+  bug, caught by the /Fa census vs the original's lea edx,[ecx+
+  eax*4]) - the .c's "+ 4 * world_x" render = the BYTE arithmetic
+  the int* form scales 4x too far. THE GATE CATCHES (5, all
+  mechanical): the RemoveObject/AddObject arg2 ladder casts; the
+  remove/add_doppleganger_check arg2 cast; the make_obj dispatch
+  arg2 dual-naming cast + the master_objects ladder downcast; the
+  New_Object_List member names (List/Number_of_objects); the
+  garrisoned converted-class named virtuals (exit_obj/destroy_obj).
+  THE GROUNDS: the runtime slots 89/88 = the idb members 88/89
+  (unexplore/explore_terrain) verified vs the binary DD list (the
+  Building-tier overrides UNOWNED - the dispatch executes the
+  originals, the same as vanilla); the master vtbl member 12 =
+  make_new_obj verified vs the binary master DD list (the earlier
+  "displacement" = pulling the RUNTIME vtbl struct - the master =
+  :15896); the callees by the .lst proc lines: 0x470820/
+  0x470770 (the dopple pair), 0x446450/0x4463A0 (Remove/Add),
+  0x5BFEC9 (do_tech - the char return), 0x4064C0 (delete_list),
+  0x55B820 (the TC base), 0x5577F0 (empty_production_queue OWNED),
+  0x556C30 (unload_object OWNED). THE MAPSIZE DISPOSITION
+  CORRECTED: mapsize.cpp has NO disp32 write in the
+  change_ownership range (its targets = the 0x4B/0x52 regions; the
+  dopple disp32s it patched = the 0x553xxx ctor sites) - the
+  original reads unified_map_offsets HERE unpatched = the marker
+  comment corrected (no retired patch site). THE /Fa CENSUS:
+  _this_$ = ecx; the slots +356/+352/+48/+128 x12/+340/+224; the
+  fields 88/92/476/613/624/24/20/60/72/76/80/316/464/468/480/
+  7572/148/144; the walker emission = the esi=122/ecx=128 index
+  registers (the add esi,2 / add ecx,4 walks = the original's own
+  walker form); the negation = xorps xmm1 (the 0x80000000
+  sign-mask pool = the exact fchs); walker2 WITHOUT the negation;
+  the live re-check = the al reload after the explore call; the
+  garrison loops = the jns-descending forms with the bf800000
+  (-1.0f) raw bits; ret 4. THE WIDTH DIFF: WIDTH-VERIFIED PASS
+  (critical=0, suspicious=0, the 2 benign-CSE = the world_x/
+  world_y re-reads). THE COLLISION SCAN: 2 in-range = the own hook
+  + the idb constant. defs/refs 38/38, 0 dupes. THE LINK GATE
+  CLOSED (793,600). IN-GAME owed (the capture flow: the resource
+  take-back/give, the dopple re-install, the on-build make/tech
+  grants, the garrison flush). THE REGISTRY CANDIDATES: the
+  attribute mode >= 4 (the flag semantics), the held-type 4, the
+  master-id exclusion set {72, 117, 155, 195}, the history events
+  5/7. THE LADDER: 38/76; REMAINDER: setup (1077) / setup_read
+  (892) / the draw trio (149/124/119) / the small band.
+- SETUP WRITTEN + GATED (owner-approved; BD8 batch, the installer 38 ->
+  39, efpatch.dll 795,136): @0x00553C40 [0x553C40,0x554075) 1077 B ->
+  TRIBE_Building_Object__setup_new + the hook. THE DECODE: (1) the
+  Farm snow switch (tobj->id == 50; the tile walk owner->world->map->
+  map_row_offset[y][x].terrain_type - the row base @map+0xBF18, the
+  tile @+5, the col = x; the switch over the terrain ids {32,33,34,
+  36,47} -> snow_flag = 2 - THE SWITCH-TABLE BYTE COMPARISON PASS:
+  the emitted two-level table (\ bytes + the \ 2-target DD)
+  vs the original byte_554080[16]/off_554078 (the RAW EXE bytes at
+  0x154080: 00 00 00 01 00 01 01 01 01 01 01 01 01 01 01 00) =
+  BYTE-FOR-BYTE IDENTICAL); (2) built = 0 -> 1 for the groups 34/36;
+  (3) the base TC setup (0x55A110 - OWNED, routes; first_call-less
+  5-arg form); (4) type = 80 + object_state = 0 + set_object_state(0)
+  (slot 53 = +0xD4); (5) update_built_object_count(owner, master id,
+  -1) (:2661, 0x4C4350); (6) the build-pts branch: the three-way
+  gate (group 34 || id 357 Depleted Farm || construction_id != -1 ->
+  build_pts = (float)build_pts_required - the i16 @+0x18E; else the
+  construction block: the new_sprite dispatch (slot 44, construction_
+  sprite @+0x1CC) + the connect gate (TRIBE_Building_Object__connect
+  :3934 @0x556160) + the farm change_terrain(29) (:3961 @0x557C10 -
+  THE FARM-PLACED terrain, DISTINCT from the destructor's revert-27)
+  + hp = 1.0 for the non-cannons; then build_pts = 0); (7) THE
+  OBSTRUCTION RELOCATE (the build_pts_required > 0 && the groups &&
+  own_master == 0 && X87_EQ_NAN(build_pts, 0.0f) && !desolid_flag):
+  the OBSystem_Land/Air RemoveObjectObstruction (slot 11 = +0x2C;
+  the pointer-to-slot derefs) + the make_new_master dispatch (slot
+  13 = +0x34; the downcast) + the master radius_z = 0 (@+0x44) +
+  area_effect_object_level = 0 (byte @+0x9B = 155) + the remove_
+  doppleganger + DoppleInstalled = 0 + desolid_flag = 1; (8) the
+  facet gate (the building_connect_flag == 0 && the non-cannons ->
+  facet = building_facet @+0x1D6); (9) culture = gbg_get_civ_
+  override (slot 2 = +0x8) + the clears (burning/last_burn_time/
+  linked_owner/linked_child[4] _countof/last_garrison_time/
+  gbg_building_unknown_4); (10) check_destructables(owner->world,
+  owner->id, master->id, world_x, world_y, 0) (:5750 @0x5FF900);
+  (11) THE SCENARIO_OBJECT_FLAG CLEAR (byte @+0x8C = 0 - the .c's
+  render - between the check and the spawn loop - THE WIDTH-DIFF
+  CRITICAL CATCH: the draft DROPPED the store entirely); (12) the
+  linked-slot spawn loop (the named indexed form: linked_id[i]/
+  linked_x[i]/linked_y[i] - the +16 = the linked_y offset from the
+  linked_x base, resolved by the named arrays; the master_objects
+  make_new_obj dispatch (slot 12) + the back-link spawned->
+  linked_owner = this (@+0x1DC) + the Gate-group (8) dopple skip);
+  (13) the three create_action_list calls (slot 236 = +0x3B0) ->
+  extra/research/production_queue_actions; (14) the wonder node
+  (the master id 276 -> world->wonders @+0x2C0 -> add_node (:2286,
+  0x4AEAF0) -> wonder_node @+0x22C); (15) the endpoint/gate clears
+  (the mEndpoint1/2 triples @+0x240/0x24C, mGateLocked @+0x258,
+  mFirstUpdate = 1 @+0x25C, mCloseTimer @+0x260); (16) THE SCENARIO
+  SLEEP BLOCK (the 5-condition chain: the owner id != 0 + the game_
+  state byte @+0x29 == 3 + the scenarioGame slot-22 dispatch on
+  *base_game + RGE_Base_Game__singlePlayerGame (:740 @0x42C2F0) +
+  the prog_mode != 7 (@+0x1DC) + the master id 72 + the semi_asleep
+  != 1 -> the semi_asleep = 1 + set_sleep_flag(this, 1) +
+  AddObject). GROUNDINGS: the master attribute arrays = the types
+  @122/the amounts @128 (the corrected census - THE WALKER PAD BUG
+  corrected from the "124/132" leads); the base_game pointer-to-
+  slot derefs (*base_game); RGE_Player::world = the TRIBE_World*
+  dual-naming (the A3c grounding). GATE CATCHES (5, mechanical):
+  the spawned idb->class result cast; the RemoveObject/AddObject
+  ladder casts x2; the update_built_object_count dual-naming cast;
+  the OBSystem pointer-to-slot derefs + the class->idb arg casts.
+  THE /Fa CENSUS: _this_$ = ecx; ret 20; the slot offsets +212/
+  +176/+44/+52/+48/+944/+8/+212 region/+356-region (the scenario
+  slot 22 = +88 decimal)/+340-region; the tile walk [ebx+140]/
+  [eax+52]/[eax+48920]/[eax+edx*4]/[eax+ecx+5] EXACT; the switch
+  two-level table BYTE-EXACT; the walk UNROLLED x3 (the cvtdq2pd
+  fiadd-equivalent for the build_pts fild); the kill the
+  obstruction +44 x2; the ladders +68/+155/+470/+474/+480/944/
+  704/476/613-region; the linked walkers [edi]/[ebx]/[ebx+16]/
+  [ebp] = the named arrays; the ABI ecx; ret 20. THE WIDTH DIFF:
+  THE FIRST RUN CAUGHT CRITICAL 0x8C - THE SCENARIO_OBJECT_FLAG
+  STORE DROPPED (the .lst's 1-byte form at +0x8C vs my missing
+  store; the .c:303608 confirms) - FIXED (the store added before
+  the spawn loop); the re-run: critical=0, the 5 SUSPICIOUS = the
+  documented no-disp walker gap (0x1E4/1E8/1EC - the linked_id/
+  linked_x/linked_y walks, manually verified), the 4 benign-CSE
+  (the build_pts merge, the built double-store, the group re-reads).
+  THE COLLISION SCAN: 2 in-range = the own hook + the idb constant.
+  defs/refs 39/39, 0 dupes. THE LINK GATE CLOSED (795,136).
+  IN-GAME owed (the construction flow: the farm placement + the
+  snow, the build-pts construction (the sprites/connect/terrain),
+  the cannons' pre-built form, the linked-gate/wall spawns, the
+  scenario sleep). THE REGISTRY CANDIDATES: the master id 72 (the
+  scenario-sleep id), the terrain ids {32,33,34,36,47} (the Farm
+  snow set), the farm-placed terrain 29. THE LADDER: 39/76;
+  REMAINDER: setup_read (892) / the draw trio (149/124/119) / the
+  small band.
+- SETUP DESYNC ROOT-CAUSED + FIXED (owner-reported desync + THE OWNER'S
+  CONTROL-FLOW-ERROR directive; the BD8 post-write fix 2026-12-02):
+  THE BUILD-PTS BRANCH CONDITION INVERTED - the shipped form tested
+  (group != 34 && id != 357 && construction_id != -1) with the
+  PREBUILT body attached, where the original's prebuilt = (group == 34)
+  OR (id == 357) OR (construction_id != -1) -> build_pts =
+  (float)build_pts_required, the fall-through = the construction block.
+  THE DIVERGENCE: the cannons (group 34) and the Depleted Farm (id 357)
+  with construction_id == -1 spawned as CONSTRUCTION SITES (build_pts
+  = 0, the construction sprite) instead of PRE-BUILT (build_pts =
+  the required); the ordinary cid == -1 buildings and the scenario
+  cid != -1 buildings happened to match (why four static passes read
+  clean). THE TRANSCRIPTION MECHANISM: the three-jz/jnz chain (jz ->
+  loc_553D84 x2 + jnz -> loc_553D84) transcribed as the
+  AND-of-negations with the WRONG body attached - the branch-target
+  diff (je/jne -> which block) was never run; the switch table was
+  byte-compared but the PLAIN IF WAS NOT A TABLE. THE FIX: the OR
+  form (the .c's own render). THE /Fa SPOT: the three tests now
+  je/je/jne -> \ = build_pts = (float)required; the fall-through
+  = the construction block -> the merged build_pts store at \
+  (the cvtdq2ps-convert xor 0.0 - the codegen-neutral merge). GATES
+  re-closed: compile 0/0; the width diff critical=0 (the 5
+  SUSPICIOUS = the documented no-disp walker gap; the 4 benign-CSE);
+  the installer 39; THE LINK GATE CLOSED (efpatch.dll 795,136 - the
+  same size, the branch structure differs). IN-GAME re-test owed.
+  THE LESSON (the owner-directed, THE TEMPLATE CANDIDATE): THE
+  BRANCH-TARGET DIFF - for every multi-branch transcription, the
+  gate table (the condition -> the target block) enumerated from the
+  asm and diffed against the emitted jumps' targets; the width/
+  offset/call censuses cannot see the inverted-or-vs-and or the
+  swapped bodies (the DESYNC #9 class, the third instance: the
+  install-gate placement, the switch partition, the branch
+  inversion). THE WIDTH-DIFF LESSON: the tool caught the dropped
+  store the instruction-level walk missed (the .c line rendered but
+  not transcribed) - the diff runs BEFORE the in-game test.
+- THE CONTROL-FLOW VERIFICATION GATE LANDED (owner-directed 2026-12-02,
+  the setup_new desync post-fix; DECOMP_TEMPLATE.md, the companion-gates
+  block after the pointer-vs-value gate): THE MANDATORY DECODE STEP +
+  THE MANDATORY POST-WRITE GATE - the gate table (the compared
+  operands, the sense, the target, the fall-through) enumerated from
+  the .lst per branch at decode, the transcription presented against
+  it before any code, and the emitted /Fa jumps (the sense + the
+  target) diffed against the same table at post-write. THE CLASSES
+  the value-level censuses cannot see: the inverted-or-vs-and
+  compounds (the setup_new build-pts inversion - the third
+  control-flow desync after the install-gate placement and the switch
+  partition), the swapped bodies, the gate-ordering/placement
+  differences, the condition on the wrong base. THE FEEDER TRAPS
+  cross-referenced in the rule: the IDA esp-frame auto-labels
+  (arg_XX = the encoding-relative), the .c byte-offset pointer
+  renders, the multi-jcc compound rule, the test-mask immediate
+  rule, the switch-table byte comparison (the table-dispatched
+  special case of this rule). THE PROCEDURE: the decode gate table
+  -> the transcription against it -> the /Fa jump enumeration diff,
+  before the WRITTEN status, the in-game test, or any "static
+  analysis exhausted" claim.
+## SESSION CLOSE (2026-12-02, owner-confirmed ALL TESTS CLEAN): THE BUILDING RUNTIME 39/76 - BD4-BD8 SHIPPED, THE CONTROL-FLOW GATE LANDED
+
+THE SESSION SHIPPED: unload_object (BD4, the desync root-caused + fixed
++ CONFIRMED), damage (BD5), save (BD6), change_ownership (BD7),
+setup (BD8) - five hooks, all IN-GAME CLEAN (the owner-confirmed).
+efpatch.dll 795,136; the installer 39 hooks / 39 unique / 0 dupes.
+THE REGEN ROT SWEEP DONE (the +40-line drift; the Building anchors
+zero-drift; the 259-slot vftable re-correction). THE CONTROL-FLOW
+VERIFICATION GATE LANDED in DECOMP_TEMPLATE.md (the mandatory decode
+step + the mandatory post-write gate - the owner-directed after the
+setup_new build-pts inversion, the third control-flow desync in the
+class). THE CORRECTED CENSUS banked: the master attribute arrays =
+attribute_type_held[3] @122 / attribute_amount_held[3] @128 /
+attribute_flag[3] @152 (the walker pad bug corrected from the
+"124/132" leads); the runtime vftable = 259 slots (the "258" recon
+was the miscount); the IDA esp-frame auto-labels (arg_XX) =
+the ENCODING-relative offsets (the raw-byte read = the
+disambiguator, the third instance).
+
+THE NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the
+Building runtime tier 39/76 (TRIBE_Building_Object.cpp; the master
+side 22/22 closed; BD4-BD8 shipped and ALL IN-GAME CLEAN: unload_
+object / damage / save / change_ownership / setup). THE
+CONTROL-FLOW VERIFICATION GATE IS MANDATORY NOW (DECOMP_TEMPLATE.md,
+the companion-gates block): the gate table (the compared operands,
+the sense, the target, the fall-through) enumerated from the .lst
+per branch AT DECODE, the transcription presented against it BEFORE
+any code, and the emitted /Fa jumps (the sense + the target) diffed
+against the same table AT POST-WRITE - before the WRITTEN status,
+the in-game test, or any static-analysis-exhausted claim. THE
+CORRECTED CENSUS: the master attribute arrays = types @122 /
+amounts @128 / flags @152 (the walker pad bug); the runtime vftable
+= 259 slots; the IDA esp-frame auto-labels (arg_XX) = the
+ENCODING-relative (the raw-byte read via the verify_bin route =
+the disambiguator). THE REGEN ROT: the current idb = 37,127 lines;
+the line citations stale - cite addresses + function names.
+IMMEDIATE WORK: (1) setup_read @0x00554090 (892 B, lst :567554-
+region; idb :3916) - THE GATE TABLE FIRST per the new rule, then
+the stream decode (the setup mirror: the read sequence per the
+save's 37-write stream, the own-master reconstruction, the linked
+state); (2) the draw trio (149/124/119 - the shared
+ally-visibility gate); (3) the small band. PROTOCOL: the approval
+gate before every write; the control-flow gate table + the /Fa
+jump diff per the new rule; the width diffs + the /Fa censuses +
+the LINK gate per batch; the raw-byte disambiguation for every
+label-arithmetic ambiguity; the base-register identity in the /Fa
+census; the DIAG harness only on owner request; no inline asm
+(ever). CARRIED: the registry candidates (the attribute mode >= 4,
+the held-type 4, the master ids {72, 117, 155, 195}, the history
+events 5/7, master id 72 = the scenario-sleep id, the terrain snow
+set {32, 33, 34, 36, 47}, the farm-placed terrain 29); the
+store_read script limitations (the minus/no-disp forms invisible -
+the manual verification disposition); the common.h collisionUnits
+comment resolved (the IDB names fixed)."
