@@ -2048,7 +2048,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
 bool __thiscall RGE_Map::clear_map_area_reference(RGE_Map *this, int x1, int y1, int x2, int y2);
 bool __thiscall RGE_Map::get_map_reference_tile(RGE_Map *this, int x1, int y1, int *RefX, int *RefY);
 bool __thiscall RGE_Map::get_map_reference_area(RGE_Map *this, int x1, int y1, int *RefX1, int *RefY1, int *RefX2, int *RefY2);
-bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *RefX1, int *RefY1, int *RefX2, int *RefY2);
+bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int RefX1, int RefY1, int RefX2, int RefY2);
 void __thiscall RGE_Map::load_UMV_area_data(RGE_Map *this, int infile);
 bool __thiscall RGE_Map::get_world_draw_coords(RGE_Map *this, float X, float Y, int *DrawX, int *DrawY, bool AdjusttoScreen);
 void __thiscall RGE_Map::scenario_save(RGE_Map *this, int outfile);
@@ -4016,7 +4016,7 @@ void __thiscall RGE_Static_Object::setOrientation(RGE_Static_Object *this, BVect
 double __thiscall RGE_Static_Object::searchRadius(RGE_Static_Object *this);
 int __thiscall RGE_Static_Object::isFlagSet(RGE_Static_Object *this, int n);
 int __thiscall RGE_Static_Object::garrisoned_count(RGE_Static_Object *this);
-int __fastcall RGE_Static_Object::get_group_number_mask(int group_num);
+int __fastcall get_group_number_mask(int group_num);
 SymbolTable *__thiscall SymbolTable::SymbolTable(SymbolTable *this, int tableSize);
 void __thiscall SymbolTable::destructor(SymbolTable *this);
 int __thiscall SymbolTable::hashSymbol(SymbolTable *this, char *symbol);
@@ -6542,6 +6542,7 @@ int __cdecl sub_632650(int a1, int a2, int a3);
 void nullsub_21();
 // int _cfltcvt_init_4(void); weak
 // void *__cdecl operator_new(size_t size);
+// _DWORD _ftol(); weak
 // void __cdecl srand(unsigned int seed);
 // int __cdecl rand();
 // int __cdecl floor(double); idb
@@ -159770,7 +159771,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
 {
   bool result; // eax
   int v8; // edx
-  int *v9; // ebp
+  int v9; // ebp
   int v10; // esi
   int v11; // edi
   int v12; // eax
@@ -159791,7 +159792,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
   char x2a; // [esp+2Ch] [ebp+14h]
 
   v8 = x1;
-  v9 = (int *)x2;
+  v9 = x2;
   v10 = y1;
   v11 = y2;
   if ( x1 == x2 && y1 == y2 )
@@ -159805,7 +159806,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
       v12 = x1;
       x1 = x2;
       v8 = x2;
-      v9 = (int *)v12;
+      v9 = v12;
     }
     if ( y1 > y2 )
     {
@@ -159817,12 +159818,12 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
     }
     result = CenterX;
     if ( CenterX < v8
-      || CenterX > (int)v9
+      || CenterX > v9
       || CenterY < v10
       || CenterY > v11
       || (result = this->map_width, v8 >= result)
       || (v15 = this->map_height, v10 >= v15)
-      || (int)v9 < 0
+      || v9 < 0
       || y2 < 0 )
     {
       LOBYTE(result) = 0;
@@ -159839,8 +159840,8 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
         y1 = 0;
         v10 = 0;
       }
-      if ( (int)v9 >= result )
-        v9 = (int *)(result - 1);
+      if ( v9 >= result )
+        v9 = result - 1;
       if ( y2 >= v15 )
         y2 = v15 - 1;
       result = v10;
@@ -159865,7 +159866,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
           }
           v20 = v8;
           x2a = 16 * ObjDisplacementBTable[v18 + 8];
-          if ( v8 <= (int)v9 )
+          if ( v8 <= v9 )
           {
             v21 = v19 + 11;
             do
@@ -159883,7 +159884,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
               v23 = ObjDisplacementBTable[v22 + 8];
               if ( CenterYa == CenterY && v20 == CenterX )
               {
-                v24 = RGE_Map::get_UMV_data_index(this, CenterX, CenterY, (int *)v8, (int *)y1, v9, (int *)y2);
+                v24 = RGE_Map::get_UMV_data_index(this, CenterX, CenterY, v8, y1, v9, y2);
                 v8 = x1;
                 v25 = *v21 & 0xDF;
                 v21[1] = v24;
@@ -159897,7 +159898,7 @@ bool __thiscall RGE_Map::set_map_area_reference(RGE_Map *this, int CenterX, int 
               ++v20;
               v21 += 32;
             }
-            while ( v20 <= (int)v9 );
+            while ( v20 <= v9 );
           }
           result = ++CenterYa;
           if ( CenterYa > y2 )
@@ -160122,13 +160123,13 @@ LABEL_17:
 }
 
 //----- (004912F0) --------------------------------------------------------
-bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *RefX1, int *RefY1, int *RefX2, int *RefY2)
+bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int RefX1, int RefY1, int RefX2, int RefY2)
 {
-  int *v7; // edx
+  int v7; // edx
   RGE_Map *v8; // ebp
   int v9; // ebx
-  int *v10; // eax
-  int *v11; // eax
+  int v10; // eax
+  int v11; // eax
   int v12; // eax
   unsigned int v13; // edi
   int v14; // esi
@@ -160145,14 +160146,14 @@ bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *
   bool result; // eax
   RGE_Map *v26; // ecx
   UMV_Offset_Point **v27; // eax
-  char *v28; // ebp
+  int v28; // ebp
   UMV_Offset_Point *v29; // eax
-  int *v30; // edi
+  int v30; // edi
   int v31; // ecx
   int v32; // esi
   UMV_Offset_Point *v33; // edx
   int v34; // ecx
-  char *v35; // ebx
+  int v35; // ebx
   int v36; // ecx
   int v37; // esi
   UMV_Offset_Point *v38; // edx
@@ -160161,7 +160162,7 @@ bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *
   int v41; // esi
   UMV_Offset_Point *v42; // edx
   int v43; // ecx
-  char *v44; // edi
+  int v44; // edi
   int v45; // ecx
   int v46; // esi
   UMV_Offset_Point *v47; // edx
@@ -160173,7 +160174,7 @@ bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *
   int v53; // ecx
   _BOOL1 v54; // zf
   int v55; // ebx
-  char *v56; // edx
+  int v56; // edx
   int v57; // ecx
   int v58; // edi
   UMV_Offset_Point *v59; // esi
@@ -160188,8 +160189,8 @@ bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *
   unsigned int v69; // [esp+18h] [ebp-14h]
   int v70; // [esp+18h] [ebp-14h]
   int v71; // [esp+1Ch] [ebp-10h]
-  char *v72; // [esp+20h] [ebp-Ch]
-  char *v73; // [esp+24h] [ebp-8h]
+  int v72; // [esp+20h] [ebp-Ch]
+  int v73; // [esp+24h] [ebp-8h]
   int v74; // [esp+28h] [ebp-4h]
   int *RefX1a; // [esp+38h] [ebp+Ch]
   int *RefX2a; // [esp+40h] [ebp+14h]
@@ -160200,32 +160201,26 @@ bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *
   v9 = 0;
   v68 = 0;
   v71 = 0;
-  if ( (int)RefX1 > (int)RefX2 )
+  if ( RefX1 > RefX2 )
   {
     v10 = RefX1;
     v7 = RefX2;
     RefX1 = RefX2;
     RefX2 = v10;
   }
-  if ( (int)RefY1 > (int)RefY2 )
+  if ( RefY1 > RefY2 )
   {
     v11 = RefY1;
     RefY1 = RefY2;
     RefY2 = v11;
   }
-  if ( (int)v7 >= this->map_width
-    || (int)RefY1 >= this->map_height
-    || (int)RefX2 < 0
-    || (int)RefY2 < 0
-    || v7 == RefX2 && RefY1 == RefY2 )
-  {
+  if ( v7 >= this->map_width || RefY1 >= this->map_height || RefX2 < 0 || RefY2 < 0 || v7 == RefX2 && RefY1 == RefY2 )
     return 0;
-  }
-  LOBYTE(v69) = x1 - (_BYTE)v7;
-  BYTE1(v69) = y1 - (_BYTE)RefY1;
-  BYTE2(v69) = (_BYTE)RefX2 - x1;
+  LOBYTE(v69) = x1 - v7;
+  BYTE1(v69) = y1 - RefY1;
+  BYTE2(v69) = RefX2 - x1;
   v12 = this->UMV_Data_List_Size;
-  HIBYTE(v69) = (_BYTE)RefY2 - y1;
+  HIBYTE(v69) = RefY2 - y1;
   v13 = v69;
   if ( v12 <= 0 || (v14 = this->UMV_Data_List_Used, v15 = 0, v14 <= 0) )
   {
@@ -160285,43 +160280,43 @@ LABEL_17:
     {
       v68 = 1;
     }
-    else if ( (char *)RefX2 - (char *)v7 == 1 )
+    else if ( RefX2 - v7 == 1 )
     {
       v68 = 2;
     }
-    else if ( (char *)RefX2 - (char *)v7 + 1 > 2 )
+    else if ( RefX2 - v7 + 1 > 2 )
     {
-      v68 = ((char *)RefX2 - (char *)v7 + 2) >> 1;
+      v68 = (RefX2 - v7 + 2) >> 1;
     }
     if ( RefY2 == RefY1 )
     {
       v9 = v68;
       v71 = 1;
     }
-    else if ( (char *)RefY2 - (char *)RefY1 == 1 )
+    else if ( RefY2 - RefY1 == 1 )
     {
       v71 = 2;
       v9 = 2 * v68;
     }
-    else if ( (char *)RefY2 - (char *)RefY1 + 1 > 2 )
+    else if ( RefY2 - RefY1 + 1 > 2 )
     {
-      v71 = ((char *)RefY2 - (char *)RefY1 + 2) >> 1;
+      v71 = (RefY2 - RefY1 + 2) >> 1;
       v9 = 2 * (v68 + v71) - 4;
     }
-    v28 = (char *)RefY1 - y1;
+    v28 = RefY1 - y1;
     this->UMV_Data_Points[this->UMV_Data_List_Used] = (UMV_Offset_Point *)operator_new(8 * v9 + 16);
     v29 = this->UMV_Data_Points[this->UMV_Data_List_Used];
     v29->Xoffset = 0;
     v29->Yoffset = v9 + 1;
-    v72 = (char *)RefX1 - x1;
-    if ( (RefX1 != (int *)x1 || v28) && v29 && v9 + 1 > 0 )
+    v72 = RefX1 - x1;
+    if ( (RefX1 != x1 || v28) && v29 && v9 + 1 > 0 )
     {
-      v29[1].Xoffset = (int)RefX1 - x1;
-      v29[1].Yoffset = (int)v28;
+      v29[1].Xoffset = RefX1 - x1;
+      v29[1].Yoffset = v28;
       v29->Xoffset = 1;
     }
     v30 = RefX2;
-    RefX2a = (int *)((char *)RefX2 - x1);
+    RefX2a = (int *)(RefX2 - x1);
     if ( RefX2a || v28 )
     {
       if ( v29 )
@@ -160335,13 +160330,13 @@ LABEL_17:
 LABEL_58:
             v34 = v31 + 1;
             v29[v34].Xoffset = (int)RefX2a;
-            v29[v34].Yoffset = (int)v28;
+            v29[v34].Yoffset = v28;
             v29->Xoffset = v34;
           }
           else
           {
             v33 = v29 + 1;
-            while ( (int *)v33->Xoffset != RefX2a || (char *)v33->Yoffset != v28 )
+            while ( (int *)v33->Xoffset != RefX2a || v33->Yoffset != v28 )
             {
               ++v32;
               ++v33;
@@ -160352,7 +160347,7 @@ LABEL_58:
         }
       }
     }
-    v35 = (char *)RefY2 - y1;
+    v35 = RefY2 - y1;
     if ( v72 || v35 )
     {
       if ( v29 )
@@ -160365,24 +160360,24 @@ LABEL_58:
           {
 LABEL_69:
             v39 = v36 + 1;
-            v29[v39].Xoffset = (int)v72;
-            v29[v39].Yoffset = (int)v35;
+            v29[v39].Xoffset = v72;
+            v29[v39].Yoffset = v35;
             v29->Xoffset = v39;
           }
           else
           {
             v38 = v29 + 1;
-            while ( (char *)v38->Xoffset != v72 || (char *)v38->Yoffset != v35 )
+            while ( v38->Xoffset != v72 || v38->Yoffset != v35 )
             {
               ++v37;
               ++v38;
               if ( v37 > v36 )
               {
-                v28 = (char *)RefY1 - y1;
+                v28 = RefY1 - y1;
                 goto LABEL_69;
               }
             }
-            v28 = (char *)RefY1 - y1;
+            v28 = RefY1 - y1;
           }
         }
       }
@@ -160400,23 +160395,23 @@ LABEL_69:
 LABEL_81:
             v43 = v40 + 1;
             v29[v43].Xoffset = (int)RefX2a;
-            v29[v43].Yoffset = (int)v35;
+            v29[v43].Yoffset = v35;
             v29->Xoffset = v43;
           }
           else
           {
             v42 = v29 + 1;
-            while ( (int *)v42->Xoffset != RefX2a || (char *)v42->Yoffset != v35 )
+            while ( (int *)v42->Xoffset != RefX2a || v42->Yoffset != v35 )
             {
               ++v41;
               ++v42;
               if ( v41 > v40 )
               {
-                v28 = (char *)RefY1 - y1;
+                v28 = RefY1 - y1;
                 goto LABEL_81;
               }
             }
-            v28 = (char *)RefY1 - y1;
+            v28 = RefY1 - y1;
           }
         }
       }
@@ -160424,11 +160419,11 @@ LABEL_81:
     if ( v68 > 2 && v68 - 2 >= 1 )
     {
       v70 = 2;
-      v73 = (char *)v30 - 2;
+      v73 = v30 - 2;
       v74 = v68 - 2;
       do
       {
-        v44 = (char *)RefX1 + v70 - x1;
+        v44 = RefX1 + v70 - x1;
         if ( v44 || v28 )
         {
           if ( v29 )
@@ -160441,14 +160436,14 @@ LABEL_81:
               {
 LABEL_95:
                 v48 = v45 + 1;
-                v29[v48].Xoffset = (int)v44;
-                v29[v48].Yoffset = (int)v28;
+                v29[v48].Xoffset = v44;
+                v29[v48].Yoffset = v28;
                 v29->Xoffset = v48;
               }
               else
               {
                 v47 = v29 + 1;
-                while ( (char *)v47->Xoffset != v44 || (char *)v47->Yoffset != v28 )
+                while ( v47->Xoffset != v44 || v47->Yoffset != v28 )
                 {
                   ++v46;
                   ++v47;
@@ -160462,8 +160457,8 @@ LABEL_95:
         v49 = 1;
         if ( v71 > 1 )
         {
-          v50 = (int)&v73[-x1];
-          if ( v73 != (char *)x1 || v35 )
+          v50 = v73 - x1;
+          if ( v73 != x1 || v35 )
           {
             if ( v29 )
             {
@@ -160475,13 +160470,13 @@ LABEL_95:
 LABEL_106:
                   v53 = v51 + 1;
                   v29[v53].Xoffset = v50;
-                  v29[v53].Yoffset = (int)v35;
+                  v29[v53].Yoffset = v35;
                   v29->Xoffset = v53;
                 }
                 else
                 {
                   v52 = v29 + 1;
-                  while ( v52->Xoffset != v50 || (char *)v52->Yoffset != v35 )
+                  while ( v52->Xoffset != v50 || v52->Yoffset != v35 )
                   {
                     ++v49;
                     ++v52;
@@ -160504,10 +160499,10 @@ LABEL_106:
     {
       v55 = 2;
       RefX1a = (int *)(v71 - 2);
-      RefY2a = (int *)((char *)RefY2 - 2);
+      RefY2a = (int *)(RefY2 - 2);
       do
       {
-        v56 = (char *)RefY1 + v55 - y1;
+        v56 = RefY1 + v55 - y1;
         if ( v72 || v56 )
         {
           if ( v29 )
@@ -160520,14 +160515,14 @@ LABEL_106:
               {
 LABEL_120:
                 v60 = v57 + 1;
-                v29[v60].Xoffset = (int)v72;
-                v29[v60].Yoffset = (int)v56;
+                v29[v60].Xoffset = v72;
+                v29[v60].Yoffset = v56;
                 v29->Xoffset = v60;
               }
               else
               {
                 v59 = v29 + 1;
-                while ( (char *)v59->Xoffset != v72 || (char *)v59->Yoffset != v56 )
+                while ( v59->Xoffset != v72 || v59->Yoffset != v56 )
                 {
                   ++v58;
                   ++v59;
@@ -201610,7 +201605,7 @@ int __thiscall RGE_Player::select_object(RGE_Player *player, RGE_Static_Object *
     {
       v6 = unit->vfptr->get_next_selected_group(unit, 0);
       play_sounda = v6;
-      v11 = RGE_Static_Object::get_group_number_mask(v6);
+      v11 = get_group_number_mask(v6);
       unita = -1;
       if ( RGE_Static_Object::inLockedFormation(unit) )
         unita = unit->mGroupID;
@@ -201877,7 +201872,7 @@ int __thiscall RGE_Player::group_objects(RGE_Player *this, int id)
 
   if ( !this->sel_count )
     return 0;
-  v4 = RGE_Static_Object::get_group_number_mask(id);
+  v4 = get_group_number_mask(id);
   v5 = this->objects;
   for ( i = 0; i < v5->Number_of_objects; ++i )
   {
@@ -201933,7 +201928,7 @@ int __thiscall RGE_Player::select_group(RGE_Player *this, int id)
   unit = 0;
   v15 = 0;
   v17 = 1;
-  v19 = RGE_Static_Object::get_group_number_mask(id);
+  v19 = get_group_number_mask(id);
   v4 = this->objects;
   v5 = 0;
   v18 = 0;
@@ -302855,7 +302850,7 @@ int __thiscall RGE_Static_Object::garrisoned_count(RGE_Static_Object *this)
 }
 
 //----- (00552EB0) --------------------------------------------------------
-int __fastcall RGE_Static_Object::get_group_number_mask(int group_num)
+int __fastcall get_group_number_mask(int group_num)
 {
   int result; // eax
 
@@ -306008,11 +306003,11 @@ double __thiscall TRIBE_Building_Object::teleport(TRIBE_Building_Object *this, f
   int v7; // ebx
   TRIBE_Master_Building_Object *v8; // edi
   int v9; // ebp
-  int *v10; // edi
+  int v10; // edi
   float v11; // [esp+8h] [ebp-4h]
-  int *xa; // [esp+10h] [ebp+4h]
-  int *ya; // [esp+14h] [ebp+8h]
-  int *za; // [esp+18h] [ebp+Ch]
+  int xa; // [esp+10h] [ebp+4h]
+  int ya; // [esp+14h] [ebp+8h]
+  int za; // [esp+18h] [ebp+Ch]
 
   if ( this->tile && !this->linked_owner )
   {
@@ -306032,11 +306027,11 @@ double __thiscall TRIBE_Building_Object::teleport(TRIBE_Building_Object *this, f
       v7 = (__int64)this->world_x;
       v8 = this->master_obj;
       v9 = (__int64)this->world_y;
-      xa = (int *)(__int64)(this->world_x - v8->radius_x);
-      ya = (int *)(__int64)(this->world_y - v8->radius_y);
-      za = (int *)(__int64)(this->world_x + v8->radius_x - 0.0099999998);
-      v10 = (int *)(__int64)(v8->radius_y + this->world_y - 0.0099999998);
-      RGE_Map::set_map_area_reference(this->owner->world->map, v7, v9, (int)xa, (int)ya, (int)za, (int)v10);
+      xa = (__int64)(this->world_x - v8->radius_x);
+      ya = (__int64)(this->world_y - v8->radius_y);
+      za = (__int64)(this->world_x + v8->radius_x - 0.0099999998);
+      v10 = (__int64)(v8->radius_y + this->world_y - 0.0099999998);
+      RGE_Map::set_map_area_reference(this->owner->world->map, v7, v9, xa, ya, za, v10);
       this->Multi_Unified_Points = RGE_Map::get_UMV_data_index(this->owner->world->map, v7, v9, xa, ya, za, v10);
       v11 = result;
       result = v11;
@@ -309913,7 +309908,7 @@ unsigned __int8 __thiscall TRIBE_Combat_Object::attack3(TRIBE_Combat_Object *thi
   int v13; // eax
   unsigned __int8 v14; // cl
   TRIBE_Player *v15; // ecx
-  int v16; // eax
+  TRIBE_Combat_Object *v16; // eax
   int v17; // ebx
   TRIBE_Master_Combat_Object *v18; // ebp
   double v19; // st7
@@ -309991,17 +309986,17 @@ LABEL_29:
     v15 = target->owner;
     if ( v15->id > 0 )
     {
-      v16 = ((int (__thiscall *)(TRIBE_Player *, int, _DWORD, _DWORD, _DWORD, _DWORD))v15->vfptr->make_new_object)(
-              v15,
-              112,
-              LODWORD(this->world_x),
-              LODWORD(this->world_y),
-              LODWORD(this->world_z),
-              0);
+      v16 = (TRIBE_Combat_Object *)((int (__thiscall *)(TRIBE_Player *, int, _DWORD, _DWORD, _DWORD, _DWORD))v15->vfptr->make_new_object)(
+                                     v15,
+                                     112,
+                                     LODWORD(this->world_x),
+                                     LODWORD(this->world_y),
+                                     LODWORD(this->world_z),
+                                     0);
       if ( v16 )
       {
         if ( this->master_obj->object_group == 36 )
-          *(float *)(v16 + 84) = *(float *)(v16 + 84) + *(float *)(v16 + 84);
+          v16->attribute_amount_held = v16->attribute_amount_held + v16->attribute_amount_held;
       }
     }
     v17 = offset_x;

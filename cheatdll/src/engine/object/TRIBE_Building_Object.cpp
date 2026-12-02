@@ -1224,6 +1224,178 @@ int __fastcall TRIBE_Building_Object__production_queue_status_new(TRIBE_Building
     return 1;                                                          // asm 0x557B78
 }
 
+// ----------------------------------------------------------------------------
+// BD3'a batch (2026-12-02): teleport / cancel_build / check.
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::teleport. Original: @ 0x00557040
+// [0x557040, 0x5571AF), DOUBLE __thiscall + 3 stack args (retn 0Ch),
+// idb :3950 (the rule-h double-return). Caller: TRIBE_Building_Object::update.
+// THE X87 DANCE: the base Combat teleport's double result is side-stored as
+// m32 (fst var_4, unconditional); the no-tile / linked-owner paths return the
+// UNROUNDED st0 passthrough, while the work path returns the m32-ROUNDED
+// reload (fld var_4) - two precisions per path, both replicated. THE PRECISE
+// BRACKET: the fp:fast build elided the (float) narrowing (the 53-bit QWORD
+// reload) and contracted the (double) chains to subss - the bracket restores
+// the m32 round and the 53-bit chains.
+// ----------------------------------------------------------------------------
+#pragma float_control(precise, on, push)
+double __fastcall TRIBE_Building_Object__teleport_new(TRIBE_Building_Object* this_, DWORD dummy,
+    float x, float y, float z)
+{
+    if (this_->tile != 0 && this_->linked_owner == 0)                  // asm 0x557045-0x557054 (tile@40; linked_owner@476)
+    {
+        RGE_Map__clear_map_area_reference(this_->owner->world->map,   // asm 0x557056-0x5570A1 (master@20; the OLD-position footprint cleared BEFORE the move)
+            (int)((double)this_->world_x - (double)this_->master_obj->radius_x),
+            (int)((double)this_->world_y - (double)this_->master_obj->radius_y),
+            (int)((double)this_->world_x + (double)this_->master_obj->radius_x - 0.01f),
+            (int)((double)this_->master_obj->radius_y + (double)this_->world_y - 0.01f));
+    }
+    // THE BASE RESULT: the original materializes it DIRECTLY as the 24-bit
+    // float (fst DWORD var_4 - the single 80->24 round). The C-form below
+    // captures it as the double first (the 80->53->24 double-round) - the
+    // documented deviation (the MSVC long double = double; the direct store
+    // inexpressible; the hazard ~2^-29 per call).
+    double base_result = RGE_Combat_Object__teleport((RGE_Combat_Object *)this_, x, y, z);   // asm 0x5570B7 (the double-return base @0x4461E0; routes)
+    float volatile var_4 = (float)base_result;                     // asm 0x5570BF (fst DWORD var_4 - the m32 side-store, st0 preserved; the volatile pins the direct 80->24 round - the fp:fast copy-prop elided it into the 80->53->24 double-round)
+    if (this_->tile == 0 || this_->linked_owner != 0)              // asm 0x5570C3-0x5570D3 (the tile/linked RE-READS - the base call may modify them)
+        return base_result;                                        // asm loc_5571AC (the epilogue; the st0 = the base result - the caller reads st0 as the double)
+    int cx_tile = (int)this_->world_x;                                 // asm 0x5570DB-0x5570E0 (world_x @72)
+    int cy_tile = (int)this_->world_y;                                 // asm 0x5570E5-0x5570EA (world_y @76)
+    int x1 = (int)((double)this_->world_x - (double)this_->master_obj->radius_x);             // asm 0x5570EF-0x5570FA (radius_x @60)
+    int y1 = (int)((double)this_->world_y - (double)this_->master_obj->radius_y);             // asm 0x5570FF-0x557105 (radius_y @64)
+    int x2 = (int)((double)this_->world_x + (double)this_->master_obj->radius_x - (double)0.01f);     // asm 0x557109-0x557118 (fsub flt_654978 = the widened 0.01f bits - the floor trick on the inclusive upper edge)
+    int y2 = (int)((double)this_->master_obj->radius_y + (double)this_->world_y - (double)0.01f);     // asm 0x557123-0x557133
+    RGE_Map__set_map_area_reference(this_->owner->world->map, cx_tile, cy_tile, x1, y1, x2, y2);   // asm 0x557146-0x55715B (map@+0x34; the bool result discarded per the asm)
+    // THE GET_UMV PROTOTYPE (the IDB corrected per the IR, the 2026-12-02 regen):
+    // the args 4-7 = the four corner tile ints (the asm pushes the ftol values;
+    // the callee returns the UMV index byte in al - no pointer derefs).
+    this_->Multi_Unified_Points = RGE_Map__get_UMV_data_index(this_->owner->world->map,
+        cx_tile, cy_tile, x1, y1, x2, y2);                         // asm 0x557169-0x557180 (mov [esi+16Ch],al = +364; the four corner tile ints)
+    this_->Large_Object_Radius = (unsigned __int8)(int)(((double)this_->master_obj->radius_x
+        + (double)this_->master_obj->radius_y) * 0.5 + 0.5);           // asm 0x557186-0x5571A5 (+365; const_f_half fmul + fadd)
+    return (double)var_4;                                              // asm 0x5571A0-0x5571AC (fld DWORD var_4 - the 24-bit ROUNDED reload; the caller reads st0 as the double)
+}
+#pragma float_control(pop)
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::cancel_build. Original: @ 0x00556270
+// [0x556270, 0x5563DC), void __thiscall (retn 0), idb :3936.
+// The refund-fraction ladder (the X87 masks: the 1h C0-only on hp vs 1.0,
+// the 41h on the fraction clamp / the hp / the fraction zero-check), the
+// build-inventory take-back (the 6-byte Attribute_Cost records), the sleep
+// teardown, hp = 0, the desolid destroy, the owner cancelBuild notification
+// (the PLAYER vtbl slot 92 = +0x170). THE PRECISE BRACKET: the fp:fast build
+// transformed the X87_LE_NAN clamp into minss (the NaN -> 1.0 clamp, where
+// the original's test ah,41h skips on NaN and leaves the NaN fraction for
+// the zero-check skip) - the bracket restores the comparison forms.
+// ----------------------------------------------------------------------------
+#pragma float_control(precise, on, push)
+void __fastcall TRIBE_Building_Object__cancel_build_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);   // asm 0x556276-0x556278
+    if ((this_->selected & 1) != 0)                                    // asm 0x55627D-0x556281 (selected@70; test byte [esi+46h],1)
+        RGE_Player__unselect_one_object((RGE_Player *)this_->owner, (RGE_Static_Object *)this_);   // asm 0x556283-0x556287 (:2619; the TRIBE_Player/RGE_Player boundary cast)
+    float fraction = 0.0f;                                             // asm loc_556301 (object_state >= 2 -> 0.0; cmp/jnb = the u8 unsigned)
+    if (this_->object_state < 2
+        && !X87_LT_NAN(this_->hp, 1.0f))                               // asm 0x556292-0x5562A0 (fld hp@60; fcomp const_f_one; test ah,1 = the C0-only {<, NaN} - the update_new drain precedent)
+    {
+        fraction = (float)(((double)this_->master_obj->build_pts_required - (double)this_->build_pts)
+            / (double)this_->master_obj->build_pts_required);          // asm 0x5562A2-0x5562C4 (fild pts@398; fld st; fsub build_pts@560; fdiv st,st(1); fstp m32 - the ONE store-round; the 53-bit difference divides UNROUNDED)
+        if (!X87_LE_NAN(fraction, 1.0f))                               // asm 0x5562C8-0x5562D3 (test ah,41h; jnz skips the clamp)
+            fraction = 1.0f;                                           // asm 0x5562D5
+    }
+    // THE DESOLID OVERRIDE + THE TAKE-BACK: the original's sequential form -
+    // the override sets fraction = 1.0, then the fraction > 0 gates the
+    // take-back (the asm: loc_5562DD var_8 = 1.0 -> jmp loc_55631C; the
+    // loc_55630B fraction <= 0 check -> loc_55636B skip).
+    if (this_->desolid_flag != 0 && this_->hp > 0.0f)                  // asm 0x5562DD-0x5562FF ([esi+235h] = 565; the hp > 0 = test ah,41h; jnz -> loc_55630B)
+        fraction = 1.0f;                                               // asm 0x5562F7
+    if (!X87_LE_NAN(fraction, 0.0f))                                   // asm 0x55630B-0x55631A (fld fraction; fcomp const_f_zero; test ah,41h; jnz -> loc_55636B skip)
+    {
+        for (size_t i = 0; i < _countof(this_->master_obj->build_inventory); ++i)   // asm 0x556320-0x556367 (edi = 0,6,12; cmp 12h - the 6-byte Attribute_Cost records, the declared [3])
+        {
+            __int16 attr_type = this_->master_obj->build_inventory[i].type;   // asm 0x556323-0x55632B (+380+i*6; test dx,dx; jl = the SIGNED < 0 skips)
+            if (attr_type >= 0 && this_->master_obj->build_inventory[i].flag != 0)   // asm 0x556330-0x556339 (the u8 flag @+4 = 384)
+            {
+                float refund = (float)this_->master_obj->build_inventory[i].amount * fraction;   // asm 0x55633B-0x556357 (fild amount; fmul fraction; fstp m32 - the arg)
+                TRIBE_Player* owner = this_->owner;
+                owner->vfptr->add_attribute_num(owner, attr_type, refund, 0);   // asm 0x55634E-0x55635B (slot 32 = +0x80; the reserved-slot staging)
+            }
+        }
+    }
+    if (this_->semi_asleep != 0)                                       // asm 0x55636B-0x556373 (+0x265 = 613)
+    {
+        this_->semi_asleep = 0;                                        // asm 0x556379
+        RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);   // asm 0x556375-0x556380
+        RGE_Visible_Object_Updator__RemoveObject(this_->owner->visible_object_updator,
+            (RGE_Combat_Object *)this_);                               // asm 0x556385-0x55638F (owner+0x94)
+    }
+    unsigned __int8 old_state = this_->object_state;                   // asm 0x556394
+    this_->hp = 0.0f;                                                  // asm 0x556397-0x55639E (+0x3C = 60 - the construction progress)
+    if (old_state < 2 && this_->desolid_flag != 0)                     // asm 0x55639E-0x5563AA (cmp al,2; jnb skips; [esi+235h]; jz skips)
+        this_->vfptr->destroy_obj(this_);                              // asm 0x5563AC-0x5563B0 (slot 56 = +0xE0 - destroy_obj, the vtbl walk member)
+    this_->owner->vfptr->cancelBuild(this_->owner, 6, -1, 0,
+        this_->world_x, this_->world_y, this_->unique_build_id, -1);   // asm 0x5563B6-0x5563D2 (the PLAYER vtbl slot 92 = +0x170; unique_build_id@616)
+}
+#pragma float_control(pop)
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::check. Original: @ 0x00555F80
+// [0x555F80, 0x55612F), int __thiscall + 1 stack arg (retn 4), idb :3933.
+// The 8-direction gate-partner locator: for each of the 8 surrounding tiles,
+// find the same-owner gate/building and compact it into checks[]. THE .C's
+// TAIL MERGES THE TWO COUNTERS INTO ONE NAME (v5/v13) - the asm keeps them
+// separate (var_20 = the slot index, var_C = the found count) - the asm
+// decoded as the authority. Caller: TRIBE_Building_Object::connect (unowned,
+// routes).
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__check_new(TRIBE_Building_Object* this_, DWORD dummy,
+    TRIBE_Building_Object** checks)
+{
+    RGE_Map* map = this_->owner->world->map;                           // asm 0x555F8D-0x555F99 (owner@24, world@140, map@+0x34)
+    __int16 x_tile = (__int16)(int)this_->world_x;                     // asm 0x555F90-0x555FAA (fld world_x@72; __ftol; the ftol = int, the 16-bit low-word tests)
+    __int16 y_tile = (__int16)(int)this_->world_y;                     // asm 0x555FA5-0x555FC7 (fld world_y@76; __ftol)
+    __int16 width1 = map->map_width - 1;                               // asm 0x555FB3-0x555FB6 (map_width@+8, the i16)
+    __int16 height1 = map->map_height - 1;                             // asm 0x555FB7-0x555FBF (map_height@+0xC)
+    int found = 0;                                                     // asm var_C
+    for (int slot = 0; slot < 8; ++slot)                               // asm 0x556116-0x55611E (the checks[] pointer param: no declared dimension, the asm literal 8 stands)
+    {
+        checks[slot] = 0;                                              // asm 0x555FDF-0x555FED
+        __int16 cx = x_tile;
+        __int16 cy = y_tile;
+        switch (slot)                                                  // asm 0x555FEF (jmp ds:off_556134[ecx*4] - the 8-case jump table; the ja default = unreachable, slot < 8)
+        {
+        case 0: cx = x_tile; cy = y_tile - 1; break;                   // asm loc_555FF6
+        case 1: cx = x_tile; cy = y_tile; break;                       // asm loc_555FFD
+        case 2: cx = x_tile - 1; cy = y_tile; break;                   // asm loc_556001
+        case 3: cx = x_tile + 1; cy = y_tile; break;                   // asm loc_556008
+        case 4: cx = x_tile - 1; cy = y_tile - 1; break;               // asm loc_55600F
+        case 5: cx = x_tile + 1; cy = y_tile - 1; break;               // asm loc_556017
+        case 6: cx = x_tile - 1; cy = y_tile + 1; break;               // asm loc_55601F
+        case 7: cx = x_tile + 1; cy = y_tile + 1; break;               // asm loc_556024
+        default: break;
+        }
+        if (cx >= 0 && cx <= width1 && cy >= 0 && cy <= height1)        // asm 0x55602A-0x55604A (the 16-bit signed tests: test bx/bp; cmp vs width1/height1)
+        {
+            RGE_Tile* tile = &map->map_row_offset[cy][cx];              // asm 0x556076-0x556085 ([map+0xBF18] = map_row_offset; row_offset[cy] + cx*32 - the 32-byte tile stride)
+            RGE_Static_Object* hit = RGE_Map__OL_Find_by_master_id(map, tile,
+                this_->master_obj->id, -1.0f, -1.0f, 0, 0, 0);          // asm 0x556050-0x55608D (the prototype: theTile, id, x, y, certain_state, object_state, zone_obj)
+            if (hit == 0 && this_->master_obj->id == 117)               // asm 0x556091-0x55609D (id@24; 117 = the gate-pair master - the registry candidate)
+                hit = RGE_Map__OL_Find_by_group(map, tile, 8);          // asm 0x55609F-0x5560B1 (group 8 = GATE, the registry)
+            else if (hit == 0 && this_->master_obj->object_group == 8)   // asm 0x5560B8-0x5560CF (the group @30)
+                hit = RGE_Map__OL_Find_by_master_id(map, tile, 117, -1.0f, -1.0f, 0, 0, 0);   // asm 0x5560C3-0x5560E1 (the partner lookup)
+            if (hit != 0 && hit->owner == this_->owner)                 // asm 0x5560EA-0x5560F4 (the ownership gate)
+            {
+                checks[slot] = (TRIBE_Building_Object *)hit;            // asm 0x5560F6-0x5560FE (checks[slot], NOT the compacted index - the gaps keep their slots; the idb->class result cast)
+                ++found;                                                // asm 0x556101-0x556106
+            }
+        }
+    }
+    return found;                                                       // asm 0x556124 (var_C)
+}
+
 void install_TRIBE_Building_Object()
 {
     setHook((void*)0x005531A0, TRIBE_Building_Object__TRIBE_Building_Object_new);
@@ -1259,4 +1431,8 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x005577F0, TRIBE_Building_Object__empty_production_queue_new);
     setHook((void*)0x005578C0, TRIBE_Building_Object__update_production_queue_new);
     setHook((void*)0x00557B20, TRIBE_Building_Object__production_queue_status_new);
+    // BD3'a batch (2026-12-02): teleport / cancel_build / check.
+    setHook((void*)0x00557040, TRIBE_Building_Object__teleport_new);
+    setHook((void*)0x00556270, TRIBE_Building_Object__cancel_build_new);
+    setHook((void*)0x00555F80, TRIBE_Building_Object__check_new);
 }

@@ -9574,3 +9574,97 @@ rounds).
   ADDITION: attributes[212] = the air-units regen knob (the mod's config
   attribute - 0 = the vanilla behavior). IN-GAME owed: the air units
   with attributes[212] > 0 must regen +1hp per [212] seconds.
+
+## SESSION (2026-12-02, part 2): THE TELEPORT DESYNC HUNT; BD1'/BD2'/BD3'a SHIPPED; THE BUILDING TIER OPENED
+
+- THE BUILDING RUNTIME TIER OPENED (the decode-then-convert route, 4b).
+  THE RECON CORRECTIONS: the tier FULLY exported (idb_functions.h:3905+,
+  76 runtime + 22 master constants, 1:1 with the .lst procs, 0 address
+  mismatches; the early "ZERO constants" claim = the broken grep pattern
+  - the known-positive-control discipline born, the template gate); the
+  runtime vftable = .rdata:00663110, 258 slots (the state's 259 = the
+  miscount; the slot 0 = the scalar delete thunk, setup appended last);
+  the master side 22/22 owned (the pre-existing
+  TRIBE_Master_Building_Object.cpp, the bldg_heal_rate + the terrain-
+  carbon patches folded).
+- THE TELEPORT DESYNC (the owner-reported; FIXED, the owner-confirmed):
+  three stacked causes in TRIBE_Building_Object__teleport_new:
+  (1) THE DROPPED CLEAR BLOCK - the transcription omitted the ENTIRE
+      opening clear_map_area_reference block (the old footprint's map
+      refs never cleared; the clear runs BEFORE the base teleport);
+  (2) THE DROPPED POST-CALL GATES - the tile/linked re-reads after the
+      base call (the base can modify them) gating the entire footprint
+      work; the rollback edit silently dropped them;
+  (3) THE UMV PROTOTYPE MIS-TYPE - the idb :1957 typed the args 4-7
+      `int *`, the asm pushes the four ftol ints (the corner tile
+      coords), the callee returns the index byte in al with no derefs -
+      the IR filed, the owner corrected the IDB, the 16:37 regen landed,
+      the body rebinds to the corrected constant (the interim
+      value-correct thunk removed).
+  THE CONSTANT REGRESSION (fixed): the hex-float 0x1.47ae147ae147bp-7 =
+  the DOUBLE-0.01 (0.010000000000000000208...), the original = the FLOAT
+  flt_654978 (0x3C23D70A = 0.009999999776482582...) - the two straddle
+  the real 0.01 (2.235e-10 apart); the plain 0.01f source folds to the
+  widened float 0x3F847AE140000000 = the original's exact operand; the
+  hex-float reverted (the pool = DQ 03f847ae140000000r ✓).
+  THE PRECISION MODEL (the .lst-grounded): the base result materializes
+  24-bit at the capture (fst DWORD var_4 - the volatile pin; the fp:fast
+  copy-prop elided the round into a 53-bit return), the early paths =
+  the st0 passthrough (the unrounded), the work path = the 24-bit reload
+  - the original's per-path precisions replicated; the declared double
+  return caps the caller-effective at 53 bits for both (the original's
+  callers read st0 as the double too).
+- THE CANCEL_BUILD DESYNC (FIXED, the owner-confirmed): the .c-unreliability
+  override invoked (the owner: ".c might be unreliable"); the .lst-only static
+  re-verified CLEAN (the fraction ladder, the take-back, the masks 1h/
+  41h x3, the tail order, the arithmetic bit-level identical, the
+  minss-with-the-NaN-preserving-operand-order under the precise bracket).
+  THE ROOT CAUSE (the owner-directed catch): the desolid-override path
+  (desolid != 0 && hp > 0 -> fraction = 1.0) SKIPPED the take-back loop
+  (the if/else-else structure put the take-back in the else, unreachable
+  when the override fires). THE FIX: the flat sequential form - the
+  desolid override sets fraction = 1.0, then the independent
+  `if (!X87_LE_NAN(fraction, 0.0f))` gate runs the take-back (fraction >
+  0 -> the take-back; <= 0 -> skip) - matching the original's sequential
+  flow (the asm: loc_5562DD var_8 = 1.0 -> jmp loc_55631C the take-back;
+  loc_55630B fraction <= 0 -> loc_55636B skip). IN-GAME: the owner
+  confirmed the desync fixed. THE LESSON: the if/else-else restructure
+  of the asm's sequential gates silently skips the downstream block when
+  the overriding condition fires - the flat sequential form = the
+  faithful transcription (the statement-census gate catches the missing
+  path; the join-inbound gate catches the wrong target).
+- THE OWNER DIRECTIVES: do not ever inline asm in decompiled code (the
+  BD3'a __asm hybrid rolled back per the directive; the hard constraint
+  10 recorded); the .c disabled for teleport/cancel_build (the
+  override); the no-inline-asm + the pointer-vs-value gate + the
+  statement census recorded in DECOMP_TEMPLATE.md (the companion gates).
+- THE REGEN (16:37): the compile gate 0 errors for the Building TU (all
+  the field names resolved); the hierarchy/census rot sweep = owed (the
+  session item).
+- THE LADDER: the Building runtime 34/76 (the spine 6 + BD1' 16 + BD2' 9
+  + BD3'a 3); the master side 22/22. THE REMAINDER: unload_object (580B
+  - the full join-inbound reconciliation owed before the write),
+  damage (777), save (681), change_ownership (675), setup (1077),
+  setup_read (892), the draw trio (149/124/119 - the shared gate),
+  + the small band. THE GATE DISCIPLINE: the join-inbound
+  reconciliation + the statement census + the pointer-vs-value gate +
+  the grep control per function (the template companion gates).
+
+- NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the Building
+  runtime tier 34/76 (TRIBE_Building_Object.cpp; the master side 22/22
+  closed). THE TELEPORT + CANCEL_BUILD DESYNCS: both FIXED (the owner-
+  confirmed in-game; the teleport = the dropped clear block + the dropped
+  post-call gates + the get_UMV prototype mis-type; the cancel_build =
+  the desolid-override path skipping the take-back - the flat sequential
+  form applied). THE REGEN ROT: the 2026-12-02 16:37 regen - the
+  hierarchy walks + the census anchors re-verify per the rot rule. THE
+  LADDER: unload_object (the join-inbound reconciliation owed),
+  damage, save, change_ownership, setup, setup_read, the draw trio (the
+  shared ally-visibility gate), the small band. PROTOCOL: the approval
+  gate before every write; the join-inbound reconciliation; the
+  statement census; the pointer-vs-value prototype gate; the grep
+  known-positive control; no inline asm (ever); the width diffs + the
+  /Fa censuses + the LINK gate per batch; the DIAG harness only on
+  owner request."

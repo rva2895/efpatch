@@ -246428,7 +246428,7 @@
 .text:004912F0 ; =============== S U B R O U T I N E =======================================
 .text:004912F0
 .text:004912F0
-.text:004912F0 ; bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int *RefX1, int *RefY1, int *RefX2, int *RefY2)
+.text:004912F0 ; bool __thiscall RGE_Map::get_UMV_data_index(RGE_Map *this, int x1, int y1, int RefX1, int RefY1, int RefX2, int RefY2)
 .text:004912F0 RGE_Map__get_UMV_data_index proc near   ; CODE XREF: RGE_Map__set_map_area_reference+175\u2191p
 .text:004912F0                                         ; TRIBE_Building_Object__teleport+13B\u2193p
 .text:004912F0
@@ -298561,6 +298561,8 @@
 .text:004AEEBF                 mov     ebp, [esp+10h+world]
 .text:004AEEC3                 add     esp, 4
 .text:004AEEC6                 mov     [esi+4], eax
+.text:004AEEC9
+.text:004AEEC9 loc_4AEEC9:
 .text:004AEEC9                 mov     byte ptr [esi+14h], 0
 .text:004AEECD                 mov     dword ptr [esi+8], 0
 .text:004AEED4
@@ -335326,7 +335328,7 @@
 .text:004C2E1B                 mov     esi, eax
 .text:004C2E1D                 mov     ecx, esi        ; group_num
 .text:004C2E1F                 mov     [esp+14h+play_sound], esi
-.text:004C2E23                 call    RGE_Static_Object__get_group_number_mask
+.text:004C2E23                 call    get_group_number_mask
 .text:004C2E28                 or      ebp, 0FFFFFFFFh
 .text:004C2E2B                 mov     ecx, edi        ; this
 .text:004C2E2D                 mov     [esp+14h+var_4], eax
@@ -335787,7 +335789,7 @@
 .text:004C31B7                 push    ebx
 .text:004C31B8                 push    ebp
 .text:004C31B9                 push    esi
-.text:004C31BA                 call    RGE_Static_Object__get_group_number_mask
+.text:004C31BA                 call    get_group_number_mask
 .text:004C31BF                 mov     ebx, eax
 .text:004C31C1                 mov     eax, [edi+78h]
 .text:004C31C4                 xor     esi, esi
@@ -335876,7 +335878,7 @@
 .text:004C324D                 mov     [esp+20h+unit], ebp
 .text:004C3251                 mov     [esp+20h+var_18], ebp
 .text:004C3255                 mov     [esp+20h+var_C], 1
-.text:004C325D                 call    RGE_Static_Object__get_group_number_mask
+.text:004C325D                 call    get_group_number_mask
 .text:004C3262                 mov     [esp+20h+var_4], eax
 .text:004C3266                 mov     eax, [esi+78h]
 .text:004C3269                 xor     ecx, ecx
@@ -565785,9 +565787,8 @@
 .text:00552EB0 ; =============== S U B R O U T I N E =======================================
 .text:00552EB0
 .text:00552EB0
-.text:00552EB0 ; int __fastcall RGE_Static_Object::get_group_number_mask(int group_num)
-.text:00552EB0 RGE_Static_Object__get_group_number_mask proc near
-.text:00552EB0                                         ; CODE XREF: RGE_Player__select_object+63\u2191p
+.text:00552EB0 ; int __fastcall get_group_number_mask(int group_num)
+.text:00552EB0 get_group_number_mask proc near         ; CODE XREF: RGE_Player__select_object+63\u2191p
 .text:00552EB0                                         ; RGE_Player__group_objects+1A\u2191p ...
 .text:00552EB0                 test    ecx, ecx
 .text:00552EB2                 jl      short loc_552EC1
@@ -565798,11 +565799,11 @@
 .text:00552EC0                 retn
 .text:00552EC1 ; ---------------------------------------------------------------------------
 .text:00552EC1
-.text:00552EC1 loc_552EC1:                             ; CODE XREF: RGE_Static_Object__get_group_number_mask+2\u2191j
-.text:00552EC1                                         ; RGE_Static_Object__get_group_number_mask+7\u2191j
+.text:00552EC1 loc_552EC1:                             ; CODE XREF: get_group_number_mask+2\u2191j
+.text:00552EC1                                         ; get_group_number_mask+7\u2191j
 .text:00552EC1                 xor     eax, eax
 .text:00552EC3                 retn
-.text:00552EC3 RGE_Static_Object__get_group_number_mask endp
+.text:00552EC3 get_group_number_mask endp
 .text:00552EC3
 .text:00552EC3 ; ---------------------------------------------------------------------------
 .text:00552EC4                 align 10h

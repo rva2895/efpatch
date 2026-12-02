@@ -319,6 +319,25 @@ TRIBE_Building_Object constants" claim died on exactly this - the broken
 pattern matched neither Building nor the known-positive Combat tier; one
 control run would have exposed it before the claim left the room.
 
+COMPANION GATES (the same session's incidents, owner-directed):
+
+- THE STATEMENT CENSUS (the dropped-clear-block class): the .c statement
+  count vs the transcription's statement count, reconciled per function
+  at decode time. TRIBE_Building_Object::teleport_new dropped the ENTIRE
+  opening clear_map_area_reference block while the exits, the joins and
+  the arithmetic all verified - exits + joins + arithmetic can all pass
+  while a whole side-effect block is absent; the census is the only catch.
+- THE POINTER-VS-VALUE PROTOTYPE GATE (the get_UMV class): when the asm's
+  call construction pushes values where the idb prototype declares
+  pointers (or vice versa), that is a prototype mis-type - HARD STOP at
+  the detection point, Information Request, no local re-typed thunks, no
+  casts through the wrong type. Detection: the lea+push = the real
+  addresses; the mov/ftol+push = the values; run the discrimination
+  against a known-positive control before claiming either side. The
+  post-fix discipline: the IR filed → the owner corrects the IDB → the
+  regen → the body rebinds to the corrected constant (the interim
+  value-correct thunk = the documented deviation, removed at the regen).
+
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below
    exactly (rendered compilable per the project's conventions; the original
@@ -351,6 +370,12 @@ control run would have exposed it before the claim left the room.
    file (DECOMP_STATE.md) - is first presented in the conversation and
    applied only after the owner's explicit approval of that specific
    change. One approval per change; approvals are not cumulative.
+10. Do not ever inline asm (`__asm`) in decompiled code. (Owner-directed
+    2026-12-02, after the BD3'a teleport regression attempt.) The
+    x87-state mixing with the compiler's SSE model, the hidden frame
+    assumptions and the unverifiable emission make every C+asm hybrid
+    unreviewable; the precision gaps are surfaced as Information
+    Requests, not papered over with assembly.
 
    STATE-FILE SESSION CONVENTION (owner-directed 2026-11-18): the NEXT
    SESSION paste-prompt blocks in DECOMP_STATE.md are the CLOSED
