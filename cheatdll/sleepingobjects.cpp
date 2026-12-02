@@ -30,67 +30,12 @@ set_sleep:
     }
 }
 
-bool __fastcall TRIBE_Building_Object__gbg_is_regenerating_bldg_new(TRIBE_Building_Object* obj)
-{
-    if (current_loaded_version >= 9)
-    {
-        if (obj->object_state == 2)
-        {
-            switch (obj->master_obj->object_group)
-            {
-            case 6:  //wall
-            case 7:  //farm
-            case 8:  //gate
-            case 9:  //aa turret
-            case 10: //turret
-            case 18: //building
-                return true;
-            default:
-                return false;
-            }
-        }
-        else
-        {
-            return false;
-        }
-    }
-    else
-    {
-        switch (obj->master_obj->id)
-        {
-        case 68:    //food proc cntr
-        case 319:   //animal nursery
-        case 562:   //carbon proc cntr
-        case 323:   //nova proc cntr
-        case 584:   //ore proc cntr
-        case 87:    //troop cntr
-        case 101:   //mech factory
-        case 45:    //shipyard
-        case 104:   //jedi temple
-        case 49:    //hvy wep factory
-        case 317:   //airbase
-        case 82:    //fortress
-        case 103:   //war center
-        case 209:   //research center
-        case 84:    //spaceport
-        case 530:   //tatooine spaceport
-        case 598:   //sentry post
-        case 70:    //prefab shelter
-        case 79:    //light turret
-        case 234:   //medium turret
-        case 235:   //adv turret
-        case 236:   //aa turret
-        case 196:   //adv aa turret
-        case 1001:  //underwater prefab shelter
-        case 335:   //shield generator
-        case 109:   //command center
-        case HARBOR_ID_COMPLETE:
-            return true;
-        default:
-            return false;
-        }
-    }
-}
+// tombstoned 2026-12-03: VERBATIM-ADOPTED into
+// src/engine/object/TRIBE_Building_Object.cpp (the collision-audit rule
+// (iii) - the live full reimplementation; the adoption mapping in the
+// class file header: the version>=9 arm = the mod semantics, the <9
+// switch = the vanilla 26-cmp chain 1:1 + HARBOR_ID_COMPLETE (7353));
+// the setHook below retired with it.
 
 void __stdcall do_sleeping_objects_update(RGE_Player* player)
 {
@@ -138,6 +83,10 @@ void setSleepingObjectsHooks()
     setHook((void*)0x00554C17, on_sleep);
     setHook((void*)0x004C1985, on_player_update_list);
 
-    setHook((void*)0x00554F70, TRIBE_Building_Object__gbg_is_regenerating_bldg_new);
+    // retired 2026-12-03: the gbg_is_regenerating_bldg replacement was
+    // VERBATIM-ADOPTED into src/engine/object/TRIBE_Building_Object.cpp
+    // (the collision-audit rule (iii)); the entry hook is owned by the
+    // engine installer now.
+    //setHook((void*)0x00554F70, TRIBE_Building_Object__gbg_is_regenerating_bldg_new);
 }
 #pragma optimize( "", on )

@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "RGE_Action_Types.h"           // the RGE_ACTION_TYPE registry (the production-queue type gates)
 #include "RGE_Master_Static_Object.h"   // the RGE_MASTER_TYPE registry (the tier gates)
+#include "harbor.h"                     // HARBOR_ID_COMPLETE (the adopted gbg_is_regenerating_bldg body)
+
+extern int current_loaded_version;      // dataload.cpp:14 (the adopted handler's DAT-version gate)
 
 // .rdata vftable of TRIBE_Building_Object (lst :994974)
 static TRIBE_Building_ObjectVtbl* const rge_tribe_building_object_vftable =
@@ -2522,6 +2525,483 @@ void __fastcall TRIBE_Building_Object__notify_of_relation_new(
     }
 }
 
+// ---------------------------------------------------------------------------
+// BD12 - the mid band (11 functions, 125-277 B). THREE COLLISION
+// DISPOSITIONS: (1) gbg_is_regenerating_bldg = the VERBATIM ADOPTION from
+// sleepingobjects.cpp:33 (the live full reimplementation; its setHook
+// :141 retired); (2) solidify = the // MAP_SIZE marker (mapsize.cpp:1789
+// re-points the dopple-table disp32 0x556468; retired in place); (3)
+// change_terrain = the // FARM_DEAD bake (terrain_gen.cpp:269 onFarmDead1
+// hooked @0x557C4E; extends the {8, 31} skip set with 228; retired in
+// place).
+// ---------------------------------------------------------------------------
+
+// heal2 (heal) @0x00554570 [0x554570,0x5545ED) 125 B (lst :568020/:568080;
+// idb :3920 heal2). u8, retn 4. The self-heal with the resource check:
+// amount = master_hp * healing / build_pts_required (the x87
+// fild/fld/fmul/fidiv at 53-bit), the m32 store (fst - the round the
+// heal consumes, rule (e)); the cap vs this->hp @60 (the literal > = the
+// polarity MATCH row: the asm's jnz targets the keep arm, NaN keeps);
+// modifier = healing / (2*master_hp); pay_obj_cost(owner, master id,
+// modifier, 0) - the modifier staged fstp-into-the-pushed-slot
+// (codegen-neutral); paid -> the base TC heal; else 2.
+// GATE TABLE: 2 rows (the review presentation). Exits: 2. JOIN-INBOUND:
+// none (the labels are single-jmp).
+unsigned __int8 __fastcall TRIBE_Building_Object__heal2_new(
+    TRIBE_Building_Object *this_, DWORD dummy, float healing)
+{
+    TRIBE_Master_Building_Object *master = this_->master_obj;          // 0x554574 (@+0x14)
+    const double amount = (double)master->hp * healing / (double)master->build_pts_required;   // 0x554577-94 (movsx word @+0x32 = hp; movsx word @+0x18E = required; fild; fld st; fmul healing; fidiv required)
+    float heal_amount = (float)amount;                                 // 0x554598 (fst [esp+healing] - the m32 store, rule (e))
+    if (amount + (double)this_->hp > (double)master->hp)               // 0x55459C-A6 (fadd [esi+3Ch]; fcomp st(1); test ah,41h; jnz = the keep arm)
+        heal_amount = (float)((double)master->hp - (double)this_->hp); // 0x5545A8-AB (fsub [esi+3Ch]; fstp)
+    const float modifier = (float)(heal_amount / (double)(2 * master->hp));   // 0x5545B3-CB (add edx,edx; fild var_4; fdivr [healing-store]; fstp)
+    if (TRIBE_Player__pay_obj_cost(this_->owner, master->id, modifier, 0))    // 0x5545CE-D4 (:5217, 0x5D0D00; ignore_pop = 0)
+        return TRIBE_Combat_Object__heal2((TRIBE_Combat_Object *)this_, heal_amount);   // 0x5545D8-DF (:4024, 0x55E000 - the (float healing) form; the idb heal/heal2 names are swapped vs the .lst proc names, the address proves the target)
+    return 2;                                                          // 0x5545E9-ED (mov al, 2 - the cannot-afford code)
+}
+
+// heal_other @0x005545F0 [0x5545F0,0x554705) 277 B (lst :568087/:568223;
+// idb :3921). u8, retn 0Ch. The cannons (group 34/36) forward plainly;
+// else: first_call && linked_owner -> the LINKED OWNER's virtual
+// heal_other (slot 253 = +0x3F4); the linked_child[4] walk -> each
+// child's virtual heal_other(..., 0); then the self heal vs the PAYOR's
+// purse (ignore_pop = 1) -> the base TC heal_other(healing, payor, 1);
+// else 2.
+// GATE TABLE: 6 rows. JOIN-INBOUND: loc_554646 x2, loc_5546AA-AC x2,
+// loc_5546EB x2 - 1:1. EXITS: 3 physical.
+unsigned __int8 __fastcall TRIBE_Building_Object__heal_other_new(
+    TRIBE_Building_Object *this_, DWORD dummy, float healing, RGE_Player *payor, int first_call)
+{
+    const __int16 group = this_->master_obj->object_group;             // 0x5545F6-F9 (word @+0x1E)
+    if (group == 34 || group == 36)                                    // 0x5545FD-0B (the 2-way OR-forward; the cannons)
+        return TRIBE_Combat_Object__heal_other((TRIBE_Combat_Object *)this_, healing, payor, first_call);   // 0x5546EB-FC (:4025, 0x55E0B0)
+    const __int16 obj_id = this_->master_obj->id;                      // 0x554611-15 (movsx word @+0x18)
+    if (first_call != 0 && this_->linked_owner != 0)                   // 0x554619-29 (the 2 tests)
+        return (unsigned __int8)this_->linked_owner->vfptr->heal_other(this_->linked_owner, healing, payor, 1);   // 0x55462B-43 (slot 253 = +0x3F4; first_call = 1)
+    float heal_amount = healing;                                       // 0x55464A (ebp)
+    for (size_t i = 0; i < _countof(this_->linked_child); ++i)         // 0x55464F-7B (esi = &linked_child[0]; the 4-counter = the declared dimension)
+    {
+        TRIBE_Building_Object *linked = this_->linked_child[i];        // 0x55465D
+        if (linked != 0)                                               // 0x55465F-61 (jz skips)
+            linked->vfptr->heal_other(linked, healing, payor, 0);      // 0x554663-69 (slot 253; first_call = 0)
+    }
+    const __int16 master_hp = this_->master_obj->hp;                   // 0x55467D-81 (movsx word @+0x32)
+    if (healing + (double)this_->hp > (double)master_hp)               // 0x554689-9B (fild hp; fld healing; fadd [edi+3Ch]; fcomp st(1); test ah,41h; jnz = the keep arm)
+        healing = (float)((double)master_hp - (double)this_->hp);      // 0x55469D-A5 (fsub [edi+3Ch]; fstp - the param-slot rewrite replicated)
+    const float modifier = (float)(healing / (double)(2 * master_hp)); // 0x5546AC-C3 (add ecx,ecx; fild; push 1; fdivr; fstp)
+    if (TRIBE_Player__pay_obj_cost((TRIBE_Player *)payor, obj_id, modifier, 1))   // 0x5546B6-C7 (ecx = ebx = the PAYOR; ignore_pop = 1; the RGE_Player* -> TRIBE_Player* dual-naming cast)
+        return TRIBE_Combat_Object__heal_other((TRIBE_Combat_Object *)this_, healing, payor, 1);   // 0x5546D0-D6 (:4025; first_call = 1)
+    return 2;                                                          // 0x5546E2-E8
+}
+
+// rehook @0x00554ED0 [0x554ED0,0x554F61) 145 B (lst :568943/:569000; idb
+// :3923). void, retn 0. The base Action rehook; under savedGame the
+// ENCODED linked ids rebind (id - 1 via get_object_pointer :3828 - the
+// counterpart of setup_read's +1 encoding); the non-Gate linked owner
+// drops its doppleganger check; then the three action lists rehook.
+// GATE TABLE: 4 rows. JOIN-INBOUND: loc_554F19 x2, loc_554F37 x2,
+// loc_554F3F x1 + fall - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__rehook_new(
+    TRIBE_Building_Object *this_, DWORD dummy)
+{
+    RGE_Action_Object__rehook((RGE_Action_Object *)this_);             // 0x554ED3 (:127, 0x408F10)
+    if (RGE_Base_Game__savedGame(*base_game) != 0)                     // 0x554ED8-E5 (:738, 0x42C2D0)
+    {
+        if (this_->linked_owner != 0)                                  // 0x554EE7-EF (jz -> the child loop)
+        {
+            this_->linked_owner = (TRIBE_Building_Object *)RGE_Static_Object__get_object_pointer(   // 0x554EF1-FA (:3828, 0x54F500; the id - 1 rebind)
+                (RGE_Static_Object *)this_, (int)this_->linked_owner - 1);
+            if (this_->master_obj->object_group != 8)                  // 0x554F00-08 (word @+0x1E; 8 = Gate)
+                RGE_Doppleganger_Creator__remove_doppleganger_check(   // 0x554F0A-14 (:1493, 0x470820)
+                    this_->owner->doppleganger_creator, (RGE_Static_Object *)this_);
+        }
+        for (size_t i = 0; i < _countof(this_->linked_child); ++i)     // 0x554F19-3B (ebx = 4 = the declared dimension)
+        {
+            if (this_->linked_child[i] != 0)                           // 0x554F26-2A
+                this_->linked_child[i] = (TRIBE_Building_Object *)RGE_Static_Object__get_object_pointer(   // 0x554F2C-35 (the same rebind)
+                    (RGE_Static_Object *)this_, (int)this_->linked_child[i] - 1);
+        }
+    }
+    RGE_Action_List__rehook(this_->extra_actions);                     // 0x554F3F-45 (:60, 0x406460; @+0x1D0)
+    RGE_Action_List__rehook(this_->research_actions);                  // 0x554F4A-50 (@+0x1D4)
+    RGE_Action_List__rehook(this_->production_queue_actions);          // 0x554F55-5B (@+0x200)
+}
+
+// gbg_is_regenerating_bldg @0x00554F70 [0x554F70,0x55502C) 188 B (lst
+// :569009/:569073; idb :3924). u8. VERBATIM ADOPTED from
+// sleepingobjects.cpp:33 (the collision-audit rule (iii) - the live full
+// reimplementation; the old copy tombstoned, its setHook :141 retired).
+// THE ADOPTION MAPPING: the version >= 9 arm = the mod's semantics (no
+// vanilla counterpart); the version < 9 switch = the vanilla 26-cmp asm
+// chain 1:1 (the asm order = the case order) PLUS the flagged delta
+// HARBOR_ID_COMPLETE (7353, harbor.h:4 - the mod addition).
+bool __fastcall TRIBE_Building_Object__gbg_is_regenerating_bldg_new(TRIBE_Building_Object* obj)
+{
+    if (current_loaded_version >= 9)
+    {
+        if (obj->object_state == 2)
+        {
+            switch (obj->master_obj->object_group)
+            {
+            case 6:  //wall
+            case 7:  //farm
+            case 8:  //gate
+            case 9:  //aa turret
+            case 10: //turret
+            case 18: //building
+                return true;
+            default:
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+    }
+    else
+    {
+        switch (obj->master_obj->id)
+        {
+        case 68:    //food proc cntr
+        case 319:   //animal nursery
+        case 562:   //carbon proc cntr
+        case 323:   //nova proc cntr
+        case 584:   //ore proc cntr
+        case 87:    //troop cntr
+        case 101:   //mech factory
+        case 45:    //shipyard
+        case 104:   //jedi temple
+        case 49:    //hvy wep factory
+        case 317:   //airbase
+        case 82:    //fortress
+        case 103:   //war center
+        case 209:   //research center
+        case 84:    //spaceport
+        case 530:   //tatooine spaceport
+        case 598:   //sentry post
+        case 70:    //prefab shelter
+        case 79:    //light turret
+        case 234:   //medium turret
+        case 235:   //adv turret
+        case 236:   //aa turret
+        case 196:   //adv aa turret
+        case 1001:  //underwater prefab shelter
+        case 335:   //shield generator
+        case 109:   //command center
+        case HARBOR_ID_COMPLETE:
+            return true;
+        default:
+            return false;
+        }
+    }
+}
+
+// solidifyBuildingBeingConstructed @0x005563E0 [0x5563E0,0x5564B0) 208 B
+// (lst :571146/:571223; idb :3937). void, retn 0. The construction-site
+// solidify (the set_object_state/build caller): the own master deletes
+// (the master dtor slot +0x14), the base master restores from
+// owner->master_objects[id], desolid clears; the dopple gate (group
+// != 34/36, the master object_flags bit 2 clear, the linked-gate
+// exemption) -> add_doppleganger_check with the tile address
+// (// MAP_SIZE: mapsize.cpp:1789 re-points the disp32 0x556468 at mapptr
+// - NOT baked, the marker per the rule); the OBSystem obstruction
+// updates (slot +0x28 = UpdateObjectObstruction); the world time snapshot.
+// GATE TABLE: 5 rows. JOIN-INBOUND: loc_556412 x1+fall, loc_556453 x2,
+// loc_556482 x3, loc_5564AE x2 - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__solidifyBuildingBeingConstructed_new(
+    TRIBE_Building_Object *this_, DWORD dummy)
+{
+    if (this_->own_master != 0 && this_->desolid_flag != 0)            // 0x5563E6-F8 (the 2 jz exits; own_master @430, desolid_flag @565)
+    {
+        TRIBE_Master_Building_Object *master = this_->master_obj;      // 0x5563FE
+        const __int16 master_id = master->id;                          // 0x556405 (movsx word @+0x18)
+        if (master != 0)                                               // 0x556402-09 (the null guard)
+            master->vfptr->__vecDelDtor(master, 1);                    // 0x55640B-0F (the master dtor slot +0x14)
+        TRIBE_Player *owner = this_->owner;                            // 0x556412
+        this_->own_master = 0;                                         // 0x55641B
+        this_->master_obj = (TRIBE_Master_Building_Object *)owner->master_objects[master_id];   // 0x556415-23 (@+0x74; the restore)
+        this_->desolid_flag = 0;                                       // 0x556426
+        const __int16 base_group = this_->master_obj->object_group;    // 0x55642C (word @+0x1E)
+        if (base_group != 34 && base_group != 36                       // 0x556430-3A (the cannons)
+            && (this_->master_obj->object_flags & 4) == 0              // 0x55643C-43 (byte @+0xAC; bit 2)
+            && (this_->linked_owner == 0 || base_group == 8))          // 0x556445-51 (the linked-gate exemption)
+        {
+            // MAP_SIZE: mapsize.cpp:1789 re-points the tile-table disp32
+            // (0x556468) at mapptr when setMapSizeHooks runs. NOT baked
+            // (the owner-directed MAP_SIZE rule): the replacement keeps
+            // the original's unified_map_offsets base (the 2D indexed
+            // form per the BD7 precedent).
+            unsigned int *umv_addr = (unsigned int *)&unified_map_offsets[(int)this_->world_y][(int)this_->world_x];   // 0x556453-6C (ftol world_y -> the row; ftol world_x -> the col)
+            this_->DoppleInstalled = RGE_Doppleganger_Creator__add_doppleganger_check(   // 0x55646F-7C (:1492, 0x470770)
+                owner->doppleganger_creator, (RGE_Static_Object *)this_, umv_addr);
+        }
+        (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb *)this_);   // 0x556482-8D (slot +0x28 = 10; the pointer-to-slot derefs; the class->idb ARG cast per 15.1)
+        (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb *)this_);     // 0x55648E-97
+        this_->lastMoveTimeValue = this_->owner->world->world_time;    // 0x55649A-A6 (lastMoveTimeValue @292; world @+0x8C; world_time @+0x10)
+    }
+}
+
+// work_status @0x00556600 [0x556600,0x5566D7) 215 B (lst :571373/:571477;
+// idb :3939). int, retn 14h (5 stack args). The research action reports
+// first (work_type = action_type; == 103 Make tech -> get_info + 1);
+// non-AI owners fall to the base Combat work_status; AI owners report
+// the production queue: the Make-unit action -> get_info, else the first
+// queued record's master_id; the shared tail stamps work_type = 102 and
+// clears name; the queue-less path falls to the base.
+// GATE TABLE: 6 rows. JOIN-INBOUND: loc_556652 x2, loc_55668D x2,
+// loc_5566A8 x3, loc_5566C5 x3 - 1:1. EXITS: 3 physical.
+int __fastcall TRIBE_Building_Object__work_status_new(
+    TRIBE_Building_Object *this_, DWORD dummy, __int16 *work_type,
+    __int16 *work_target, __int16 *progress, char *name, __int16 name_size)
+{
+    TRIBE_Action_Make_Tech *research_action = (TRIBE_Action_Make_Tech *)RGE_Action_List__get_action(this_->research_actions);   // 0x556606-11 (:78, 0x406EA0; research @+0x1D4)
+    if (research_action != 0)                                          // 0x55661D-1F (jz -> the owner test)
+    {
+        *work_target = -1;                                             // 0x556621
+        *progress = 0;                                                 // 0x556626
+        *work_type = research_action->action_type;                     // 0x55662B-37 (action_type @+4 - the store BEFORE the compare)
+        if (*work_type == 103)                                         // 0x55662F-37 (jnz -> the owner test; 103 = Make tech)
+        {
+            TRIBE_Action_Make_Tech__get_info(research_action, work_target, progress, 0, 0);   // 0x556639-41 (:4265, 0x5726A0)
+            return 1;                                                  // 0x556646-4F
+        }
+    }
+    if (this_->owner->vfptr->computerPlayer(this_->owner) == 0)        // 0x556652-5C (slot 7 = +0x1C)
+        return TRIBE_Combat_Object__work_status((TRIBE_Combat_Object *)this_, work_type, work_target, progress, 0, 0);   // 0x5566C5-D1 (:4042, 0x55F260)
+    *work_target = -1;                                                 // 0x55665E-63
+    *progress = 0;                                                     // 0x556663
+    TRIBE_Action_Make_Obj *queue_action = (TRIBE_Action_Make_Obj *)RGE_Action_List__get_action(this_->production_queue_actions);   // 0x556668-73 (:119-region, 0x406EA0? no - get_action; @+0x200)
+    if (queue_action != 0 && queue_action->action_type == 102)         // 0x556675-7C (102 = Make unit; NO work_type store here)
+    {
+        TRIBE_Action_Make_Obj__get_info(queue_action, work_target, progress, 0, 0);   // 0x55667E-86 (:4205, 0x56E7D0)
+    }
+    else if (this_->production_queue_count > 0)                        // 0x55668D-95 (word @+0x1FA)
+    {
+        *work_target = this_->production_queue->master_id;             // 0x556697-A0 (the record @+0)
+        *progress = 0;                                                 // 0x5566A3
+    }
+    else
+    {
+        return TRIBE_Combat_Object__work_status((TRIBE_Combat_Object *)this_, work_type, work_target, progress, 0, 0);   // 0x5566C5-D1
+    }
+    *work_type = 102;                                                  // 0x5566A8-B0 (the shared tail)
+    if (name != 0)                                                     // 0x5566B2-B4
+        *name = 0;                                                     // 0x5566B6
+    return 1;                                                          // 0x5566B9-C2
+}
+
+// copy_obj @0x00556730 [0x556730,0x5567BC) 140 B (lst :571529/:571591;
+// idb :3941 - THE PARAM = the source MASTER). void, retn 4. The mirror
+// building's sprite swap: when this carries the construction sprite, the
+// SOURCE master's construction sprite installs (slot 44 = +0xB0); the
+// snow pair re-dresses (remove this master's snow sprite, add the
+// source's at order 0x4B); srand reseeds the rand stream; the base TC
+// copy_obj; the connected masters re-connect.
+// GATE TABLE: 4 rows. JOIN-INBOUND: loc_556757 x1, loc_556792 x1+fall,
+// loc_5567BA x1+fall - 1:1. EXITS: 1.
+void __fastcall TRIBE_Building_Object__copy_obj_new(
+    TRIBE_Building_Object *this_, DWORD dummy, RGE_Master_Static_Object *source)
+{
+    if (this_->sprite == this_->master_obj->construction_sprite)       // 0x556738-44 (sprite @+0x1C; construction_sprite @+0x1CC = 460)
+    {
+        TRIBE_Master_Building_Object *source_master = (TRIBE_Master_Building_Object *)source;   // the Building-master downcast (the gate: this carries the construction sprite = the Building context)
+        this_->vfptr->new_sprite(this_, source_master->construction_sprite);   // 0x556746-51 (slot 44 = +0xB0; the source master's @460)
+    }
+    const int rand_seed = rand_internal();                             // 0x556758-5D (call _rand - the CRT rule: rand_internal)
+    if (this_->snow_flag == 1)                                         // 0x55675F-67 (byte @+0x23C = 572)
+    {
+        TRIBE_Master_Building_Object *source_master = (TRIBE_Master_Building_Object *)source;   // the same downcast
+        RGE_Active_Sprite_List__remove_sprite(this_->sprite_list,      // 0x556769-76 (:564, 0x423290)
+            this_->master_obj->snow_sprite);                           // (@+0x1D0 = 464)
+        RGE_Active_Sprite_List__add_sprite(this_->sprite_list,         // 0x55677B-8D (:563, 0x4231D0)
+            source_master->snow_sprite, 0x4B, 0, 0, 0);                // (the source master's @464; order 0x4B = 75)
+    }
+    srand_internal(rand_seed);                                         // 0x556792-98 (:155; the game's srand)
+    TRIBE_Combat_Object__copy_obj((TRIBE_Combat_Object *)this_, source);   // 0x55679B-A2 (the TC base)
+    if (this_->master_obj->building_connect_flag != 0)                 // 0x5567A3-AF (byte @+0x1D4 = 468)
+        TRIBE_Building_Object__connect(this_, 1);                      // 0x5567B1-B5 (:3934 - OWNED (this batch), routes)
+}
+
+// research_tech @0x005571C0 [0x5571C0,0x557256) 150 B (lst :572669/
+// :572738; idb :3951). u8, retn 8. The Make-Tech action factory:
+// operator_new(0x48) = sizeof(TRIBE_Action_Make_Tech) = 72 (the walked:
+// 14 dwords + action_type/tech_id words + 3 bytes + gap + the pads), the
+// ctor (:4258), then the research list swaps to the new action. The SEH
+// chunk 0x644970 = the ALLOCATION-UNWIND fold (the var_4 state machine
+// collapsed into the unconditional delete - the M11 form, documented).
+// GATE TABLE: 2 rows. Exits: 2.
+unsigned __int8 __fastcall TRIBE_Building_Object__research_tech_new(
+    TRIBE_Building_Object *this_, DWORD dummy, int tech_id, int unique_id)
+{
+    TRIBE_Action_Make_Tech *action = (TRIBE_Action_Make_Tech *)operator_new_internal(sizeof(TRIBE_Action_Make_Tech));   // 0x5571DA-E1 (push 48h = 72 = the walked sizeof)
+    TRIBE_Action_Make_Tech *made = 0;                                  // 0x557208-0A (the alloc-fail arm)
+    __try
+    {
+        if (action != 0)                                               // 0x5571EA-F2
+            made = TRIBE_Action_Make_Tech__TRIBE_Action_Make_Tech2(action, (RGE_Action_Object *)this_, tech_id, unique_id);   // 0x5571F4-06 (:4258, 0x5722C0)
+        if (made == 0)                                                 // 0x55720C-16
+            return 0;                                                  // 0x557244-56 (xor al, al)
+        RGE_Action_List__delete_list(this_->research_actions);         // 0x557218-1E (:62, 0x4064C0)
+        RGE_Action_List__add_action(this_->research_actions, (RGE_Action *)made);   // 0x557223-2A
+        return 1;                                                      // 0x55722F-41
+    }
+    __except (operator_delete_internal(action), EXCEPTION_CONTINUE_SEARCH)   // SEH chunk 0x644970 (the allocation-unwind fold; the state machine collapsed - the M11 form)
+    {
+    }
+    return 0;                                                          // the unreachable formality (CONTINUE_SEARCH propagates; the compiler demands the path return)
+}
+
+#pragma float_control(precise, on, push)
+// getTradeAmount @0x00558730 [0x558730,0x5558803) 211 B (lst :575064/
+// :575147; idb :3977). double, retn 10h (4 float args). The trade-amount
+// formula (the .c's exact shape; the store-rounds replicated per rule
+// (e)): dx = pickupX - world_x (THE m32 store), dy = pickupY - world_y
+// (unrounded, in st); the |.| fixes = X87_LT_NAN (the C0-only fchs form);
+// the half extents minus 2*radius minus 1 - dx's half STORED m32, dy's
+// half stays 53-bit; both clamped at 0 (X87_LT_NAN); THE ASYMMETRIC
+// SQUARE (rule (k-2)): the dx side = the 53-bit square of the
+// m32-rounded float via the (double) casts, the dy side = the double
+// square; the 0.1 floor (flt_6545BC = dd 0.1); v10 = distance/map_width
+// + 0.3f (flt_6552F0 = dd 0.30000001); the doubled-add return (the asm's
+// fadd st,st = the exact x2). THE PRECISE BRACKET (rule (k)): the dx
+// chain folded to subss/maxss under /fp:fast (the BD11 class) - the
+// bracket pins the 53-bit chain.
+// GATE TABLE: 4 rows (the C0-only clamps). JOIN-INBOUND: loc_558755,
+// loc_55876A, loc_5587A6, loc_5587BB, loc_5587E0 - all 1:1. EXITS: 1
+// (retn 10h, st0 live).
+double __fastcall TRIBE_Building_Object__getTradeAmount_new(
+    TRIBE_Building_Object *this_, DWORD dummy, float pickupX, float pickupY,
+    float workRate, float speed)
+{
+    float dx = pickupX - this_->world_x;                               // 0x558730-3A (fld/fsub/fstp - the m32 store, rule (e))
+    double half_y = (double)pickupY - (double)this_->world_y;          // 0x55873B-42 (fld/fsub - NO store - the 53-bit)
+    if (X87_LT_NAN(dx, 0.0f))                                          // 0x558746-53 (fcom const_f_zero; test ah,1; jz keeps)
+        dx = -dx;                                                      // 0x558753 (fchs)
+    if (X87_LT_NAN(half_y, 0.0f))                                      // 0x558755-68 (fld st(1); fcomp; test ah,1; the fxch/fchs/fxch dance)
+        half_y = -half_y;
+    TRIBE_Master_Building_Object *master = this_->master_obj;          // 0x55876A-6D
+    float half_x = (float)(dx - ((double)master->radius_x + (double)master->radius_x) - 1.0);   // 0x55876F-7A (fld rx; fadd st,st; fsubr; fsub 1.0; fstp - the m32 store)
+    half_y = half_y - ((double)master->radius_y + (double)master->radius_y) - 1.0;   // 0x558780-87 (fld ry; fadd st,st; fsubp; fsub 1.0)
+    if (X87_LT_NAN(half_x, 0.0f))                                      // 0x55878D-9C (fld [pX]; fcom; test ah,1; jz keeps)
+        half_x = 0.0f;                                                 // 0x55879E (mov [pX], 0 - the integer zero store)
+    if (X87_LT_NAN(half_y, 0.0f))                                      // 0x5587A6-B8 (fcom; test ah,1; jz keeps; the fstp st; fld zero swap)
+        half_y = 0.0;
+    double distance = sqrt(half_y * half_y + (double)half_x * (double)half_x);   // 0x5587BB-C9 (fld st; fmulp; fld [pX]; fmul; faddp; fsqrt - the dx square at 53-bit per rule (k-2))
+    if (X87_LT_NAN(distance, 0.1f))                                    // 0x5587CB-D6 (fcom flt_6545BC = dd 0.1 @006545BC; test ah,1; jz keeps)
+        distance = 0.1;                                                // 0x5587D8-DA (the fstp st; fld swap)
+    const double scaled = distance / (double)this_->owner->world->map->map_width + 0.3f;   // 0x5587E0-F1 (world @+0x8C; map @+0x34; fild [map+8]; fdivr; fadd flt_6552F0 = dd 0.30000001 @006552F0)
+    return (distance * scaled * (double)workRate + distance * scaled * (double)workRate) / (double)speed;   // 0x5587F2-FF (fmulp; fmul [workRate]; fadd st,st = the exact x2; fdiv [speed])
+}
+#pragma float_control(pop)
+
+// change_terrain @0x00557C10 [0x557C10,0x557CE4) 212 B (lst :573787/
+// :573885; idb :3961). void, retn 4. The terrain change with the fog
+// hiding: the live-game gate (prog_mode == 7 && the master id != 50 Farm
+// -> the plain return); the viewer = world->players[curr_player]; the
+// {8, 31, 228} skip set (// FARM_DEAD: baked from terrain_gen.cpp:269 -
+// onFarmDead1 hooked @0x557C4E, extends {8, 31} with 228; the site
+// retired) -> the owner sets immediately, the non-owner sees terrain 27
+// (the depleted look); the {1, 28, 14} types set for everyone; else the
+// visibility gate (get_visible on the viewer's map, the C2 col/row
+// order) and the map flag gates: visible_flag set -> fog set defers /
+// fog clear sets; visible_flag clear -> fog set defers / fog clear ->
+// only the explored-only (128) view sets; the DEFER arm stores
+// building_terrain_type @612 (the one-shot the draw trio applies).
+// GATE TABLE: ~10 rows. JOIN-INBOUND: loc_557C31/55/5F/CC1/CC9/CDB/CE1 -
+// all 1:1. EXITS: 3 physical.
+void __fastcall TRIBE_Building_Object__change_terrain_new(
+    TRIBE_Building_Object *this_, DWORD dummy, unsigned __int8 terrain_type)
+{
+    if ((*base_game)->prog_mode == 7 && this_->master_obj->id != 50)   // 0x557C1A-2B (prog_mode @+0x1DC; the master id word @+0x18; 50 = Farm)
+        return;                                                        // loc_557CE1
+    unsigned __int8 effective = terrain_type;                          // 0x557C34 (bl)
+    TRIBE_Player *owner = this_->owner;                                // 0x557C31 (@+0x18)
+    TRIBE_World *world = owner->world;                                 // 0x557C38-41 (@+0x8C)
+    TRIBE_Player *viewer = world->players[world->curr_player];         // 0x557C41-4B (curr_player word @+0x94; players @+0x4C)
+    bool apply_now = false;
+    if (effective == 8 || effective == 31 || effective == 228)         // 0x557C4E-53 (the jz + cmp/jnz; FARM_DEAD: the 228 term baked from terrain_gen.cpp:269)
+    {
+        if (viewer == owner)                                           // 0x557C55-57
+            apply_now = true;                                          // -> loc_557CC9
+        else
+            effective = 27;                                            // 0x557C59-5B (bl = 1Bh - the depleted look)
+    }
+    if (viewer == owner)                                               // 0x557C5F-61
+        apply_now = true;                                              // -> loc_557CC9
+    else if (effective == 1 || effective == 28 || effective == 14)     // 0x557C63-70 (the always-visible types)
+        apply_now = true;                                              // -> loc_557CC9
+    else
+    {
+        const unsigned __int8 visible = RGE_Visible_Map__get_visible(  // 0x557C72-8F (:3860-family; the C2 col/row order: world_y pushed first, world_x second)
+            viewer->visible, (int)this_->world_x, (int)this_->world_y);   // visible @+0x88; world_x/y @+0x48/0x4C
+        RGE_Map *map = world->map;                                     // 0x557C93-99 (@+0x34)
+        if (map->map_visible_flag != 0)                                // 0x557C9C-A3 (byte @+0xBF59)
+            apply_now = (map->fog_flag == 0);                          // 0x557CA3-AD (byte @+0xBF5A: set = defer)
+        else if (map->fog_flag != 0)                                   // 0x557CC1-63
+            apply_now = false;                                         // defer
+        else
+            apply_now = (visible == 128);                              // 0x557CC5-C7 (cmp al, 80h - the explored-only view sets)
+    }
+    if (!apply_now)
+    {
+        this_->building_terrain_type = effective;                      // 0x557CDB (the DEFER @612 - the draw trio's one-shot applies it)
+        return;                                                        // loc_557CE1
+    }
+    TRIBE_Building_Object__set_terrain(this_, effective);              // 0x557CC9-D0 (:3962, 0x557CF0 - unowned; the effective after the 27 rewrite)
+}
+
+// connect @0x00556160 [0x556160,0x556244) 228 B (lst :570832/:570966; idb
+// :3934). void, retn 4 (others_connect). The wall/gate connector: check()
+// fills the 8-neighbor connectivity array (OWNED check, routes); gates
+// (group 8) skip the facet logic; others set_angle (slot 222 = +0x378 -
+// OWNED, routes) and pick the facet from the connectivity pairs:
+// c0&&c1&&!c2&&!c3 -> 1, c2&&c3&&!c0&&!c1 -> 0 (the asm's push ecx = the
+// known-zero), c4&&c7&&!c5&&!c6 -> 3, c5&&c6&&!c4&&!c7 -> 4, default 2
+// (the asm authoritative - the .c's flow render is lossy, the attack3
+// class) -> set_facet (:3892); others_connect recurses into the
+// connected neighbors with 0.
+// GATE TABLE: ~14 rows (the tree). JOIN-INBOUND: the tree labels + the
+// loop head - all 1:1. EXITS: 1.
+__declspec(safebuffers) void __fastcall TRIBE_Building_Object__connect_new(
+    TRIBE_Building_Object *this_, DWORD dummy, int others_connect)
+// __declspec(safebuffers): the /GS cookie suppressed - the original
+// connect carries no security_cookie (the pre-/GS binary); the bounds
+// are static-correct (the checks[8] array, the 8-iteration loops).
+{
+    TRIBE_Building_Object *checks[8];                                  // 0x556146 (sub esp, 20h - the checks block; the neighbor building pointers per the check proto)
+    if (this_->sprite == 0)                                            // 0x556167-6C (jz -> the exit)
+        return;
+    TRIBE_Building_Object__check(this_, checks);                       // 0x556172-7C (OWNED, routes)
+    if (this_->master_obj->object_group != 8)                          // 0x55617C-88 (word @+0x1E; 8 = Gate - the gates skip the facet logic)
+    {
+        this_->vfptr->set_angle(this_);                                // 0x55618E-92 (slot 222 = +0x378 - OWNED, routes)
+        int new_facet = 2;                                             // 0x556217 (the default)
+        if (checks[0] != 0 && checks[1] != 0                           // 0x556198-B8
+            && checks[2] == 0 && checks[3] == 0)
+            new_facet = 1;                                             // 0x5561B8
+        else if (checks[2] != 0 && checks[3] != 0                      // 0x5561BC-D5 (the push ecx = the known-zero = facet 0)
+            && checks[0] == 0 && checks[1] == 0)
+            new_facet = 0;                                             // 0x5561D4
+        else if (checks[4] != 0 && checks[7] != 0                      // 0x5561D7-F9
+            && checks[5] == 0 && checks[6] == 0)
+            new_facet = 3;                                             // 0x5561F7
+        else if (checks[5] != 0 && checks[6] != 0                      // 0x5561FB-13
+            && checks[4] == 0 && checks[7] == 0)
+            new_facet = 4;                                             // 0x556213
+        RGE_Static_Object__set_facet((RGE_Static_Object *)this_, new_facet);   // 0x556219-1F (:3892, 0x552A10)
+    }
+    if (others_connect != 0)                                           // 0x556220-26
+    {
+        for (size_t i = 0; i < _countof(checks); ++i)                  // 0x55622C-3D (edi = 8 = the declared checks[8] dimension)
+        {
+            if (checks[i] != 0)                                        // 0x55622C-30
+                TRIBE_Building_Object__connect(checks[i], 0);          // 0x556232-34 (OWNED (this batch), routes; others_connect = 0)
+        }
+    }
+}
+
 void install_TRIBE_Building_Object()
 {
     setHook((void*)0x005531A0, TRIBE_Building_Object__TRIBE_Building_Object_new);
@@ -2589,4 +3069,16 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x00556B30, TRIBE_Building_Object__add_obj_new);
     setHook((void*)0x00556BB0, TRIBE_Building_Object__remove_obj_new);
     setHook((void*)0x00556E80, TRIBE_Building_Object__notify_of_relation_new);
+    // BD12 batch (2026-12-03): the mid band - 11 functions.
+    setHook((void*)0x00554570, TRIBE_Building_Object__heal2_new);
+    setHook((void*)0x005545F0, TRIBE_Building_Object__heal_other_new);
+    setHook((void*)0x00554ED0, TRIBE_Building_Object__rehook_new);
+    setHook((void*)0x00554F70, TRIBE_Building_Object__gbg_is_regenerating_bldg_new);
+    setHook((void*)0x005563E0, TRIBE_Building_Object__solidifyBuildingBeingConstructed_new);
+    setHook((void*)0x00556600, TRIBE_Building_Object__work_status_new);
+    setHook((void*)0x00556730, TRIBE_Building_Object__copy_obj_new);
+    setHook((void*)0x005571C0, TRIBE_Building_Object__research_tech_new);
+    setHook((void*)0x00558730, TRIBE_Building_Object__getTradeAmount_new);
+    setHook((void*)0x00557C10, TRIBE_Building_Object__change_terrain_new);
+    setHook((void*)0x00556160, TRIBE_Building_Object__connect_new);
 }

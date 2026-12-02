@@ -266,7 +266,13 @@ void setTerrainGenHooks(int ver)
     {
         setHook((void*)0x00557DAA, onFarmTerrain);
         setHook((void*)0x005FD0F3, onFarmPick);
-        setHook((void*)0x00557C4E, onFarmDead1);
+        // retired 2026-12-03: baked into the owned
+        // TRIBE_Building_Object__change_terrain_new (the onFarmDead1
+        // skip-set extension, terrain 228 added to {8, 31} - see the
+        // // FARM_DEAD marker in src/engine/object/TRIBE_Building_Object.cpp;
+        // after hooking the change_terrain entry this mid-function
+        // setHook is dead code, the target 0x00557C4E inside its range).
+        //setHook((void*)0x00557C4E, onFarmDead1);
         // retired 2026-11-15: baked into the TRIBE_Building runtime
         // destructor/recycle replacements (the onFarmDead2/3 skip-set
         // extension, terrain 228 added to {8, 31} - see the // FARM_DEAD

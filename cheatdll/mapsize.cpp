@@ -1786,7 +1786,11 @@ void setMapSizeHooks(int ver)
     //writeDword(0x553602, (DWORD)mapptr);
     //writeDword(0x5537F2, (DWORD)mapptr);
     writeDword(0x555DCF, (DWORD)mapptr);
-    writeDword(0x556468, (DWORD)mapptr);
+    // retired 2026-12-03: the disp32 belongs to the owned
+    // TRIBE_Building_Object__solidifyBuildingBeingConstructed_new - the
+    // replacement keeps the original's unified_map_offsets base with the
+    // // MAP_SIZE marker (the never-bake rule).
+    //writeDword(0x556468, (DWORD)mapptr);
     writeDword(0x5F9825, (DWORD)mapptr);
     writeDword(0x5F9DFA, (DWORD)mapptr);
     writeDword(0x60DE9F, (DWORD)mapptr);
