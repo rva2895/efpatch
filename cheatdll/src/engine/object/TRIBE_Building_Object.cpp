@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "RGE_Action_Types.h"           // the RGE_ACTION_TYPE registry (the production-queue type gates)
 
 // .rdata vftable of TRIBE_Building_Object (lst :994974)
 static TRIBE_Building_ObjectVtbl* const rge_tribe_building_object_vftable =
@@ -528,6 +529,701 @@ void __fastcall TRIBE_Building_Object__recycle_out_of_game_new(TRIBE_Building_Ob
     RGE_Action_Object__recycle_out_of_game((RGE_Action_Object*)this_);   // asm 0x553C30 (:122 - HOOKED, routes)
 }
 
+// ============================================================================
+// BD1' batch (2026-12-02): the power/gate/getter family - 16 functions.
+// Ground = the .lst/binary + the idb prototypes (the tier fully exported,
+// idb_functions.h:3905+; 76/76 runtime constants, 0 address mismatches).
+// Every body .c-cross-checked (the one artifact = modify's (__int64) ftol
+// rendering, corrected per the modify-family rule).
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::is_powered. Original: @ 0x00553150
+// [0x553150, 0x553173), u8 __thiscall + 1 stack arg (retn 4), idb :3905.
+// The linked-owner delegation: a chained building answers via its owner
+// building's slot 21; else the Static base. Vtbl walk: slot 21 = +0x54
+// (.rdata:00663110).
+// ----------------------------------------------------------------------------
+unsigned __int8 __fastcall TRIBE_Building_Object__is_powered_new(TRIBE_Building_Object* this_, DWORD dummy,
+    unsigned __int8 flag)
+{
+    TRIBE_Building_Object* linked = this_->linked_owner;              // asm 0x553150 (mov eax,[ecx+1DCh] = 476)
+    if (linked != 0)                                                   // asm 0x553156-0x553158 (test eax,eax; jz)
+        return linked->vfptr->is_powered(linked, flag);                // asm 0x55315A-0x553166 (slot 21 = +0x54; the member's int flag = the promoted stack slot)
+    return RGE_Static_Object__is_powered((RGE_Static_Object *)this_, flag);   // asm 0x553169-0x553173 (the base constant; ecx = this untouched)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::do_i_care_about_power. Original: @ 0x00553180
+// [0x553180, 0x553191), u8 __thiscall (retn 0 - both exits are the tail
+// forms), idb :3906. Slot 22 = +0x58.
+// ----------------------------------------------------------------------------
+unsigned __int8 __fastcall TRIBE_Building_Object__do_i_care_about_power_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    TRIBE_Building_Object* linked = this_->linked_owner;              // asm 0x553180
+    if (linked != 0)                                                   // asm 0x553186-0x553188
+        return linked->vfptr->do_i_care_about_power(linked);           // asm 0x55318A-0x55318E (slot 22 = +0x58; the TAIL dispatch, eax = the u8 result)
+    return RGE_Static_Object__do_i_care_about_power((RGE_Static_Object *)this_);   // asm 0x553191 (the tail-jmp constant)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::getGateLocked. Original: @ 0x005533E0
+// [0x5533E0, 0x5533E6), int __thiscall (retn 0), idb :3909.
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__getGateLocked_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    return this_->mGateLocked;                                         // asm 0x5533E0 (mov eax,[ecx+258h] = 600)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::give_building_attribute_to_owner. Original:
+// @ 0x005544B0 [0x5544B0, 0x554505), void __thiscall (retn 0), idb :3918.
+// The build-completion refund: for each of the three attribute slots, if the
+// master flags the attribute mode >= 4 and the id is non-negative, bank the
+// amount into the owner via the PLAYER vtbl slot 32 (add_attribute_num).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__give_building_attribute_to_owner_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    TRIBE_Building_Object* this_local = this_;                         // asm 0x5544B5 (the ecx spill var_4)
+    for (size_t i = 0; i < _countof(this_local->master_obj->attribute_flag); ++i)   // asm 0x5544C5-0x5544FE (edi; ebp = 122+2i; esi = 128+4i; until esi >= 140 - the declared [3] dimension)
+    {
+        TRIBE_Master_Building_Object* master = this_local->master_obj;   // asm 0x5544C5 (mov eax,[ecx+14h]; the per-iteration re-read)
+        if (master->attribute_flag[i] < 4)                             // asm 0x5544C8 (cmp byte ptr [eax+edi+98h], 4; jb - u8 UNSIGNED)
+            continue;                                                  // asm loc_5544F1
+        __int16 attr_id = master->attribute_type_held[i];              // asm 0x5544D2 (mov dx,[eax+ebp]; the i16 @122+2i)
+        if (attr_id < 0)                                               // asm 0x5544D6 (test dx,dx; jl - SIGNED)
+            continue;
+        TRIBE_Player* owner = this_local->owner;                       // asm 0x5544DB (mov ecx,[ecx+18h])
+        float amount = master->attribute_amount_held[i];               // asm 0x5544DE (mov eax,[esi+eax]; the float dword @128+4i)
+        owner->vfptr->add_attribute_num(owner, attr_id, amount, 0);    // asm 0x5544E1-0x5544E7 (slot 32 = +0x80, the TC10 map; the member: i16, float, u8)
+        this_local = this_;                                            // asm 0x5544ED (the ecx restore)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::destroy_obj. Original: @ 0x00554510
+// [0x554510, 0x55456B), void __thiscall (retn 0), idb :3919.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__destroy_obj_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    if (this_->semi_asleep != 0)                                       // asm 0x554513-0x55451B (+0x265 = 613)
+    {
+        this_->semi_asleep = 0;                                        // asm 0x55451F
+        RGE_Static_Object__set_sleep_flag((RGE_Static_Object *)this_, 0);   // asm 0x55451D-0x554526 (the flag pushed before the store - the scheduled order, value-identical)
+        RGE_Visible_Object_Updator__RemoveObject(this_->owner->visible_object_updator,
+            (RGE_Combat_Object *)this_);                               // asm 0x55452B-0x554535 (owner+0x94)
+    }
+    if (this_->object_state == 2)                                      // asm 0x55453A-0x55453E (+0x58 == 2)
+        this_->vfptr->take_building_attribute_from_owner(this_);       // asm 0x554540-0x554544 (slot 256 = +0x400, the named dispatch; the vtbl has 258 slots)
+    RGE_Action_Object__destroy_obj((RGE_Action_Object *)this_);        // asm 0x55454C (the base constant; ecx = this)
+    RGE_Doppleganger_Creator__remove_doppleganger_check(this_->owner->doppleganger_creator,
+        (RGE_Static_Object *)this_);                                   // asm 0x554551-0x55455B (owner+0x90)
+    this_->DoppleInstalled = 0;                                        // asm 0x554560 (+0x270 = 624)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::modify. Original: @ 0x00555F40
+// [0x555F40, 0x555F67), void __thiscall + 2 stack args (retn 8), idb :3931.
+// flag 17 = the facet store; everything else delegates to the Combat base.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__modify_new(TRIBE_Building_Object* this_, DWORD dummy,
+    float amount, unsigned __int8 flag)
+{
+    if (flag == 17)                                                    // asm 0x555F45-0x555F49 (cmp al,11h; jz)
+        this_->facet = (unsigned __int8)(int)amount;                   // asm 0x555F5A-0x555F63 (fld; __ftol = float->int32; mov [esi+45h],al - the byte store; the .c's (__int64) = the known ftol rendering artifact)
+    else
+        TRIBE_Combat_Object__modify((TRIBE_Combat_Object *)this_, amount, flag);   // asm 0x555F4B-0x555F51 (the base constant - unowned, routes)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::transform. Original: @ 0x00555F70
+// [0x555F70, 0x555F7A), void __thiscall + 1 stack arg (retn 4), idb :3932.
+// The pure forwarder.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__transform_new(TRIBE_Building_Object* this_, DWORD dummy,
+    RGE_Master_Static_Object* obj)
+{
+    TRIBE_Combat_Object__transform((TRIBE_Combat_Object *)this_, obj);   // asm 0x555F74-0x555F75 (ecx = this untouched)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::cancel_object. Original: @ 0x00556250
+// [0x556250, 0x556260), void __thiscall (retn 0), idb :3935.
+// Stashes the current build progress, flags the user release, and tails into
+// cancel_build. Both percent fields = u8 (curr_damage_percent@68,
+// save_damage_percent@460) - the 1-byte asm copy = the plain field copy.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__cancel_object_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    unsigned __int8 v = this_->curr_damage_percent;                    // asm 0x556250 (mov al,[ecx+44h] = 68)
+    this_->user_released = 1;                                          // asm 0x556253 (+0x1BC = 444)
+    this_->save_damage_percent = v;                                    // asm 0x55625A (+0x1CC = 460)
+    TRIBE_Building_Object__cancel_build((TRIBE_Building_Object *)this_);   // asm 0x556260 (the tail-jmp constant; ecx = this)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::set_angle. Original: @ 0x005567C0
+// [0x5567C0, 0x5567CF), void __thiscall (retn 0), idb :3936.
+// Walls (group 6) never rotate; everything else takes the Moving ancestor.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__set_angle_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    if (this_->master_obj->object_group == 6)                          // asm 0x5567C0-0x5567C8 (cmp word ptr [eax+1Eh],6 - group 6 = WALL, the registry)
+        return;                                                        // asm locret_5567CF
+    RGE_Moving_Object__set_angle((RGE_Moving_Object *)this_);          // asm 0x5567CA (the ancestor constant)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::extra_arrow_count. Original: @ 0x00557ED0
+// [0x557ED0, 0x557EF7), int __thiscall (retn 0), idb :3937.
+// The UI's extra-arrows count: the volley progress minus one, clamped to the
+// master's volley capacity. Caller: TRIBE_Panel_Object::draw (the .lst XREF).
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__extra_arrow_count_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    int fired = (int)this_->current_volley_fire_amount;                // asm 0x557ED3-0x557ED9 (fld [esi+1B0h] = 432; __ftol)
+    TRIBE_Master_Building_Object* master = this_->master_obj;          // asm 0x557EDE
+    int max_attacks = master->max_attacks_in_volley;                   // asm 0x557EE4 (mov dl,[ecx+1A8h] = 424; the u8)
+    if (fired > max_attacks)                                           // asm 0x557EEC-0x557EEE (cmp/jle - SIGNED)
+        fired = max_attacks;
+    if (fired > 0)                                                     // asm 0x557EF2-0x557EF4 (test/jle)
+        --fired;                                                       // asm 0x557EF6
+    return fired;
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::garrisoned_count. Original: @ 0x005582A0
+// [0x5582A0, 0x5582B1), int __thiscall (retn 0), idb :3963.
+// The Combat base count minus the raider transforms held in the building.
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__garrisoned_count_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    int n = TRIBE_Combat_Object__garrisoned_count((TRIBE_Combat_Object *)this_);   // asm 0x5582A3 (the base constant - unowned, routes)
+    return n - this_->raider_transform_count;                          // asm 0x5582A8-0x5582AF (+0x210 = 528)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::have_action. Original: @ 0x0055582C0
+// [0x5582C0, 0x5582E7), u8 __thiscall (retn 0), idb :3970.
+// ----------------------------------------------------------------------------
+unsigned __int8 __fastcall TRIBE_Building_Object__have_action_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    if (RGE_Action_List__have_action(this_->actions))                  // asm 0x5582C3-0x5582D0 (actions @+0x13C = 316)
+        return 1;                                                      // asm 0x5582D2
+    return (unsigned __int8)(RGE_Action_List__have_action(this_->production_queue_actions) != 0);   // asm 0x5582D6-0x5582E3 (+0x200 = 512; setnz)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::isGateOpenable. Original: @ 0x005582F0
+// [0x5582F0, 0x55834F), int __thiscall + 1 stack arg (retn 4), idb :3971.
+// The mutual-ally gate test for opening a gate (group 8) with a wired
+// open/close id, unlocked. NOTE: the live binary carries the cheat-era
+// 14-byte entry optimization at 0x5582F0 (core.cpp, is_gate_openable_patch)
+// - semantically the vanilla's first two gates, dead under this hook, the
+// writeData retired (the entry-fight class).
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__isGateOpenable_new(TRIBE_Building_Object* this_, DWORD dummy, int playerID)
+{
+    TRIBE_Master_Building_Object* master = this_->master_obj;          // asm 0x5582F4
+    if (master->object_group != 8)                                     // asm 0x5582F7-0x5582FC (group 8 = GATE, the registry)
+        return 0;
+    if (master->open_close_id == -1)                                   // asm 0x5582FE-0x558306 (i16 @+0x20E = 526; == 0xFFFF)
+        return 0;
+    if (this_->mGateLocked == 1)                                       // asm 0x558308-0x55830F (@+0x258 = 600)
+        return 0;
+    TRIBE_Player* owner = this_->owner;                                // asm 0x558311
+    if (!owner->vfptr->isAlly(owner, playerID))                        // asm 0x558318-0x558320 (slot 9 = +0x24, the TC10 map)
+        return 0;
+    TRIBE_Player* other = owner->world->players[playerID];             // asm 0x558322-0x558331 (owner+0x8C = world; world+0x4C = players, the TC10 map)
+    if (!other->vfptr->isAlly(other, owner->id))                       // asm 0x558331-0x55833F (owner+0xA0 = 160)
+        return 0;
+    return 1;                                                          // asm 0x558341-0x558348
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::setGateLocked. Original: @ 0x00558360
+// [0x558360, 0x558383), void __thiscall + 1 stack arg (retn 4), idb :3969.
+// Locking a gate also stamps the world time (the last-move stamp).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__setGateLocked_new(TRIBE_Building_Object* this_, DWORD dummy, int v)
+{
+    this_->mGateLocked = v;                                            // asm 0x558364-0x558367 (@+0x258 = 600)
+    if (v == 1)                                                        // asm 0x558364 (cmp eax,1; jnz skips)
+        this_->lastMoveTimeValue = (*base_game)->world->world_time;    // asm 0x55836F-0x55837D (base_game -> world @+0x420 -> world_time @+0x10, the TC10 map; this+0x124 = 292)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::getLinkedChild. Original: @ 0x005586B0
+// [0x5586B0, 0x5586D1), int __thiscall + 1 stack arg (retn 4), idb :3975.
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__getLinkedChild_new(TRIBE_Building_Object* this_, DWORD dummy, int childNumber)
+{
+    if (childNumber < 0 || childNumber >= (int)_countof(this_->linked_child))   // asm 0x5586B4-0x5586BB (jl / cmp eax,4 / jge - the declared linked_child[4] dimension)
+        return -1;                                                     // asm loc_5586CE (or eax,-1)
+    TRIBE_Building_Object* child = this_->linked_child[childNumber];   // asm 0x5586BD (+0x1E0 = 480)
+    if (child == 0)                                                    // asm 0x5586C6
+        return -1;
+    return child->id;                                                  // asm 0x5586C8 (mov eax,[eax+10h] - id @+0x10 = 16, the object id offset)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::new_sprite. Original: @ 0x00559DF0
+// [0x559DF0, 0x559DFA), void __thiscall + 1 stack arg (retn 4), idb :3981.
+// The pure forwarder.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__new_sprite_new(TRIBE_Building_Object* this_, DWORD dummy, RGE_Sprite* nsprite)
+{
+    TRIBE_Combat_Object__new_sprite((TRIBE_Combat_Object *)this_, nsprite);   // asm 0x559DF4-0x559DF5
+}
+
+// ============================================================================
+// BD2' batch (2026-12-02): the production-queue family + the attribute
+// take-back - 9 functions. Ground = the .lst/binary + the idb prototypes
+// (:3917, :3952-:3959); every body .c-cross-checked. The queue state:
+// production_queue (the Production_Queue_Record* array @500, the {i16
+// master_id, i16 unit_count} records), production_queue_size (the capacity
+// @504), production_queue_count (@506), production_queue_total_units (@508,
+// the cap 15), production_queue_actions (@512), production_queue_enabled
+// (@510), production_queue_auto_paused (@517), production_queue_change_flag
+// (@516), production_queue_need_attr (@518, the -1 sentinel). The pop
+// bookkeeping = attribute [80] Queued Units (the registry) via the PLAYER
+// vtbl slot 32; the notify types: 132 = the queue-full, 125 = the need-attr
+// cleared, 124 = the need-attr set, 127 = the queue changed (all registry
+// candidates).
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::take_building_attribute_from_owner. Original:
+// @ 0x00554410 [0x554410, 0x5544A0), void __thiscall (retn 0), idb :3917.
+// The destruction take-back: for each of the three attribute slots, if the
+// master flags the mode >= 4 (u8) and the id is non-negative (i16), revoke
+// the amount from the owner via the PLAYER vtbl slot 32. THE STOREMODE FOLD:
+// the cheat hook at 0x554429 (onBuildingDestruction) adds the mode == 8 skip
+// - a "stored" building keeps its attribute on destruction (the retired
+// storemode.cpp hook). The tail: attribute_type_held == 4 (Population
+// Headroom - the housing provider) revokes the held amount and releases the
+// slot via the TRIBE vtbl slot 62 (set_attribute, +0xF8, the TC10 map).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__take_building_attribute_from_owner_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    for (size_t i = 0; i < _countof(this_->master_obj->attribute_flag); ++i)   // asm 0x554426-0x554468 (edi; ebp = 122+2i; esi = 128+4i; until esi >= 140 - the declared [3] dimension)
+    {
+        TRIBE_Master_Building_Object* master = this_->master_obj;              // asm 0x554426 (mov eax,[edi+14h]; the per-iteration re-read)
+        if (master->attribute_flag[i] < 4 || master->attribute_flag[i] == 8)   // asm 0x554429-0x554431 (cmp byte ptr [eax+ebp+98h], 4; jb - u8 UNSIGNED; the == 8 arm = the storemode patch folded)
+            continue;                                                          // asm loc_554457
+        __int16 attr_id = master->attribute_type_held[i];                      // asm 0x554433-0x554437 (mov dx,[ecx+eax]; the i16 @122+2i)
+        if (attr_id < 0)                                                       // asm 0x55443B-0x55443E (test dx,dx; jl - SIGNED)
+            continue;
+        TRIBE_Player* owner = this_->owner;                                    // asm 0x554440
+        owner->vfptr->add_attribute_num(owner, attr_id,
+            -master->attribute_amount_held[i], 0);                             // asm 0x554443-0x554451 (slot 32 = +0x80; the float @128+4i; fchs = the exact sign flip, the m32 store-round identity)
+    }
+    if (this_->attribute_type_held == 4)                                       // asm 0x55446E-0x554473 (the i16 @+0x5C = 92)
+    {
+        TRIBE_Player* owner = this_->owner;                                    // asm 0x554475
+        owner->vfptr->add_attribute_num(owner, 4,
+            -this_->attribute_amount_held, 0);                                 // asm 0x554478-0x554487 (the float @+0x54 = 84)
+        this_->vfptr->set_attribute(this_, -1, 0);                             // asm 0x55448D-0x554495 (slot 62 = +0xF8)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::add_to_production_queue. Original: @ 0x00557270
+// [0x557270, 0x557439), void __thiscall + 2 stack args (retn 8), idb :3952.
+// The cap gate (total >= 15 -> the notify 132), the count clamp, the
+// pay-retry loop (the failed attempts never charge), the Queued-Units pop
+// reservation, the same-master tail merge or the append with the
+// grow-by-10 array, the change_flag epilogue. Callers:
+// TRIBE_Command__do_command_make / do_command_queue.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__add_to_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy,
+    __int16 master_id, __int16 unit_count)
+{
+    if (this_->production_queue_total_units >= 15)                     // asm 0x557276-0x557281 (cmp ax,0Fh; jl proceeds)
+    {
+        (*base_game)->vfptr->notification(*base_game, 132, this_->owner->id, master_id, 0, 0);   // asm 0x557283-0x5572A4 (the base_game slot 17 = +0x44; 132 = the queue-full)
+        return;                                                        // asm 0x5572A7-0x5572AB
+    }
+    __int16 count = unit_count;                                        // asm 0x5572AE
+    if (unit_count + this_->production_queue_total_units > 15)          // asm 0x5572B2-0x5572BD (the movsx pair; the SIGNED sum/jle)
+        count = (__int16)(15 - this_->production_queue_total_units);    // asm 0x5572BF-0x5572C4 (edi = 0Fh - eax)
+    __int16 paid = 0;
+    int paid_ok = 0;
+    while (1)                                                          // asm 0x5572D1-0x557315 (the pay-retry: the first attempt charges `count`, the failures decrement and retry)
+    {
+        if (TRIBE_Player__pay_obj_cost(this_->owner, master_id, (float)count, 1))
+        {
+            paid = count;                                              // asm 0x55730D-0x55730F (jnz -> the proceed; the paid = the charged count, the degenerate 0 included)
+            paid_ok = 1;
+            break;
+        }
+        if (count <= 1)                                                // asm 0x5572E8/0x557315 (cmp di,1; jle/jg)
+        {
+            return;                                                    // asm loc_557435
+        }
+        --count;                                                       // asm 0x5572F2 (dec edi)
+    }
+    if (!paid_ok)                                                      // asm 0x557317 -> loc_557435 (all attempts failed - nothing charged)
+        return;
+    TRIBE_Player* owner = this_->owner;                                // asm 0x55731E/0x55733A
+    float queued_pop = TRIBE_Player__unit_pop_count(owner, master_id) * (float)count;   // asm 0x557321-0x55733D (unit_pop_count; fimul count - the integer operand at 53-bit; the double form = bit-identical)
+    owner->vfptr->add_attribute_num(owner, 80, queued_pop, 0);         // asm 0x557340-0x557342 (slot 32 = +0x80; 80 = Queued Units, the registry)
+    __int16 n = this_->production_queue_count;                         // asm 0x557348 ([esi+1FAh])
+    if (n > 0 && this_->production_queue[n - 1].master_id == master_id)   // asm 0x55734F-0x557365 (the same-master tail merge)
+    {
+        this_->production_queue[n - 1].unit_count = (__int16)(this_->production_queue[n - 1].unit_count + count);   // asm 0x557367 (add [ecx-2],di)
+        this_->production_queue_total_units = (__int16)(this_->production_queue_total_units + count);               // asm 0x55736B
+        ++this_->production_queue_change_flag;                          // asm loc_55742F
+        return;
+    }
+    if (n == this_->production_queue_size)                             // asm 0x557377-0x557381 (cmp ax,cx)
+    {
+        Production_Queue_Record* grown = (Production_Queue_Record*)calloc_internal(
+            this_->production_queue_size + 10, sizeof(Production_Queue_Record));   // asm 0x557383-0x557393 (the +10 slots; the 4-byte records)
+        if (grown == 0)                                                 // asm 0x557396-0x557398
+            return;                                                    // asm loc_557435
+        if (this_->production_queue != 0)                              // asm 0x55739E-0x5573A6
+        {
+            for (__int16 j = 0; j < this_->production_queue_size; ++j)  // asm 0x5573A8-0x5573DF (the i16 counter; the pair copy)
+            {
+                grown[j].master_id = this_->production_queue[j].master_id;           // asm 0x5573B3-0x5573C4
+                grown[j].unit_count = this_->production_queue[j].unit_count;         // asm 0x5573C8-0x5573D3
+            }
+            free_internal(this_->production_queue);                     // asm 0x5573E1-0x5573ED
+        }
+        this_->production_queue_size = (__int16)(this_->production_queue_size + 10);   // asm 0x5573F0
+        this_->production_queue = grown;                                // asm 0x5573F8
+    }
+    this_->production_queue[n].master_id = master_id;                   // asm 0x5573FE-0x55740B
+    this_->production_queue[n].unit_count = count;                      // asm 0x55740F-0x55741C
+    this_->production_queue_total_units = (__int16)(this_->production_queue_total_units + count);           // asm 0x557421
+    this_->production_queue_count = (__int16)(n + 1);                   // asm 0x557428 (inc word)
+    ++this_->production_queue_change_flag;                              // asm 0x55742F (inc byte [esi+204h])
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::remove_from_production_queue. Original: @ 0x00557440
+// [0x557440, 0x557593), void __thiscall + 2 stack args (retn 8), idb :3953.
+// The tail-first master_id scan, the per-unit reimburse, the Queued-Units
+// revocation, the entry decrement, the exhausted-entry shift, and the
+// position-0 block (the notify 125 + need_attr = -1 + the action list
+// delete). Caller: TRIBE_Command__do_command_queue.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__remove_from_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy,
+    __int16 master_id, __int16 unit_count)
+{
+    __int16 n = this_->production_queue_count;                         // asm 0x557445
+    if (n == 0)                                                        // asm 0x55744C-0x55744F
+        return;                                                        // asm loc_557590
+    __int16 idx = (__int16)(n - 1);                                    // asm 0x557455-0x557459 (dec; js)
+    if (idx < 0)
+        return;
+    Production_Queue_Record* queue = this_->production_queue;          // asm 0x55745F (the asm pointer-walk - sub eax,4 - transcribed as the indexed form; the element = the verified {i16,i16} record)
+    while (queue[idx].master_id != master_id)                          // asm 0x557468-0x557470
+    {
+        if (--idx < 0)                                                 // asm 0x557472-0x557478
+            return;
+    }
+    __int16 remove_n = unit_count;                                     // asm 0x557485-0x55748E (the clamp)
+    if (remove_n > queue[idx].unit_count)
+        remove_n = queue[idx].unit_count;
+    for (int j = remove_n; j > 0; --j)                                 // asm 0x557490-0x5574AC (ebp; the per-unit reimburse)
+        TRIBE_Player__reimburse_obj_cost(this_->owner, master_id, 1);  // asm 0x55749C-0x5574A6
+    TRIBE_Player* owner = this_->owner;                                // asm 0x5574AE-0x5574B3
+    float refund_pop = -(TRIBE_Player__unit_pop_count(owner, master_id) * (float)remove_n);   // asm 0x5574B9-0x5574CA (fimul; fchs)
+    owner->vfptr->add_attribute_num(owner, 80, refund_pop, 0);         // asm 0x5574CD-0x5574CF (slot 32)
+    queue[idx].unit_count = (__int16)(queue[idx].unit_count - remove_n);   // asm 0x5574D5-0x5574DB
+    ++this_->production_queue_change_flag;                             // asm 0x5574E0-0x5574F3 (the cl/inc interleaved with the total store)
+    this_->production_queue_total_units = (__int16)(this_->production_queue_total_units - remove_n);       // asm 0x5574E6
+    if (queue[idx].unit_count > 0)                                     // asm 0x557500-0x557506
+        return;                                                        // asm loc_557590
+    this_->production_queue_count = (__int16)(this_->production_queue_count - 1);   // asm 0x55750C
+    for (__int16 j = idx; j < this_->production_queue_count; ++j)      // asm 0x557521-0x55754C (the shift-left; the i16 counter)
+    {
+        queue[j].master_id = queue[j + 1].master_id;                   // asm 0x557521-0x557534
+        queue[j].unit_count = queue[j + 1].unit_count;                 // asm 0x557534-0x557547
+    }
+    if (idx == 0)                                                      // asm 0x55754E-0x557550
+    {
+        if (this_->production_queue_need_attr != -1)                   // asm 0x557552-0x55755D
+        {
+            (*base_game)->vfptr->notification(*base_game, 125, this_->owner->id,
+                this_->production_queue_need_attr, 0, 0);              // asm 0x55755F-0x557579 (slot 17; 125 = the need-attr cleared)
+            this_->production_queue_need_attr = -1;                    // asm 0x55757C
+        }
+        RGE_Action_List__delete_list(this_->production_queue_actions);   // asm 0x557585-0x55758B
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::remove_from_production_queue2. Original: @ 0x005575A0
+// [0x5575A0, 0x5576DD), void __thiscall + 1 stack arg (retn 4), idb :3954.
+// The flattened-unit-index walk (the per-entry counts) locates the entry; a
+// single unit is reimbursed and revoked; the position-0 block as above.
+// Caller: TRIBE_Command__do_command_unit_order.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__remove_from_production_queue2_new(TRIBE_Building_Object* this_, DWORD dummy,
+    int position)
+{
+    __int16 n = this_->production_queue_count;                         // asm 0x5575A6
+    if (n == 0)                                                        // asm 0x5575AD-0x5575B0
+        return;                                                        // asm loc_5576D9
+    int flat = 0;                                                      // asm 0x5575BE (ecx)
+    __int16 entry = 0;                                                 // asm 0x5575BC (edi)
+    int in_entry = 0;                                                  // asm 0x5575C0 (eax)
+    while (position != flat)                                           // asm 0x5575C0-0x5575E3
+    {
+        if (++in_entry >= this_->production_queue[entry].unit_count)   // asm 0x5575C4-0x5575D2
+        {
+            if (++entry >= n)                                          // asm 0x5575D4-0x5575DA
+                return;                                                // asm loc_5576D9
+            in_entry = 0;                                              // asm 0x5575E0
+        }
+        ++flat;                                                        // asm 0x5575E2
+    }
+    TRIBE_Player__reimburse_obj_cost(this_->owner,
+        this_->production_queue[entry].master_id, 1);                  // asm 0x5575E5-0x5575F5 (bx = [ecx+edi*4])
+    TRIBE_Player* owner = this_->owner;                                // asm 0x5575FA/0x557613
+    float refund_pop = -TRIBE_Player__unit_pop_count(owner,
+        this_->production_queue[entry].master_id);                     // asm 0x5575FD-0x557618 (fchs; NO count multiply = the single unit)
+    owner->vfptr->add_attribute_num(owner, 80, refund_pop, 0);         // asm 0x55761B-0x55761D (slot 32)
+    this_->production_queue[entry].unit_count--;                       // asm 0x557623-0x557629
+    ++this_->production_queue_change_flag;                             // asm 0x55762E-0x557641
+    this_->production_queue_total_units--;                             // asm 0x557634
+    if (this_->production_queue[entry].unit_count <= 0)                // asm 0x557647-0x557653
+    {
+        this_->production_queue_count = (__int16)(this_->production_queue_count - 1);   // asm 0x557655
+        for (__int16 j = entry; j < this_->production_queue_count; ++j)   // asm 0x55766A-0x557695 (the shift-left)
+        {
+            this_->production_queue[j].master_id = this_->production_queue[j + 1].master_id;   // asm 0x55766A-0x557679
+            this_->production_queue[j].unit_count = this_->production_queue[j + 1].unit_count;   // asm 0x55767D-0x55768A
+        }
+    }
+    if (position == 0)                                                 // asm 0x557697-0x557699 (test ebp,ebp; jnz skips)
+    {
+        if (this_->production_queue_need_attr != -1)                   // asm 0x55769B-0x5576A6
+        {
+            (*base_game)->vfptr->notification(*base_game, 125, this_->owner->id,
+                this_->production_queue_need_attr, 0, 0);              // asm 0x5576A8-0x5576C2 (slot 17)
+            this_->production_queue_need_attr = -1;                    // asm 0x5576C5
+        }
+        RGE_Action_List__delete_list(this_->production_queue_actions);   // asm 0x5576CE-0x5576D4
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::unit_in_production_queue. Original: @ 0x005576E0
+// [0x5576E0, 0x557734), i16 __thiscall + 1 stack arg (retn 4), idb :3955.
+// The flattened walk; the entry's master_id at the position, else -1.
+// Caller: TRIBE_Panel_Object::draw_prod_queue.
+// ----------------------------------------------------------------------------
+__int16 __fastcall TRIBE_Building_Object__unit_in_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy,
+    int position)
+{
+    __int16 n = this_->production_queue_count;                         // asm 0x5576E4
+    if (n == 0)                                                        // asm 0x5576EB-0x5576EE
+        return -1;                                                     // asm loc_55772C
+    int flat = 0;                                                      // asm 0x5576F6
+    __int16 entry = 0;                                                 // asm 0x5576F4 (edx)
+    int in_entry = 0;                                                  // asm 0x5576F8
+    while (position != flat)                                           // asm 0x5576FA-0x557719
+    {
+        if (++in_entry >= this_->production_queue[entry].unit_count)   // asm 0x5576FE-0x55770C
+        {
+            if (++entry >= n)                                          // asm 0x55770E-0x557714
+                return -1;                                             // asm loc_55772C
+            in_entry = 0;                                              // asm 0x557716
+        }
+        ++flat;                                                        // asm 0x557718
+    }
+    return this_->production_queue[entry].master_id;                   // asm 0x55771B-0x557724 (mov ax,[ecx+edx*4])
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::advance_production_queue. Original: @ 0x00557740
+// [0x557740, 0x5577E9), void __thiscall (retn 0), idb :3956.
+// The front-entry completion: the Queued-Units pop revocation, the unit
+// count decrement, the change_flag, the exhausted-entry shift-left. Called
+// by update_production_queue.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__advance_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    if (this_->production_queue_count == 0)                            // asm 0x557743-0x55774B
+        return;                                                        // asm loc_5577E8
+    TRIBE_Player* owner = this_->owner;                                // asm 0x557757
+    float refund_pop = -TRIBE_Player__unit_pop_count(owner,
+        this_->production_queue[0].master_id);                         // asm 0x55775D-0x557582 (movsx edx,word ptr [eax]; fchs; NO count multiply)
+    owner->vfptr->add_attribute_num(owner, 80, refund_pop, 0);         // asm 0x557571-0x557773 (slot 32)
+    this_->production_queue[0].unit_count--;                           // asm 0x557779-0x557780
+    ++this_->production_queue_change_flag;                             // asm 0x557784-0x557792
+    this_->production_queue_total_units--;                             // asm 0x55778A
+    if (this_->production_queue[0].unit_count > 0)                     // asm 0x557791-0x55779F
+        return;                                                        // asm loc_5577E8
+    this_->production_queue_count--;                                   // asm 0x5577A6
+    for (__int16 i = 0; i < this_->production_queue_count; ++i)        // asm 0x5577AD-0x5577E6 (the shift-left)
+    {
+        this_->production_queue[i].master_id = this_->production_queue[i + 1].master_id;   // asm 0x5577BB-0x5577C6
+        this_->production_queue[i].unit_count = this_->production_queue[i + 1].unit_count;   // asm 0x5577CA-0x5577D9
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::empty_production_queue. Original: @ 0x005577F0
+// [0x5577F0, 0x5578BE), void __thiscall (retn 0), idb :3957.
+// The full reimburse + the pop revocation per entry, the notify 125 +
+// need_attr = -1, the list delete, the counters. Called by the destructor/
+// recycle (owned, route) and by update_production_queue (the AI path).
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__empty_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    for (int i = 0; i < this_->production_queue_count; ++i)            // asm 0x5577F7-0x557857 (ebx, the int counter vs the movsx'd count)
+    {
+        int master_id = this_->production_queue[i].master_id;          // asm 0x557802-0x557808 (movsx edi)
+        int units = this_->production_queue[i].unit_count;             // asm 0x55780C-0x557815
+        for (int j = units; j > 0; --j)                                // asm 0x557819-0x557829 (ebp; the do-while form)
+            TRIBE_Player__reimburse_obj_cost(this_->owner, master_id, 1);   // asm 0x55781D-0x557823
+        TRIBE_Player* owner = this_->owner;                            // asm 0x55782B
+        float refund_pop = -(TRIBE_Player__unit_pop_count(owner, master_id) * (float)units);   // asm 0x55782E-0x557842 (fimul; fchs)
+        owner->vfptr->add_attribute_num(owner, 80, refund_pop, 0);     // asm 0x557845-0x557847 (slot 32)
+    }
+    if (this_->production_queue_need_attr != -1)                       // asm 0x55785B-0x557866
+    {
+        (*base_game)->vfptr->notification(*base_game, 125, this_->owner->id,
+            this_->production_queue_need_attr, 0, 0);                  // asm 0x557868-0x557884 (slot 17; the arg4 = 0, the arg5 = 0)
+        this_->production_queue_need_attr = -1;                        // asm 0x557887
+    }
+    this_->production_queue_count = 0;                                 // asm 0x557890-0x557895
+    RGE_Action_List__delete_list(this_->production_queue_actions);     // asm 0x557896-0x55789F
+    this_->production_queue_total_units = 0;                           // asm 0x5578A4-0x5578AA
+    ++this_->production_queue_change_flag;                             // asm 0x5578A7-0x5578B5 (al; inc)
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::update_production_queue. Original: @ 0x005578C0
+// [0x5578C0, 0x557B1A), void __thiscall (retn 0), idb :3958. Caller:
+// TRIBE_Building_Object::update+620.
+// The SEH = the allocation-unwind M11 scoped form (the chunk @0x644990, the
+// var_4 state machine collapsed per the work2 precedent). The gates: the
+// enabled/count checks; the work_status (slot 252 = +0x3F0) type block
+// {102 Make unit, 103 Make tech, 123 Housing, 124 Pack, 125 Unpack} -> the
+// auto-pause (102 additionally only for the human: the slot 7
+// computerPlayer); then the empty-list make path with the pop feasibility
+// chains (the X87 masks: the 41h LE on the cap, the 1h C0-only LT on the
+// headroom), the need-attr notify pair (124 set / 125 cleared), and the
+// action-list update -> the remove+advance on the completion types 3/1.
+// ----------------------------------------------------------------------------
+void __fastcall TRIBE_Building_Object__update_production_queue_new(TRIBE_Building_Object* this_, DWORD dummy)
+{
+    if (this_->production_queue_enabled == 0 || this_->production_queue_count == 0)   // asm 0x5578DC-0x5578F2 ([esi+1FEh]; [esi+1FAh])
+        return;
+    __int16 ws_type = 0;
+    __int16 ws_a = 0;
+    __int16 ws_b = 0;
+    if (this_->vfptr->work_status(this_, &ws_type, &ws_a, &ws_b, 0, 0))   // asm 0x5578F8-0x557915 (slot 252 = +0x3F0; the 3 i16 out-params)
+    {
+        if (ws_type == RGE_ACTION_TYPE_MAKE_UNIT                       // asm 0x557919-0x557922 (cmp ax,66h - Make unit)
+            && this_->owner->vfptr->computerPlayer(this_->owner) == 0)   // asm 0x557924-0x55792E (the PLAYER vtbl slot 7 = +0x1C)
+        {
+            this_->production_queue_auto_paused = 1;                   // asm 0x55794D-0x557970 ([esi+205h] = 517)
+            return;
+        }
+        if (ws_type == RGE_ACTION_TYPE_MAKE_TECH || ws_type == RGE_ACTION_TYPE_HOUSING
+            || ws_type == RGE_ACTION_TYPE_PACK || ws_type == RGE_ACTION_TYPE_UNPACK)   // asm 0x557935-0x55794B (67h Make tech / 7Bh Housing / 7Ch Pack / 7Dh Unpack)
+        {
+            this_->production_queue_auto_paused = 1;
+            return;
+        }
+    }
+    this_->production_queue_auto_paused = 0;                           // asm 0x557965-0x557970
+    RGE_Action_List* actions = this_->production_queue_actions;
+    if (actions->list == 0)                                            // asm 0x55796B-0x557977 ([eax+8]; test; jnz skips the make)
+    {
+        double pop_count = TRIBE_Player__unit_pop_count(this_->owner,
+            this_->production_queue[0].master_id);                     // asm 0x55797D-0x55798A (the double-return constant; the original consumes it on the x87 stack with NO m32 store - the double local = the 53-bit capture)
+        float* attributes = this_->owner->attributes;                  // asm 0x55798F-0x557992 (+0xAC = 172)
+        __int16 need = 0;
+        if (!X87_LE_NAN((double)attributes[11] + (double)attributes[81] + pop_count,
+                (double)attributes[32]))                               // asm 0x557993-0x5579AF (fld [edx+2Ch] = 11 Current Population; fadd [edx+144h] = 81 Training Count; fadd st,st(1) = pop; fcomp [edx+80h] = 32 Bonus Population Cap; test ah,41h = the LE-taken set)
+            need = 32;                                                 // asm 0x5579B0-0x5579B2 (fstp st; edi = 20h)
+        else if (X87_LT_NAN((double)attributes[4] - (double)attributes[81] - pop_count, 0.0f))   // asm 0x5579B9-0x5579D1 (fld [edx+10h] = 4 Population Headroom; fsub [edx+144h]; fsub st,st(1); fcomp const_f_zero; test ah,1 = the C0-only {<, NaN} set)
+            need = 4;                                                  // asm 0x5579D7 (edi = 4)
+        if (need != 0)                                                 // asm 0x5579DC (the converge)
+        {
+            if (this_->owner->vfptr->computerPlayer(this_->owner) != 0)   // asm 0x5579DC-0x5579E3 (slot 7)
+            {
+                TRIBE_Building_Object__empty_production_queue_new(this_, 0);   // asm 0x5579E5-0x5579FC (this batch - routes)
+            }
+            else
+            {
+                if (this_->production_queue_need_attr != need)          // asm 0x5579FD-0x557A07 (cmp ax,di; jz out)
+                {
+                    if (this_->production_queue_need_attr != -1)        // asm 0x557A0D-0x557A11
+                        (*base_game)->vfptr->notification(*base_game, 125, this_->owner->id,
+                            this_->production_queue_need_attr, 0, 0);   // asm 0x557A13-0x557A2F (slot 17; 125)
+                    this_->production_queue_need_attr = need;           // asm 0x557A35-0x557A3D
+                    (*base_game)->vfptr->notification(*base_game, 124, this_->owner->id, need, 0, 0);   // asm 0x557A44-0x557A55 (124 = the need-attr set)
+                }
+            }
+            return;                                                    // asm 0x557A58-0x557A68
+        }
+        if (this_->production_queue_need_attr != -1)                   // asm 0x557A69-0x557A76 (cmp dx,-1; jz skips)
+        {
+            (*base_game)->vfptr->notification(*base_game, 125, this_->owner->id,
+                this_->production_queue_need_attr, 0, 0);              // asm 0x557A78-0x557A93 (slot 17)
+            this_->production_queue_need_attr = -1;                    // asm 0x557A96
+        }
+        void* mem = NULL;
+        TRIBE_Action_Make_Obj* mk = NULL;
+        __try
+        {
+            mem = operator_new_internal(sizeof(TRIBE_Action_Make_Obj));   // asm 0x557A9E-0x557AA5 (push 50h = 80 = sizeof walked: the base RGE_Action 64 + the obj_id/work_done/unique_id/side_switch tail)
+            if (mem != 0)                                               // asm 0x557AAC-0x557AB6
+                mk = TRIBE_Action_Make_Obj__TRIBE_Action_Make_Obj2((TRIBE_Action_Make_Obj *)mem,
+                    (RGE_Action_Object *)this_, this_->production_queue[0].master_id, -1, 0);   // asm 0x557AB8-0x557ACD (uniqueID = -1, paid = 0)
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            if (mk == NULL && mem != NULL)                              // the ctor-throw unwind (the funclet @0x644990)
+                operator_delete_internal(mem);
+            mk = NULL;
+        }
+        if (mk != NULL)                                                 // asm 0x557AD1-0x557AD7
+            RGE_Action_List__add_action(actions, (RGE_Action *)mk);    // asm 0x557AD9-0x557AE0
+    }
+    unsigned __int8 upd = actions->vfptr->update(actions);             // asm 0x557AE5-0x557AED (the list's slot 4 = +0x10)
+    if (upd == 3 || upd == 1)                                          // asm 0x557AF0-0x557AF6 (cmp al,3; jz / cmp al,1; jnz)
+    {
+        RGE_Action_List__remove_action(actions);                       // asm 0x557AF8-0x557AFE
+        TRIBE_Building_Object__advance_production_queue_new(this_, 0);   // asm 0x557B03-0x557B05 (this batch - routes)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// TRIBE_Building_Object::production_queue_status. Original: @ 0x00557B20
+// [0x557B20, 0x557B90), int __thiscall + 2 stack args (retn 8), idb :3959.
+// The UI/AI status query: the in-flight Make_Obj action (the action_type
+// 102 @+4) reports via get_info; else the queue-head fallback.
+// Callers: TribeMainDecisionAIModule::getIdleBuilding,
+// TRIBE_Panel_Object::draw.
+// ----------------------------------------------------------------------------
+int __fastcall TRIBE_Building_Object__production_queue_status_new(TRIBE_Building_Object* this_, DWORD dummy,
+    __int16* master_id, __int16* progress)
+{
+    *master_id = -1;                                                   // asm 0x557B2D (mov word ptr [edi],0FFFFh)
+    *progress = 0;                                                     // asm 0x557B32
+    TRIBE_Action_Make_Obj* mk = (TRIBE_Action_Make_Obj*)RGE_Action_List__get_action(this_->production_queue_actions);   // asm 0x557B37-0x557B42
+    if (mk != 0 && mk->action_type == RGE_ACTION_TYPE_MAKE_UNIT)       // asm 0x557B44-0x557B4B (cmp word ptr [eax+4],66h - Make unit)
+    {
+        TRIBE_Action_Make_Obj__get_info(mk, master_id, progress, 0, 0);   // asm 0x557B4D-0x557B55
+        return 1;                                                      // asm 0x557B5C-0x557B5E
+    }
+    if (this_->production_queue_count <= 0)                            // asm 0x557B65-0x557B6D
+        return 0;                                                      // asm loc_557B8B
+    *master_id = this_->production_queue[0].master_id;                 // asm 0x557B6F-0x557B7D ([eax])
+    *progress = 0;                                                     // asm 0x557B7D-0x557B81
+    return 1;                                                          // asm 0x557B78
+}
+
 void install_TRIBE_Building_Object()
 {
     setHook((void*)0x005531A0, TRIBE_Building_Object__TRIBE_Building_Object_new);
@@ -536,4 +1232,31 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x00553640, TRIBE_Building_Object__TRIBE_Building_Object3_new);
     setHook((void*)0x00553830, TRIBE_Building_Object__destructor_new);
     setHook((void*)0x00553AA0, TRIBE_Building_Object__recycle_out_of_game_new);
+    // BD1' batch (2026-12-02): the power/gate/getter family - 16 functions.
+    setHook((void*)0x00553150, TRIBE_Building_Object__is_powered_new);
+    setHook((void*)0x00553180, TRIBE_Building_Object__do_i_care_about_power_new);
+    setHook((void*)0x005533E0, TRIBE_Building_Object__getGateLocked_new);
+    setHook((void*)0x005544B0, TRIBE_Building_Object__give_building_attribute_to_owner_new);
+    setHook((void*)0x00554510, TRIBE_Building_Object__destroy_obj_new);
+    setHook((void*)0x00555F40, TRIBE_Building_Object__modify_new);
+    setHook((void*)0x00555F70, TRIBE_Building_Object__transform_new);
+    setHook((void*)0x00556250, TRIBE_Building_Object__cancel_object_new);
+    setHook((void*)0x005567C0, TRIBE_Building_Object__set_angle_new);
+    setHook((void*)0x00557ED0, TRIBE_Building_Object__extra_arrow_count_new);
+    setHook((void*)0x005582A0, TRIBE_Building_Object__garrisoned_count_new);
+    setHook((void*)0x005582C0, TRIBE_Building_Object__have_action_new);
+    setHook((void*)0x005582F0, TRIBE_Building_Object__isGateOpenable_new);
+    setHook((void*)0x00558360, TRIBE_Building_Object__setGateLocked_new);
+    setHook((void*)0x005586B0, TRIBE_Building_Object__getLinkedChild_new);
+    setHook((void*)0x00559DF0, TRIBE_Building_Object__new_sprite_new);
+    // BD2' batch (2026-12-02): the production-queue family + the attribute take-back - 9 functions.
+    setHook((void*)0x00554410, TRIBE_Building_Object__take_building_attribute_from_owner_new);
+    setHook((void*)0x00557270, TRIBE_Building_Object__add_to_production_queue_new);
+    setHook((void*)0x00557440, TRIBE_Building_Object__remove_from_production_queue_new);
+    setHook((void*)0x005575A0, TRIBE_Building_Object__remove_from_production_queue2_new);
+    setHook((void*)0x005576E0, TRIBE_Building_Object__unit_in_production_queue_new);
+    setHook((void*)0x00557740, TRIBE_Building_Object__advance_production_queue_new);
+    setHook((void*)0x005577F0, TRIBE_Building_Object__empty_production_queue_new);
+    setHook((void*)0x005578C0, TRIBE_Building_Object__update_production_queue_new);
+    setHook((void*)0x00557B20, TRIBE_Building_Object__production_queue_status_new);
 }

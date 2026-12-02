@@ -1323,8 +1323,15 @@ void setCoreHooks()
     //CB1C2 !!
     //
     //is_gate_openable
-    static const BYTE is_gate_openable_patch[] = { 0x8B, 0x41, 0x14, 0x56, 0x66, 0x83, 0x78, 0x1E, 0x08, 0x75, 0x51, 0x8B, 0xF1, 0x57 };
-    writeData(0x005582F0, is_gate_openable_patch, sizeof(is_gate_openable_patch));
+    // retired 2026-12-02: TRIBE_Building_Object::isGateOpenable is now OWNED
+    // (TRIBE_Building_Object__isGateOpenable_new, hooked at this exact entry
+    // 0x005582F0). The 14-byte patch rewrote the function's first bytes - the
+    // entry-fight class: it would overwrite (or be overwritten by) the setHook
+    // E9 depending on init order. The patch was a semantically-vanilla entry
+    // optimization (the group-8 gate + the fail jump, rejoining at 0x5582FE);
+    // the replacement reproduces the vanilla body - nothing to bake.
+    //static const BYTE is_gate_openable_patch[] = { 0x8B, 0x41, 0x14, 0x56, 0x66, 0x83, 0x78, 0x1E, 0x08, 0x75, 0x51, 0x8B, 0xF1, 0x57 };
+    //writeData(0x005582F0, is_gate_openable_patch, sizeof(is_gate_openable_patch));
     //capture_frame_3d_square
     writeNops(0x0054CE9A, 8);
     writeNops(0x0054CEA5, 3);

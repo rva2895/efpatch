@@ -312,6 +312,13 @@ reconciled perfectly while the join topology was wrong. Exits verify
 WHERE the function ends; the inbound reconciliation verifies HOW it gets
 there. Both are mandatory, and neither substitutes for the other.
 
+COMPANION DISCIPLINE (the same session): a zero-hit grep concludes
+absence only after the same pattern, run on a known-positive control (a
+tier/file with verified hits), returns hits. The BD1' round's "ZERO
+TRIBE_Building_Object constants" claim died on exactly this - the broken
+pattern matched neither Building nor the known-positive Combat tier; one
+control run would have exposed it before the claim left the room.
+
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below
    exactly (rendered compilable per the project's conventions; the original
