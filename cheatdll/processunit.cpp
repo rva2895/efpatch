@@ -164,7 +164,12 @@ __declspec(naked) void __stdcall process_effect(void* effect, int game_ptr)
 void setProcessUnitHooks ()
 {
     //setHook ((void*)0x0055A760, &_type70);
-    setHook ((void*)0x0055A974, regenFix);
+    // retired 2026-12-02: baked into TRIBE_Combat_Object__update_new
+    // (cheatdll/src/engine/object/TRIBE_Combat_Object.cpp), see 0x0055A974 -
+    // the air-units regen extension (Bomber/Fighter/Air Transport with
+    // attributes[212] > 0) joins the isMaster [49] ladder in the
+    // replacement.
+    //setHook ((void*)0x0055A974, regenFix);
 }
 #pragma optimize( "", on )
 

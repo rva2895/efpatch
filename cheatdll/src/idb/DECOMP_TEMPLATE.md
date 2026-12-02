@@ -285,6 +285,33 @@ THE RULES:
 5. THE RE-OPENING RULE: the .c stays disabled for the function until the
    owner re-rules; a regenerated .c does not re-enable it by itself.
 
+## THE JOIN-INBOUND RECONCILIATION GATE (owner-directed 2026-12-02, the
+   attack3 fire-gate desync)
+
+THE .lst's join labels carry their inbound-edge lists in the XREF
+comments (`loc_55BF97: ; CODE XREF: ...+163j ...`). THE GATE: for EVERY
+join label in the function's asm range, the XREF edge set PLUS the
+fall-through edges must reconcile 1:1 against the transcription's
+control flow (its gotos and its falls) - mechanically, per label, at the
+decode stage before any code is written, and again at post-write. A
+mismatch in either direction is a control-flow transcription bug:
+
+- an asm inbound with no transcription edge = a MISREAD jcc/jmp. Origin
+  class: attack3's jz at BF83 targets loc_55BF97 (the shots test),
+  short-circuiting the missile_id gate for firstShot == 0; the render
+  read it as a fall-through into the missile test - the emitted body
+  fired the muzzle flash for firstShot == 0 / mi >= 0 / shots <= 0 calls
+  the vanilla skips (one extra visual object per such call, the A/B
+  logs' single divergence). The XREF and the capstone je were both in
+  the quoted artifacts; only the reconciliation step was missing.
+- a transcription edge with no asm inbound = an invented path.
+
+THE EXIT-PATH INVENTORY IS NOT SUFFICIENT BY ITSELF: attack3's exits
+(the shared zero-return with its 4 inbounds, the two attack4 epilogues)
+reconciled perfectly while the join topology was wrong. Exits verify
+WHERE the function ends; the inbound reconciliation verifies HOW it gets
+there. Both are mandatory, and neither substitutes for the other.
+
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below
    exactly (rendered compilable per the project's conventions; the original

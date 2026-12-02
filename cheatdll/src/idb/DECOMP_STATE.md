@@ -9190,3 +9190,387 @@ rounds).
 - THE LADDER: 73/79 (the TC10 fns written but the file lost; the re-insertion = the first task). THE TC10 REMAINDER: reposition_artifact / change_ownership / update / initUnitAI / set_object_state / damage. THE STANDING BAKES: expl2 @0x55A881 (update). CARRIED: the common.h collisionUnits comment fix (provisional); the idb regen items.
 
 - NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md, DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md, DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the TC10 fns (higher_than_target/area_attack/work2) FULLY DECODED but the CODE LOST (the context exhausted mid-batch; TRIBE_Combat_Object.cpp restored to HEAD aefaeb8 = the attack3 pass 2). THE DECODE RESULTS ARE IN THE STATE ENTRIES ABOVE (the TC10 session block) - READ THEM FIRST. RGE_Combat_Object.cpp has the DMG enrichment (the victim params in the both-legs damage_new). harbor.cpp has :373/:374 retired. TRIBE_Combat_Object.cpp installer hooks reference higher_than_target_new/area_attack_logger/work2_new (the C2065s expected). THE HARNESS: g_areaAttackTraceOrig (1 = the vanilla, 0 = _new), the A3cand row removed (the owner: useless for comparison), the A3G gate-outcome rows (6=the level, 9=the Building, 12=the wr/ally, 16=the Pummel, 30=the distance, 32=the roll), the DMG rows enriched (the victim params). THE A/B RUN: the rnd delta confirmed = the draw-count flip = the excess-chain precision (the long double fix). THE IMMEDIATE: (1) insert the 3 TC10 fns before the installer (the decode results above = the complete spec; the asm walks are banked - re-read the .lst only for the insertion details); (2) compile per function; (3) the gates: the /Fa censuses, the width diffs x3, the scan, the LINK gate; (4) the DIAG harness lines (the A3G rows + the DMG enrichment already in RGE_Combat_Object.cpp); (5) the owner A/B re-runs. PROTOCOL: the two-pass bar (all 3 single-pass: max 807 < 4096); the enum literals (the include chain broke - use the cited values); the i16 map dims (the short locals); the long double excess/sqrt chains (the 80-bit; MSVC long double = the x87 on x86); the precise brackets; the gate-outcome DIAG rows; the DMG enrichment (the both-legs); the callee-address verification by .lst proc lines (the desync minimum); the approval gate before every write; the DIAG removal at ship."
+
+## SESSION (2026-12-01): TC10 RE-INSERTED FROM THE .I RECOVERY + SHIPPED; THE DIAG REMOVED
+
+- TC10 WRITTEN + GATED + IN-GAME CLEAN (the ladder 76/79): higher_than_target
+  @0x0055DA10 [0x55DA10,0x55DCE3) int retn 4 (:4022); area_attack @0x0055DCF0
+  [0x55DCF0,0x55DFF8) u8 retn 18h (:4023); work2 @0x0055EEC0 [0x55EEC0,0x55F1E7)
+  void retn 1Ch (:4039). THE RECOVERY: the code was lost with the mid-batch
+  restore, but the untracked TRIBE_Combat_Object.i (the /P capture, 18:38)
+  held all three transcriptions; re-grounded instruction-by-instruction on
+  the .lst (:583719/:584026/:586084) + the .c and CORRECTED at three real
+  transcription bugs: (1) higher_than_target p3 tuples transposed (the X arm
+  {|rx| <= |ry|, NaN} = p2(cx-1,cy) + p3(cx+1,cy); the Y arm = p2(cx,cy-1) +
+  p3(cx,cy+1) - the asm var_10/var_14/var_8/var_C staging + the .c agree;
+  the spec's tuple note carried the same garble); (2) area_attack ally
+  polarity INVERTED in the .i (asm 0x55DE8A jnz skips when isAlly != 0 -
+  allies IMMUNE to the short-range splash; the keep-condition = wr > 1.0
+  ordered || !isAlly); (3) work2's notify arm reads the inAttackRange2
+  OUT-WRITE (0x446020 slot 245 always writes 0 then 1 on inside-minimum;
+  the original passes &target_in and re-reads the slot at 0x55EFDE; the .i
+  tested the never-clobbered param = the unconditional notify). PLUS the
+  phantom names (tile->object_count -> TileObject_Count @13; map->width ->
+  map_width; TRIBE_Master_Static_Object never existed - RGE_Master_Static_
+  Object is the declared member type) and the missing owner decl (the
+  TU-breaking C2065). THE FOUR BANKED DESYNC FIXES ARE IN: THIS->owner
+  (0x55DF61 mov ecx,[edi+18h]), X87_LT_NAN drain (0x55DF8E test ah,1 =
+  C0-only = {<, NaN}), the excess/sqrt chains with NO m32 store-rounds (the
+  long double locals compile to the PC53-faithful subsd/mulsd/sqrtl-st0
+  forms - the emission matches the TC10 census mulsd x2/comisd x3 exactly),
+  the (double) bounds feeds. THE MAP DIMS: the (short) casts emit the exact
+  16-bit loads (movzx ecx, WORD PTR [eax+8] = the .lst pair (8,2)). THE
+  BAKES: back_to_work_3 (the worker gate 58 || 14 Trawler) + back_to_work_4
+  (the alarm set 9/10/109/82/7353) - the harbor stubs' forms verified
+  (harbor.cpp:280-314), the harbor hooks retired in place. GATES: the TU 0
+  errors; the /Fa walks x3 + the trampoline EXACT (the slots +0x3E8/
+  +0x3D4/+0x1E0/+0x39C/+0x17C/+0xE8/+0xFC; the probe tuples materialized;
+  fsqrt + the st0 fsub chain; the 80010003h magic; the 16-bit dim loads);
+  the width diffs x3 critical=0 (the SUSPICIOUS = the DIAG id-reads + the
+  script's cmp dl,[...] parse gap [the [a-d][xh] pattern misses the
+  l-forms - the .lst side dropped, the actual pair matches; CARRIED as the
+  script item] + the SEH [ebp+8] scaffolding); the writer scan 0 collisions
+  (3,158 literals; the 6 in-range = the own hooks + the retired harbor
+  lines); LINK CLOSED. THE CTOR1 HOOK RESTORED (0x00559E00 - the
+  unrecorded working-tree removal = the broken-edit casualty;
+  owner-approved). The stale attack2 "slot 253" comment corrected to
+  237/+0x3B4 (owner-approved). THE OWNER A/B RE-RUNS: ALL CLEAN (no
+  desync). THE DIAG REMOVED AT SHIP (owner-directed): the logger/orig
+  PROCs, aa_log, g_areaAttackTraceOrig, the six A3G rows (unwrapped to the
+  plain continues), the DMG row in RGE_Combat_Object.cpp (the extern
+  aa_log consumer); the installer = 73 lines / 73 unique / 0 dupes
+  (0055DCF0 -> area_attack_new direct). THE SHIP GATES: the TU 0 errors;
+  the emission diff (the pre-removal /Fa vs the ship /Fa): 74 PROCs
+  byte-identical, removed = exactly the 2 DIAG PROCs, changed =
+  area_attack_new (-49 instrs = the DIAG sequences) + the installer only;
+  the width diff re-run (the 0x10 DIAG class GONE, critical=0); the
+  zero-symbol sweep = 0 in the listing and the tree (the lone _fabsl = the
+  excess chain's own value-exact fabs, present in the A/B-tested build);
+  LINK CLOSED (efpatch.dll 775,680). THE LESSONS: (a) the /P snapshot
+  (.i) recovers lost code but is a MID-BATCH form - every statement
+  re-verifies against the .lst before use (three bugs caught); (b) the
+  emission-diff script trap recurs (the vacuous first diff - the list
+  conversion failed silently; the multiset form + the explicit counts are
+  the standing method); (c) the register-reallocation noise dominates the
+  naive text diff after any body edit - the (offset,width) multiset is
+  the invariant to diff, not the instruction text.
+- THE LADDER: 76/79. THE TC10 REMAINDER: reposition_artifact /
+  change_ownership / update / initUnitAI / set_object_state / damage. THE
+  STANDING BAKES: expl2 @0x55A881 (update). CARRIED: the common.h
+  collisionUnits comment fix (provisional); the idb regen items; the
+  store_read script's l-form parse gap.
+
+- NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the TC ladder
+  76/79 - higher_than_target/area_attack/work2 SHIPPED (in-game clean, the
+  DIAG removed; the details in the 2026-12-01 session block). THE TC10
+  REMAINDER: reposition_artifact / change_ownership / update / initUnitAI
+  / set_object_state / damage (the .c bodies exist; the asm walks owed
+  smallest-first). THE STANDING BAKES: expl2 @0x55A881 (update). THE
+  TRIBE vtbl slot map (binary-exact, the 2026-12-01 walk): work2 = 227/
+  +0x38C, set_only_action = 231/+0x39C, area_attack = 237/+0x3B4,
+  inAttackRange2 = 245/+0x3D4, higher_check_for_cliff = 250/+0x3E8,
+  higher_than_target = 251/+0x3EC; damage = 58/+0xE8,
+  set_attribute_amount = 63/+0xFC, calc_attack_modifier = 95/+0x17C,
+  notify = 120/+0x1E0; the PLAYER vtbl: computerPlayer = 7/+0x1C, isAlly
+  = 9/+0x24. PROTOCOL: the approval gate before every write; the
+  callee-address verification by .lst proc lines; the two-pass bar; the
+  width diffs + the /Fa censuses + the scan + the LINK gate per batch;
+  the DIAG harness only on owner request, removed at ship."- REPOSITION_ARTIFACT @0x0055C540 [0x55C540,0x55C87F) void retn (:4007)
+  WRITTEN + GATED (the ladder 77/79): the artifact repositioning - the
+  set_object_state caller (group 21 alive -> a >=3 state); the expanding
+  ring search (col--/anchor_y--/mapcol++/row++ per ring; the exhausted
+  break = col==0 AND mapcol==width-1 AND anchor_y==0 AND row==height-1 -
+  the .lst 0x55C798-0x55C7B0 chain; THE .C'S SINGLE-CONDITION BREAK IS THE
+  FLOW-RENDER LOSS); the candidates gated on get_terrain not in {1,2} (the
+  water forms) and master check_placement == 0 (the master vtbl slot 14 =
+  +0x38; the 12 pushes owner,x,y,0,1,1,1,0,1,1,0,0 - the .c exact; the
+  vertical-RIGHT probe passes check_vis=0, the rest 1 - the exit polarity =
+  al==0, the placement-found arm); the tail: set_location (:3876) +
+  exit_obj (slot 85) when garrisoned + teleport (slot 42, fstp st discard)
+  + change_ownership(world->players[0]) (slot 47; players @+0x4C = the
+  TRIBE_Player* elements) + move_to(0,x,y,z) (slot 70) + hp = 1.0f (@60).
+  THE OWNER-DIRECTED FORM: the scans = for loops (the ring-head tests =
+  the for headers), the jz-exits = the placed flag + the breaks (the
+  equivalence documented); no goto. THE BOUNDARY CASTS: (RGE_Player*)owner
+  x4 (the .c's cast real - TRIBE_Player/RGE_Player unrelated),
+  (RGE_Player*)players[0], (RGE_Static_Object*)this_ (the set_location
+  constant), the idb->class result cast on inside_obj. GATES: the TU 0
+  errors; the /Fa EXACT (4x get_terrain folded 0x495B50, 4x check_placement
+  +0x38, the slots +0x154/+0xA8/+0xBC/+0x118, hp 3f800000H @+60); the
+  width diff PASS (critical=0, suspicious=0, benign=2 = the captured
+  owner/inside locals); the scan 0 in-range; LINK CLOSED (efpatch.dll
+  776,704); the installer 74/74/0. IN-GAME validation owed. REMAINDER:
+  change_ownership (916B) / update (1038B) / initUnitAI (1061B) /
+  set_object_state (1193B) / damage (1400B).- CHANGE_OWNERSHIP @0x0055B820 [0x55B820,0x55BBB4) void retn 4 (:3999) WRITTEN
+  + GATED (the ladder 78/79): the 9 VUR record ids re-stamp (VUR_Ptrs @+0x144
+  = the declared [9], _countof; the record player byte @+5 = the new owner
+  id); the transfer gate = new_owner->master_objects[master->id] (@+0x74)
+  else the silent return; unselect (:2619) when selected&1 (@+0x46);
+  take_attribute (:3809); removeObject/addObject (the PLAYER vtbl slots
+  73/+0x124, 72/+0x120; the node @+0x68); unexplore (slot 89) when state==2;
+  the population decrements (gbg_isCivilianUnit slot 9 -> attributes[37],
+  else gbg_isMilitaryUnit slot 8 -> attributes[40] - the registry CONFIRMED);
+  the gbg_civ_override reconcile (the restore to get_unit_civ when it
+  differs; the gaia && master_type<=70 path: the unit_civ or the new
+  owner's culture @+0xA5); THE OWNER STORE (0x55B998); the increments; the
+  own-master clone (make_new_master = the master vtbl slot 13 = +0x34; the
+  fail skips the mirrors via the have_master flag - NO GOTO (owner form)):
+  fog_flag (@+0x75) from the new owner's master, los (@+0x34) for group 1,
+  copy_id (@+0x1A) PRESERVED for group 50; explore (slot 88);
+  give_attribute (:3808); the group-53 cargo unload (find_drop_location
+  :3878 - the 9 pushes = the arg-area pre-allocation overwritten by the
+  radius fstp stores (master radius x2); the y-out = the reused
+  player-param slot in the asm; break on the first failure; settle =
+  set_location (:3876) + exit_obj (slot 85) + teleport (slot 42) + the
+  UnitAI state restore (stateValue @+0x169, setState @+0xC4); the second
+  loop RE-READS the count and exit_obj + destroy_obj (slot 56) the rest;
+  purgeNotifyQueue (:527, world_time @+0x10); the 523 notify (slot 120) =
+  THE OWNERSHIP-CHANGED NOTIFY - THE REGISTRY CANDIDATE. CASTS:
+  (TRIBE_Player*)new_owner, (RGE_Player*) x3, (RGE_Master_Static_Object*)
+  master_obj x4. GATES: the TU 0 errors; the /Fa EXACT (the VUR loop
+  UNROLLED 9x; every slot verified); the width diff critical=0 (6
+  SUSPICIOUS = the unroll's indexed 324..356 vs the .lst's [ecx]
+  pointer-walk - the no-disp blind spot, the slot sets identical manually;
+  CARRIED); LINK CLOSED (efpatch.dll 777,728); the installer 75/75/0.
+  IN-GAME owed. REMAINDER: update (1038B, the expl2 bake @0x55A881) /
+  initUnitAI (1061B) / set_object_state (1193B) / damage (1400B).- UPDATE @0x0055A760 [0x55A760,0x55AB6E) u8 retn (:3990) WRITTEN + GATED (the
+  ladder 79/80 - the total grew with the TC batch splits; the remainder =
+  initUnitAI (1061B) / set_object_state (1193B) / damage (1400B)): the
+  Jedi Force recharge (group 50 alive: held @+84 += attributes[35] x
+  world delta, the clamp at 100.0 = the literal >= MATCH (42c80000H pool),
+  the type @+92 = 34); the special-attack animation (the flag @+448 == 2
+  && the sprite id @+444 > -1; unitAI @+124 && alertMode && !have_action
+  -> add_sprite(order 3Ch, the facet @+0x45) + set_sprite_flag(2) +
+  using @+437 = 1, else the remove + 0); THE SUICIDE GATE: X87_LT_NAN(hp,
+  1.0f) (test ah,1 - the .c's literal < was the wrong NaN form) &&
+  state==2 && THE EXPL_DROID BAKE (the vanilla cmp word [ecx+18h], 4D7h
+  = 1239 at 0x55A881 replaced by is_not_expl - the expl_installed
+  conditional, the attack3 form; THE EXPL2 HOOK RETIRED IN
+  expldroid.cpp:82) -> area_attack (slot 237; the self-attacker, 0, 0);
+  the base update (the constant, bl = al); the three regen ladders on
+  berserker_timer (@+448): hero_flag (@+449) at 2.0, biological
+  (object_flags bit 5) at attributes[96], gbg_isMaster (slot 13) at
+  attributes[49] - each: hp>=1 && master_hp (@+0x32 i16 fild) > hp, the
+  while (timer >= interval): timer -= interval, hp += 1 (exact - hp <
+  the master hp <= 32767 < 2^24), the master-hp clamp; the compares
+  RELOAD the stored timer/hp (0x55A949/0x55AB39 - the store-rounds
+  replicated). GATES: the TU 0 errors; the /Fa EXACT (the 100.0 pool,
+  the dual expl forms, +948 = area_attack, +52 = gbg_isMaster); the
+  width diff critical=1 = THE DOCUMENTED FALSE POSITIVE (the compiler
+  narrowed the flags bit-5 test to the byte form at 0xAC - the .lst's
+  dword-load+shr; value-identical, bit 5 lives in the low byte; the
+  source keeps the .c's dword mask); the scan 0 active in-range (the
+  expl2 line retired); LINK CLOSED (efpatch.dll 779,264); the installer
+  76/76/0. IN-GAME validation owed.- INITUNITAI @0x0055D430 [0x55D430,0x55D855) void retn (:4020) WRITTEN + GATED
+  (the remainder = set_object_state (1193B) / damage (1400B)): the UnitAI
+  module factory - the head deletes the old module (the UnitAIModule vtbl
+  slot 0 __vecDelDtor(1)) and clears unitAIValue (@+124); the object_group
+  switch = the (group-1) 60-case byte table (byte_55D894 + jpt_55D47A; THE
+  SWITCH-TABLE BYTE COMPARISON: IDENTICAL, ALL 60 ENTRIES - the arm values
+  0=base, 1=no-AI (the jump straight to the epilogue), 2=Hunted,
+  3=Lion, 4=the Building/Tower sub-gate, 5=Siege, 6=Trade, 7=Fishing,
+  8=Transport, 9=Artifact, A=Priest, B=Medic, C=Civilian, D=Elephant,
+  E=Soldier-default), every group 1-60 = the .c EXACT; the arms (the
+  sizes = sizeof VERIFIED 416/420/428 = 0x1A0/0x1A4/0x1AC; the ctor iQS =
+  10, the Artifact = 5; the 15 ctor constants folded 0x418320..0x5B8710):
+  g1 base; g4/46 Hunted; g60 Elephant; g5 Lion; g6-10/18 the sub-gate
+  (group 10/9 or volley_missile_id @+440 >= 0 -> Tower else Building);
+  g11/16/32-37/40 Siege; g12/45 Trade; g14 Fishing; g17/59 Transport;
+  g21/28 Artifact; g50/51 Priest; g54 Medic; g58 Civilian; the default
+  Soldier; the no-AI = g3/20/22-27/29-31/41/42. The allocation-unwind SEH
+  (chunk 0x644B10, the var_4 state machine over the 15 arms) = the M11
+  scoped __except per arm; operator_new_internal(sizeof) (the CRT rule).
+  THE FORM: 15 inline arms (no helper hoist - the call multiset); the
+  alloc-fail leaves the head-cleared unitAIValue = 0. THE CASTS: the
+  derived->base result casts (UnitAIModule*) x14 (the .c's casts real);
+  the ctor o arg = (RGE_Static_Object*)this_ - THE CONVERTED CLASS DIRECT
+  (the Tribe* ctor constants take the converted RGE_Static_Object* - the
+  idb cast was wrong, caught at the compile). GATES: the TU 0 errors; the
+  /Fa EXACT (the push sizes 416/420/428; the folds; the sub-gate cmp
+  +440 jge); the width diff critical=0 (2 SUSPICIOUS = the EBP-frame SEH
+  scaffolding [ebp+8]/[ebp+16] - the documented M11 class; 0x14 benign =
+  the per-arm master re-reads); the scan 0 in-range; LINK CLOSED
+  (efpatch.dll 781,312); the installer 77/77/0. IN-GAME owed.- SET_OBJECT_STATE @0x0055AD30 [0x55AD30,0x55B1D9) void retn 4 (:3996) WRITTEN
+  + GATED (the ladder 79/80 - the last-1; the remainder = damage (1400B)):
+  the not-in-game reposition arm (game_state @world+41 byte == 0 && new>=3
+  && state<=2 && group==21 -> reposition_artifact (the CONSTANT :4007
+  folded 0x55C540 -> routes) + return); the death visuals (new>=3 &&
+  state<=2: the garrison sprite @+452 removed when the cargo count > 0;
+  the damage-sprite loop (damage_sprite_num @+419, damage_sprites @+420,
+  the sprite ptr = [elem+0], the 8-byte stride); hp = 0 (@+60)); the
+  Jedi-with-Holocron (group 51) death -> players[0]->make_new_object
+  (the PLAYER vtbl slot 45 = +0xB4, master 285 = THE HOLOCRON DROP MASTER
+  - the registry candidate); the group-53 cargo unload (garrisoned
+  nowhere: inside_obj @+44 == 0): the front-to-back while - ALWAYS
+  List[0], the List + the count re-read per iteration (the exits shrink
+  the list); the 10-slot drop ring (case 0-9: the +/- radius +/- 0.5
+  offsets, the wide +/- 1.0 slots 8/9; the double feeds + the (float)
+  store), find_drop_location (:3878) as the default slot; the failure
+  ABORTS the unload to the refund block; the settle = set_location
+  (:3876) + exit_obj (slot 85) + teleport (slot 42) + the UnitAI state
+  restore; the x == -1.0 sentinel = C3-only {==,NaN} -> X87_EQ_NAN (the
+  .c's literal == wrong, the __real@bf800000 pool); the build-cost refund
+  (new == 3 EXACTLY && state == 2): the build_inventory[3] walk
+  (Attribute_Cost {type @+0, amount @+2, flag @+4} - the type >= 0
+  signed && flag == 1 -> cost += amount; the asm fiadd = the exact
+  integer adds -> the C double exact; UNROLLED x3 in the emission: the
+  elements at 380/386/392), master_type == 80: the refunds gated on
+  linked_owner == 0 (@+476 - THE .C'S this[1].owner BASE-POINTER
+  ARTIFACT re-typed to TRIBE_Building_Object::linked_owner - the read
+  sits inside the master_type==80 branch, layout-safe) and master id !=
+  82/276 for the buildings-value: Object Cost Sum [98] + Value Current
+  Buildings [165]; the non-Building: [98] + Value Current Units [164];
+  the negative clamps via new_attribute_num (the PLAYER vtbl slots:
+  add_attribute_num 32/+0x80, new_attribute_num 31/+0x7C); the base
+  RGE_Static_Object::set_object_state (:3847, 0x550970) always. GATES:
+  the TU 0 errors; the /Fa EXACT (the census above); the width diff
+  critical=1 = THE MULTI-BASE FALSE POSITIVE (the offset 0x188 on two
+  bases: the owner attributes [98] 4B vs the master build_inventory[2].
+  amount 2B - the .lst's walked-pointer minus-forms invisible; the same
+  script base-blindness family, CARRIED); the scan 0 in-range; LINK
+  CLOSED (efpatch.dll 782,848); the installer 78/78/0. IN-GAME owed.
+  REMAINDER: damage (1400B).- DAMAGE @0x0055B240 [0x55B240,0x55B7B8) void retn 18h (:3998) WRITTEN + GATED
+  (THE TC LADDER COMPLETE - ALL 9 TRIBE_Combat_Object QUEUE FUNCTIONS + the
+  3 TC10 re-insertions shipped): the pre-damage hp snapshot (@+60, read
+  before anything) + the hp >= 1.0 gate (the literal >= MATCH, the const_d_
+  one 1.0-double pool value-identical); the counter-attack charge
+  (special_attack_flag == 1 && !have_action: angle_to_object (the CONSTANT
+  0x4A1100 - OWNED, routes) in the (-1.2, 1.2) window - the > -1.2 half =
+  the literal MATCH (the jbe skip on {<=,NaN}), the < 1.2 half =
+  X87_LT_NAN (the test bl,ah C0-ONLY bit form; the .c's literal < wrong) ->
+  attack_modifier x= 0.66f (flt_6639B0) + the charge-up sprite (reset_
+  sprite_animation 0x4236E0 TRUE skips the add; add_sprite order 3Ch +
+  set_sprite_flag(3); using @+437 = 1); the counter-attack reflect (flag ==
+  2 && unitAI && alertMode && !have_action && X87_LT_NAN(the ATTACKER's
+  master weapon_range @+324, 0.2f) - THE .C'S master_obj[1].elevation_
+  flag RENDER = THE SAME +324 OFFSET MIS-TYPED (the base-pointer artifact;
+  the attacker master >= TRIBE per the flag gate, layout-safe) - the
+  typed form = (TRIBE_Master_Combat_Object*)->weapon_range): the same
+  angle window -> calc_attack_modifier (slot 95) x4.0 when the attacker
+  is master_type 70 && have_action2(attacker actions @+316, 133) - THE
+  TYPE-133 ACTION = THE REGISTRY CANDIDATE - -> THE REFLECT: attacker->
+  damage(this master weapon/num, counter_mod, this owner, this, first_call
+  = 1) - slot 58 = THE TRIBE DAMAGE = THE HOOK, RECURSIVE; the 7TH ARG
+  (first_call = 1) STAGED IN THE ASM (push ebx) - THE .C'S 6-ARG RENDER
+  DROPPED IT; the attacker <= 1 hp (X87_LE_NAN) zeroes attack_modifier;
+  the base RGE_Combat damage (:3847-family constant 0x444820, first_call
+  = 1); the death block (X87_LT_NAN(hp, 1.0)): produceWhenKilledBy (slot
+  114, the ATTACKER's master group) gates set_attribute_amount(0,0,1)
+  (slot 63); the group-1 herd capture (owner id != 0 -> change_ownership
+  (players[0]), slot 47); THE CHIP-DAMAGE FLOOR: (double)pre_hp -
+  (double)hp < 1.0 (the const_d_one DOUBLE pool) -> hp = pre_hp - 1.0f -
+  the compiled jbe merges the == boundary into the slam arm (INERT: at
+  loss == 1.0 the assignment restores the same hp) and the unordered-
+  taken preserves the original's slam-at-NaN; THE KILL-SCORE PIPELINE
+  (owner id > 0 && hp < 1): [20] Units Killed +1 (the attacker), [154]
+  Killed by Others +1 (the owner), the owner-id switch 1-8 -> the
+  attacker's [69-76] Killed P1-P8 +1, the attacker-id switch 1-8 -> the
+  owner's [136-143] Kills by P1-P8 +1, the build_inventory cost walk (the
+  SAME Attribute_Cost type>=0 && flag==1 walk, fiadd exact) -> [170]
+  Total Value of Kills (the attacker) + [152] Value Killed by Others (the
+  owner) + the owner-id switch -> the attacker's [110-117] P1-P8 Kill
+  Value += cost. THREE (id-1) 8-CASE SWITCHES (jpt_55B520/55B5C5/55B6F4)
+  - THE BYTE COMPARISONS = at the gate. GATES: the TU 0 errors; the /Fa
+  EXACT (the pools -1.2/+1.2 doubles, 0.66f/0.2f/4.0f/1.0f floats, the
+  -1.0 sentinel bf800000; the slots +948 area_attack, +232 reflect,
+  +456 produceWhenKilledBy, +128/+124 attribute fns, +340/+168/+252; the
+  base 0x444820; the build walk UNROLLED x3 at 380..396); the width diff
+  critical=1 + 9 SUSPICIOUS = the walk-vs-unrolled render class (the
+  .lst's [eax-4]/[eax-2]/[eax] minus/no-disp forms invisible; the slot
+  sets verified identical manually; the 0x188 = the MULTI-BASE overlap
+  (the owner attributes [98] 4B vs the master inventory[2].amount 2B) -
+  the script base-blindness family, CARRIED); the scan 0 in-range; LINK
+  CLOSED (efpatch.dll 784,896); the installer 79/79/0. IN-GAME owed.- SESSION CLOSE (2026-12-02): IN-GAME VALIDATION CLEAN for ALL the shipped
+  batches (reposition_artifact / change_ownership / update / initUnitAI /
+  set_object_state / damage). THE TRIBE_Combat_Object DECODE PROJECT
+  COMPLETE: 9 queue functions + the 3 TC10 re-insertions, ALL IN-GAME
+  VERIFIED, the installer = 79 hooks / 79 unique / 0 dupes (efpatch.dll
+  784,896). THE REGISTRY ADDITIONS banked: master 285 = the holocron drop
+  master (the Jedi-with-Holocron death spawn), notify 523 = the
+  ownership-changed, 510 = the pack/unpack-blocked, action 133 = the
+  reflect-gate pending action, attributes [98] Object Cost Sum +
+  [164] Value Current Units + [165] Value Current Buildings = the
+  build-cost refund sums (the construction/death mirrors).
+  CARRIED: the store_read script limitations (the [reg]-no-disp forms and
+  the walked-pointer minus-forms invisible to the extractor; the
+  base-blind multiset - the same-offset-different-base pairs read as
+  CRITICAL: the 0x188 set_object_state and 0x188/0x17C damage classes -
+  all verified manually, no real divergence); the idb regen items; the
+  master_id designations owed (82/276 = the refund exclusions now also
+  grounded). THE NEXT NATURAL TIER: TRIBE_Building_Object (the Building
+  master @14217, the runtime @9774, the 259-slot vftable - the hierarchy
+  rows) - the decode-then-convert route per DECOMP_CPP_MIGRATION.md 4b.
+
+- NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: THE
+  TRIBE_Combat_Object DECODE PROJECT COMPLETE - all 9 queue functions +
+  the 3 TC10 re-insertions shipped and IN-GAME CLEAN (the details in the
+  2026-12-01/02 session blocks). The installer = 79 hooks (TRIBE_Combat_
+  Object.cpp). THE NEXT TIER: TRIBE_Building_Object (the master @14217,
+  the runtime @9774, the 259-slot vftable; the decode-then-convert route
+  per DECOMP_CPP_MIGRATION.md 4b) - or the owner's pick. THE TC VTABLE
+  SLOT MAP (binary-exact, the 2026-12-01 walk): damage = 58/+0xE8,
+  set_attribute_amount = 63/+0xFC, notify = 120/+0x1E0, work2 = 227/
+  +0x38C, set_only_action = 231/+0x39C, area_attack = 237/+0x3B4,
+  inAttackRange2 = 245/+0x3D4, higher_check_for_cliff = 250/+0x3E8,
+  higher_than_target = 251/+0x3EC; the PLAYER vtbl: computerPlayer =
+  7/+0x1C, isAlly = 9/+0x24, removeObject = 73/+0x124, addObject =
+  72/+0x120, make_new_object = 45/+0xB4, add_attribute_num = 32/+0x80,
+  new_attribute_num = 31/+0x7C; the MASTER vtbl: make_new_master =
+  13/+0x34, check_placement = 14/+0x38. THE STANDING BAKES: expl2
+  RETIRED (baked into update_new), expl3 RETIRED (attack3_new), the
+  harbor pair RETIRED (work2_new); expl4 @0x5B6DF2 still live. THE
+  REGISTRY CANDIDATES: master 285 holocron drop, notify 523/510, action
+  133, the refund sums [98]/[164]/[165]. PROTOCOL: the approval gate
+  before every write; the callee-address verification by .lst proc lines;
+  the two-pass bar; the width diffs + the /Fa censuses + the scan + the
+  LINK gate per batch; the DIAG harness only on owner request, removed
+  at ship; the state writes concise."- CORRECTION (the owner catch): THE ON_UNIT_KILLED PATCH @0x0055B4F0
+  (casts.cpp:833, hooked at :913) = AN INTERIOR PATCH INSIDE damage - MISSED
+  by the batch scan (the one-liner print failed silently) and UNBAKED in
+  damage_new. THE PATCH: the stub re-executes the vanilla [20] Units Killed
+  add (call [edx+80h]) then increment_units_killed(the attackingObject
+  [esp+28h]) - the UNIT_EXTRA kills++, keepUnitExtra = true (consumed by
+  the processUnitExtra bake in RGE_Static_Object::update_new) - then
+  resumes 0x55B4F6. THE BAKE APPLIED: increment_units_killed(
+  attackingObject) right after the [20] add in damage_new (the extern
+  declared at the TU head); the casts.cpp:913 hook RETIRED in place (the
+  marker comment). GATES re-closed: the TU 0 errors; the /Fa spot (call
+  increment_units_killed immediately after the [20] add); LINK CLOSED
+  (efpatch.dll 784,896). THE LESSON: the batch scan one-liners fail
+  silently (the PS closure scoping) - the writer-target scan = the
+  scripted tool runs ONLY, never the inline one-liners.
+- THE REGENFIX @0x0055A974 (processunit.cpp:46, hooked at :167) = THE
+  SAME MISSED-BAKE CLASS INSIDE update_new's RANGE [0x55A760,0x55AB6E) -
+  the hook site = the gbg_isMaster RESULT TEST (the vanilla test al,al;
+  jz loc_55AA6F replaced). THE STUB: !isMaster && (group 43 Bomber ||
+  48 Fighter || 59 Air Transport) && attributes[212] > const_f_zero
+  (0x6545A4 = 0.0f) -> jump to the isMaster [49] ladder (0x55A97C); else
+  the vanilla. THE AIR-UNITS REGEN EXTENSION (the mod's config knob =
+  attributes[212]; 0 = the vanilla behavior - the tests clean because
+  the knob is 0 in the test datasets). NOT YET BAKED - the proposed form
+  (awaiting the owner): the gbg_isMaster gate in update_new extended by
+  the three air groups + attributes[212] > 0.0f joining the [49] ladder,
+  and the processunit.cpp:167 hook retired.- REGENFIX BAKED (the same missed-bake class, the owner-directed follow-up):
+  the regenFix stub @0x0055A974 (processunit.cpp:46, hooked at :167) =
+  the gbg_isMaster RESULT TEST REPLACEMENT inside update - the vanilla
+  test al,al; jz loc_55AA6F replaced by: !isMaster && (group 43 Bomber ||
+  48 Fighter || 59 Air Transport) && attributes[212] > const_f_zero
+  (0x6545A4 = 0.0f) -> jump 0x55A97C (the isMaster [49] ladder); else the
+  vanilla. THE BAKE APPLIED: update_new's gbg_isMaster gate restructured -
+  bool is_master = the gbg_isMaster result; the !is_master air-groups
+  extension (43/48/59 && attributes[212] > 0.0f - the literal > MATCH,
+  NaN -> not allowed) sets is_master = true -> the [49] ladder; the
+  ladders unchanged. THE PROCESSUNIT.CPP:167 HOOK RETIRED in place (the
+  marker comment; setProcessUnitHooks = fully commented now). GATES
+  re-closed: the TU 0 errors; the /Fa EXACT (the gate chain: the gbg_
+  isMaster [eax+52] dispatch, setne cl, the air cmps 43/48/59, comiss
+  [eax+848] = attributes[212] with the literal ja, the bio [96] = +384);
+  LINK CLOSED (efpatch.dll 784,896 - the same allocation size, the
+  instruction stream differs in the gate chain only). THE REGISTRY
+  ADDITION: attributes[212] = the air-units regen knob (the mod's config
+  attribute - 0 = the vanilla behavior). IN-GAME owed: the air units
+  with attributes[212] > 0 must regen +1hp per [212] seconds.

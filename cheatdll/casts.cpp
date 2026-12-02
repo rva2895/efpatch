@@ -910,6 +910,10 @@ void setCastHooks()
     // member body with the // UNIT_EXTRA marker)
     // setHook((void*)0x0054EF00, processUnitHook);
 
-    setHook((void*)0x0055B4F0, on_unit_killed);
+    // retired 2026-12-02: baked into TRIBE_Combat_Object__damage_new
+    // (cheatdll/src/engine/object/TRIBE_Combat_Object.cpp), see 0x0055B4F0 -
+    // the Units Killed add is followed by increment_units_killed(the
+    // attackingObject) in the replacement.
+    //setHook((void*)0x0055B4F0, on_unit_killed);
 }
 #pragma optimize( "", on )
