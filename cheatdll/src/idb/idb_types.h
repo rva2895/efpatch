@@ -16413,7 +16413,11 @@ struct RGE_Animated_ObjectVtbl
 
 /* 68 */
 #pragma pack(push, 8)
+#ifdef TRIBE_Combat_Object_CONVERTED
+struct TRIBE_Combat_Object_idb
+#else
 struct TRIBE_Combat_Object
+#endif
 {
   TRIBE_Combat_ObjectVtbl *vfptr;
   int gbg_civ_override;

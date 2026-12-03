@@ -3269,12 +3269,12 @@ RGE_Static_Object *__fastcall TRIBE_Building_Object__spawn_death_obj_new(
                     }
                 }
                 if (total <= 0)                                        // 0x556FE7-A (test bp, bp; jle)
-                    ((TRIBE_Combat_Object *)spawned)->vfptr->destroy_obj((TRIBE_Combat_Object *)spawned);   // 0x557015-17 (slot 56 = +0xE0)
+                    ((TRIBE_Combat_Object *)spawned)->destroy_obj();   // 0x557015-17 (slot 56 = +0xE0)
                 else
                 {
                     const float total_f = (float)total;                // 0x556FEC-FA (movsx; fild; fstp [var_14] - the float staged into the arg area)
-                    ((TRIBE_Combat_Object *)spawned)->vfptr->set_attribute((TRIBE_Combat_Object *)spawned, 12, total_f);   // 0x556FFD-:0500 (slot 62 = +0xF8; 12 = the attribute index)
-                    ((TRIBE_Combat_Object *)spawned)->vfptr->calc_sprite_frame((TRIBE_Combat_Object *)spawned);   // 0x557005-0D (slot 249 = +0x3E4)
+                    ((TRIBE_Combat_Object *)spawned)->set_attribute(12, total_f);   // 0x556FFD-:0500 (slot 62 = +0xF8; 12 = the attribute index)
+                    ((TRIBE_Combat_Object *)spawned)->calc_sprite_frame();   // 0x557005-0D (slot 249 = +0x3E4)
                 }
             }
         }

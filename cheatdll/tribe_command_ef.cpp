@@ -136,7 +136,7 @@ void __stdcall ef_do_command(TRIBE_Command* command, void* order)
                         {
                         case EF_CHEAT_YOU_HAVE_FAILED_ME_FOR_THE_LAST_TIME:
                             if (unit_owner != player)
-                                unit->vfptr->cancel_object(unit);
+                                unit->cancel_object();
                             break;
                         case EF_CHEAT_THE_DEFLECTOR_SHIELD_IS_TOO_STRONG:
                             if (unit_owner == player)
@@ -167,7 +167,7 @@ void __stdcall ef_do_command(TRIBE_Command* command, void* order)
                         case EF_CHEAT_JOIN_US_OR_DIE:
                             if (unit_owner != player)
                             {
-                                unit->vfptr->change_ownership(unit, player);
+                                unit->change_ownership(player);
                                 RGE_Player* current_player = RGE_Base_Game__get_player(*base_game);
                                 if ((player == current_player) &&
                                     (unit->master_obj->master_type != 80 || *((DWORD*)unit + 0x77) == 0))
@@ -196,7 +196,7 @@ void __stdcall ef_do_command(TRIBE_Command* command, void* order)
                         RGE_Player* unit_owner = (RGE_Player*)unit->owner;
                         if (unit->master_obj->master_type >= 70 && unit_owner == player)
                         {
-                            unit->vfptr->change_ownership(unit, target_player);
+                            unit->change_ownership(target_player);
                             RGE_Player* current_player = RGE_Base_Game__get_player(*base_game);
                             if ((target_player == current_player) &&
                                 (unit->master_obj->master_type != 80 || *((DWORD*)unit + 0x77) == 0))

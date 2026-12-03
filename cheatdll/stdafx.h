@@ -63,6 +63,7 @@ class RGE_Moving_Object;
 class RGE_Action_Object;
 class RGE_Combat_Object;
 class RGE_Missile_Object;
+class TRIBE_Combat_Object;
 #define RGE_Static_Object_CONVERTED
 #define TRIBE_Tree_Object_CONVERTED
 #define RGE_Animated_Object_CONVERTED
@@ -71,6 +72,7 @@ class RGE_Missile_Object;
 #define RGE_Action_Object_CONVERTED
 #define RGE_Combat_Object_CONVERTED
 #define RGE_Missile_Object_CONVERTED
+#define TRIBE_Combat_Object_CONVERTED
 #include "src\idb\idb_types.h"
 #include "src\engine\object\RGE_Static_Object.h"
 #include "src\engine\object\RGE_Animated_Object.h"
@@ -80,6 +82,7 @@ class RGE_Missile_Object;
 #include "src\engine\object\RGE_Combat_Object.h"
 #include "src\engine\object\RGE_Missile_Object.h"
 #include "src\engine\object\TRIBE_Tree_Object.h"
+#include "src\engine\object\TRIBE_Combat_Object.h"
 #include "src\idb\idb_functions.h"
 
 #include "structs.h"

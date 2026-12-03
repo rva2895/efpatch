@@ -1551,7 +1551,7 @@ void __stdcall shift_delete_do_command(void* this_, void* order)
     {
         TRIBE_Combat_Object* unit = (TRIBE_Combat_Object*)RGE_Game_World__object(*((RGE_Game_World**)this_ + 1), *((uint32_t*)order + 1 + i));
         if (unit && unit->master_obj->master_type >= 70 && unit->owner->id == player_id)
-            unit->vfptr->cancel_object(unit);
+            unit->cancel_object();
     }
 }
 
