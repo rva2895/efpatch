@@ -10558,3 +10558,74 @@ comment resolved (the IDB names fixed)."
 - THE PASS-2 PROTOCOL LESSONS (the DECOMP_TEMPLATE candidates): (a) THE SKIP-TARGET GRAPH = the first-class artifact for any multi-arm restructure — each gate's skip destination enumerated from the .lst BEFORE the code; (b) THE ROUTING EQUIVALENCE CHECK (the brute-force grid sweep of both bodies' selection logic) = the mandatory gate — the counter census and the manual truth tables missed all three flow bugs; (c) the do-while conditions are outside the body scope — audit the variable shadowing after every mechanical scope fix; (d) surface the build warnings per batch (C4701 was the S16 tell).
 
 - NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md, DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md, DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the get_unload_position Pass 2 is FIXED and ALL TESTS CLEAN (the skip-DAG route flags + the bias operand swap + the arm-10 precondition + the S16 stepped-shadow fix; the details in the 2026-12-04 session block). THE BUILDING RUNTIME TIER COMPLETE: 76/76 (installer 76/76/0, efpatch.dll 814,080). TRIBE_Combat 79/79 and TRIBE_Building 76/76 both FULLY DECODED. IMMEDIATE WORK: (1) commit the working tree (the Pass-2 ship state; the pass-1 A/B leg = 4439478); (2) THE C++ CONVERSION LADDER per DECOMP_CPP_MIGRATION.md 4b: TRIBE_Combat_Object first (the audit banked: 256 slots = 247+9 append, 51 override diffs, slot 0 = the VECTOR variant, the deep bake inventory: expl2 retired, regenFix retired, the harbor pair retired, on_unit_killed retired), then TRIBE_Building_Object (259 slots = 256+3, 43 override diffs, the bakes banked in the tier ledger); (3) the idb regen items: the Building vtbl heal2 member (declares this_,RGE_Static_Object*,float,float = 3 stack args vs the Combat vtbl member + the function constants' (this_,float) = 1 — the update's slot-65 dispatch pushes 1, the asm truth), the Static Vtbl slot-71 work 5-param, is_powered u8, set_object_state char, the 4 missing idb_functions.h constants. REGISTRY CANDIDATES carried: master ids 156/222 (the repair-transform), 826 (the capture-exempt), 285 (the holocron drop), 319, 70 (the rotate facet gate), 72/117/155/195 (the damage exclusions), 82; notify 523/510; action 133; attributes [212] (the air-regen knob), [98]/[164]/[165] (the refund sums); the canAttackUnit id-ladder scan-set; SN 6; the attribute mode >= 4; the held-type 4; the history events 5/7; the terrain snow set {32,33,34,36,47}; the farm-placed terrain 29. CARRIED: the store_read script limitations (the minus/no-disp + [reg+reg+disp] forms invisible — the manual verification disposition). PROTOCOL: the approval gate before every write; the callee-address verification by .lst proc lines; the two-pass bar; the width diffs + the /Fa censuses + the LINK gate + the scripted collision scan per batch; VSLANG=1033 + the quoted set; long double casts NEVER; the DIAG harness owner-requested only; the state writes concise."
+
+## SESSION (2026-12-04, part 2): THE CONVERSION GUARDS AMENDMENT + THE ZERO-TRACE PILOT (TRIBE_Combat_Object)
+
+- THE CONVERSION GUARDS (owner-directed; replaces the sec-3b macro-order
+  rename): idb_types.h wraps each converted struct as #ifdef
+  X_CONVERTED / struct X_idb / #else / struct X / #endif - the twin exists
+  ONLY for the 15.7 asserts; everything else (the idb_functions.h
+  constants, the Vtbl params, the unconverted siblings' pointer fields)
+  resolves to the CLASS - zero boundary casts in both directions. stdafx
+  gained the class forward-declarations + the guard macros. Tools:
+  src/tools/inject_conversion_guards.ps1 (idempotent, both the definition
+  guards and the struct->class fwd-decl rewrites). REGEN RITUAL: re-run the
+  injector after every IDB regen - a regen without guards = C2011 =
+  the compile gate hard-stops. BY-VALUE-EMBED GATE per new tier (zero
+  by-value embeds verified for the runtime classes).
+- THE FOUNDATION MIGRATION (bed3c3f): the 8 shipped tiers swept - 296
+  non-assert _idb references deleted (the token swap + the compiler-
+  enumerated fallout): the derived-master member accesses took the
+  established downcasts ((RGE_Master_Action_Object*) etc.), the .vfptr
+  sites on converted classes became the named virtuals (142 + 12 sites;
+  the MASTER-tier dispatches through the unconverted master structs STAY
+  vtbl-form per 15.2), the RGE_Static_Object bridge operator DELETED
+  (16 sites re-checked), the head define/undef dance removed. BUILD 0
+  errors; LINK CLOSED; efpatch.dll 814,080 = the pre-migration allocation
+  (byte-size-identical); CRT/base_game/diag sweeps 0.
+- THE INCIDENT (owner-directed protocol): the first global member-cast
+  pass shipped a null-line corruption (the invalid regex threw
+  non-terminating under EAS=Stop; the null-unsafe change-guard wrote
+  null lines into 232 .cpp). RECOVERED IN FULL (all were clean at HEAD;
+  the sweeps replayed from the hardened scripts). THE SWEEP-SCRIPT
+  SAFETY TEMPLATE (proposed for DECOMP_TEMPLATE.md): compile-then-run
+  ([regex]::new() before any file is touched), two-phase all-then-nothing
+  (transform ALL in memory, validate ALL - null guards + line-count
+  invariants - write ONLY on a fully clean pass), per-file backup before
+  overwrite; a .NET exception inside the loop does NOT terminate - the
+  abort must be explicit.
+- THE ZERO-TRACE PILOT (ccfb059): TRIBE_Combat_Object converted (the
+  ladder's 9th tier; the surface was COMPLETE at flip 79/79). THE HEADER:
+  256 virtuals in the binary DD order, the 51 overrides (the displaced
+  names resolved: slot 122 attack2 <- the "attack" proc, 125 moveTo3 <-
+  moveTo2, 238 attack3 <- attack2, 239 attack4 <- attack3, 64/65 heal/
+  heal2 - the members carry the BASE-SLOT names, the bodies map by
+  ADDRESS), the 9-append block (slot 249 calc_sprite_frame = the
+  FORWARDER to function @0x60F920; slot 255 setup(TRIBE_Master...,
+  ...) HIDES the base's slot-246), the 20 extension members
+  (attr_amt[6] @0x17C .. berserker_timer @0x1C0, sizeof 452), the 15.7
+  asserts vs the twin. THE CPP: 79 members + the ctor pair (the
+  placement-new, ::new form) + the dtor + the 17 plain members + the
+  forwarder + the 79 trampolines + the installer. THE A/B BLOCK:
+  g_origTRIBECombat + the site->method table (expl2/regenFix update,
+  expl3 attack3, the harbor pair work2, on_unit_killed damage - all
+  INTERIOR, leg-gated at the _orig additions). THE FALLOUT: the
+  derived-master downcasts (141 member + 21 init + 10 assignment sites),
+  the base heal alias (the 1-arg float form = RGE_Static_Object::heal2),
+  the base member name inAttackRange (the TRIBE idb names it
+  inAttackRange2), work2/set_object_state aligned to the BASE types
+  (char per the base decls - the idb regen items stand). THE 7 fallout
+  sites in the legacy tree (hotkeys/tribe_command_ef/Building) = the
+  named virtuals. GATES: the TU 0 errors (the arity-only parity check
+  supplemented by the compiler: C3668 caught the work2/set_object_state
+  type drifts the arity check missed); the LINK gate CLOSED (efpatch.dll
+  817,664); THE VTABLE WALK: the TRIBE table @ VA 0x100B3F84 = 256
+  slots, all .text, ends exactly at 256, no COL ([-1] = the Combat
+  table's last entry); the installer 79 addresses HEAD-identical; the
+  sweeps (CRT/base_game/_idb/diag/ptr-walk) 0. IN-GAME VALIDATION OWED
+  (the owner's standard pass) before the next tier.
+- NEXT: TRIBE_Building_Object conversion (259 slots = 256+3, 43 override
+  diffs - the same pipeline; the deep bake inventory banked in the tier
+  ledger). CARRIED: the idb regen items; the registry candidates; the
+  store_read script limitations.
+
