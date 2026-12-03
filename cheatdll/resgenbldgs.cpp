@@ -95,7 +95,7 @@ void __stdcall doResGen(TRIBE_Building_Object* obj)
             
             if (current_loaded_version >= 6)
             {
-                amount *= obj->master_obj->work_rate;
+                amount *= ((RGE_Master_Action_Object*)obj->master_obj)->work_rate;   // the derived-master downcast (the conversion: work_rate = the Action-master extension @272)
                 TRIBE_Player__add_attribute_num(obj->owner, resProducersData[i].resID, amount, 1);
             }
             else

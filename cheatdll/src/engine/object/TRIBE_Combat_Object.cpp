@@ -2168,7 +2168,7 @@ int TRIBE_Combat_Object::canPlayerObjectBeEntered(TRIBE_Player* entering_player,
         entering_player->id, entering_object_master_id,
         3, 18) != 1)                                                        // asm 0x55EB3F-0x55EB43 (action_type 3; object_group_type 12h = 18 Build)
         return 0;
-    unsigned __int8 garrison_mask = base->master_obj->garrison_units;       // asm 0x55EB5B (byte @+0x214 = 532)
+    unsigned __int8 garrison_mask = ((TRIBE_Master_Building_Object*)base->master_obj)->garrison_units;       // asm 0x55EB5B (byte @+0x214 = 532; the derived-master downcast per the conversion)
     int entering_group = entering_player->master_objects[entering_object_master_id]->object_group;   // asm 0x55EB64 (movsx @+0x1E)
     switch (entering_group)                                                 // asm 0x55EB68-0x55EB76 (the byte_55EBDC remap[61] -> off_55EBC4[6]; the table index = the group - 1)
     {
@@ -2204,7 +2204,7 @@ int TRIBE_Combat_Object::canPlayerObjectBeEntered(TRIBE_Player* entering_player,
         default:
             return 0;                                                       // asm loc_55EBB8 (the byte-table 5 rows)
     }
-    return base->vfptr->more_room(base, 0) == 1;                            // asm 0x55EBA4 (slot 83 on the FALLBACK base v9; the dec/neg/sbb/inc form = == 1)
+    return base->more_room(0) == 1;                            // asm 0x55EBA4 (slot 83 on the FALLBACK base v9; the dec/neg/sbb/inc form = == 1; the named virtual = the conversion form)
 }
 
 // The UnitAI order dispatch (the 18-case switch: byte_55F800/off_55F7F4,

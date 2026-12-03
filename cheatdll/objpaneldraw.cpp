@@ -89,7 +89,7 @@ void __stdcall objPanel(TRIBE_Panel_Object* obj_panel)
             {
                 TRIBE_Building_Object* bld_obj = (TRIBE_Building_Object*)obj_panel->game_obj;
                 if (bld_obj->master_obj->master_type == 80)
-                    res *= bld_obj->master_obj->work_rate;
+                    res *= ((RGE_Master_Action_Object*)bld_obj->master_obj)->work_rate;   // the derived-master downcast (the conversion: master_obj = the root-typed; work_rate = the Action-master extension @272)
             }
 
             if (resProducersData[i].resID == 0)       //food

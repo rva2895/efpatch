@@ -37,7 +37,11 @@ struct RGE_Combat_Object;
 #endif
 struct RGE_Master_Combat_Object;
 struct TRIBE_Master_Combat_Object;
+#ifdef TRIBE_Building_Object_CONVERTED
+class TRIBE_Building_Object;
+#else
 struct TRIBE_Building_Object;
+#endif
 struct TRIBE_Master_Building_Object;
 struct RGE_Game_World;
 struct TRIBE_World;
@@ -9803,7 +9807,11 @@ struct Trade_Avail
 
 /* 70 */
 #pragma pack(push, 8)
+#ifdef TRIBE_Building_Object_CONVERTED
+struct TRIBE_Building_Object_idb
+#else
 struct TRIBE_Building_Object
+#endif
 {
   TRIBE_Building_ObjectVtbl *vfptr;
   int gbg_civ_override;
