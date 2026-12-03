@@ -180,7 +180,7 @@ TRIBE_Combat_Object::TRIBE_Combat_Object(
 // SEH fold: chunk 0x6449F0 -> RGE_Combat_Object__destructor (HOOKED,
 // routes) - the throw-during-destruction unwind runs the FULL base
 // destructor, immediate base level.
-TRIBE_Combat_Object::~TRIBE_Combat_Object()
+__declspec(noinline) TRIBE_Combat_Object::~TRIBE_Combat_Object()
 {
     if (this->own_master != 0)                          // asm 0x55A063-0x55A071 (byte @+0x1AE)
     {
@@ -199,7 +199,7 @@ TRIBE_Combat_Object::~TRIBE_Combat_Object()
     {
         this->owner->attributes[40] = this->owner->attributes[40] - 1.0f;   // asm 0x55A0CC-0x55A0E1
     }
-    RGE_Combat_Object::~RGE_Combat_Object();   // asm 0x55A0F1 - HOOKED, routes
+    // the base destruction: the compiler appends the implicit ~RGE_Combat_Object() call (the same direct implementation the original's routed call at 0x55A0F1 reached) - the explicit call here ran the base body TWICE (the owner debugger catch 2026-12-04)
 }
 
 // ===================================================================

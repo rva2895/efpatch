@@ -200,7 +200,7 @@ RGE_Moving_Object::RGE_Moving_Object(
 RGE_Moving_Object::~RGE_Moving_Object()
 {
     RGE_Moving_Object::initMovementData();      // asm 0x4A082B (:2208)
-    RGE_Static_Object::~RGE_Static_Object();   // asm 0x4A083A - HOOKED, routes
+    // the base destruction: the compiler appends the implicit ~RGE_Static_Object() call (the same direct implementation the original's routed call at 0x4A083A reached) - the explicit call here would run the base body twice
 }
 
 // ============ RUNTIME METHODS (batch M2) ============

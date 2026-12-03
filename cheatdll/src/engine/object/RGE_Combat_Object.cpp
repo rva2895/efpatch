@@ -151,7 +151,7 @@ RGE_Combat_Object::~RGE_Combat_Object()
             0,                                                   // asm 0x443B56 (NewUnifiedMap = 0)
             this->VUR_Ptrs);                                    // asm 0x443B4C (lea eax, [esi+144h])
     }
-    RGE_Action_Object::~RGE_Action_Object();    // asm 0x443B96 - HOOKED, routes
+    // the base destruction: the compiler appends the implicit ~RGE_Action_Object() call (the same direct implementation the original's routed call at 0x443B96 reached) - the explicit call here would run the base body twice
 }
 
 // Replacement for RGE_Combat_Object::recycle_in_to_game. Original:

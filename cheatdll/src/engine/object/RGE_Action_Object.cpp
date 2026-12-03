@@ -102,7 +102,7 @@ RGE_Action_Object::~RGE_Action_Object()
         this->actions->vfptr->__vecDelDtor(this->actions, 1);  // asm 0x408D55-0x408D59 (slot 0)
         this->actions = 0;                                      // asm 0x408D5B
     }
-    RGE_Moving_Object::~RGE_Moving_Object();    // asm 0x408D6F - HOOKED, routes
+    // the base destruction: the compiler appends the implicit ~RGE_Moving_Object() call (the same direct implementation the original's routed call at 0x408D6F reached) - the explicit call here would run the base body twice
 }
 
 // Replacement for RGE_Action_Object::recycle_out_of_game. Original:

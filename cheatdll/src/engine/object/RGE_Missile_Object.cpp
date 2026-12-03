@@ -109,7 +109,7 @@ RGE_Missile_Object::~RGE_Missile_Object()
         if (own != 0)                                // asm 0x49BBBA/0x49BBD0 (saved flags)
             own->vfptr->__vecDelDtor(own, 1);        // asm 0x49BBD2-0x49BBD6 (slot 5 = +0x14)
     }
-    RGE_Combat_Object::~RGE_Combat_Object();   // asm 0x49BBE3 - HOOKED, routes
+    // the base destruction: the compiler appends the implicit ~RGE_Combat_Object() call (the same direct implementation the original's routed call at 0x49BBE3 reached) - the explicit call here would run the base body twice
 }
 
 // Replacement for RGE_Missile_Object::recycle_out_of_game. Original:
