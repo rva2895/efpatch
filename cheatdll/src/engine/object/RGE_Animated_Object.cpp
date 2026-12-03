@@ -262,7 +262,7 @@ static RGE_Animated_Object* __fastcall RGE_Animated_Object_ctor_read_trampoline(
 // form on a derived instance would re-enter these) ----
 static void* __fastcall RGE_Animated_Object_vdel_trampoline(
     RGE_Animated_Object* this_, DWORD dummy, unsigned int flags)
-{ return this_->RGE_Animated_Object::vector_deleting_destructor(flags); }
+    { this_->~RGE_Animated_Object(); if (flags & 1) operator_delete_internal(this_); return this_; }
 
 static int __fastcall RGE_Animated_Object_setup_trampoline(
     RGE_Animated_Object* this_, DWORD dummy, RGE_Master_Animated_Object* tobj, TRIBE_Player* obj_owner,

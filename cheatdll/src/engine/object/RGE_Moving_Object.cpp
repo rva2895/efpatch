@@ -6449,7 +6449,7 @@ static RGE_Moving_Object* __fastcall RGE_Moving_Object_RGE_Moving_Object_trampol
 // 0x004A06A0 <- vector_deleting_destructor
 static void* __fastcall RGE_Moving_Object_vector_deleting_destructor_trampoline(
     RGE_Moving_Object* this_, DWORD dummy, unsigned int flags)
-{ return this_->RGE_Moving_Object::vector_deleting_destructor(flags); }
+    { this_->~RGE_Moving_Object(); if (flags & 1) operator_delete_internal(this_); return this_; }
 // 0x004A06C0 <- RGE_Moving_Object_read
 static RGE_Moving_Object* __fastcall RGE_Moving_Object_RGE_Moving_Object_read_trampoline(
     RGE_Moving_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld, int do_setup)

@@ -6611,7 +6611,7 @@ static __int16 __fastcall RGE_Static_Object_get_animation_frame_trampoline(RGE_S
 
 static void* __fastcall RGE_Static_Object_vector_deleting_destructor_trampoline(
     RGE_Static_Object* this_, DWORD dummy, unsigned int flags)
-{ return this_->RGE_Static_Object::vector_deleting_destructor(flags); }
+    { this_->~RGE_Static_Object(); if (flags & 1) operator_delete_internal(this_); return this_; }
 
 static void __fastcall RGE_Static_Object_set_animation_frame_trampoline(
     RGE_Static_Object* this_, DWORD dummy, __int16 frame)

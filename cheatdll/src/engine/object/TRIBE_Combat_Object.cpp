@@ -4753,7 +4753,7 @@ static TRIBE_Combat_Object* __fastcall TRIBE_Combat_Object_TRIBE_Combat_Object_t
 // 0x00559F10 <- vector_deleting_destructor
 static void* __fastcall TRIBE_Combat_Object_vector_deleting_destructor_trampoline(
     TRIBE_Combat_Object* this_, DWORD dummy, unsigned int flags)
-{ return this_->TRIBE_Combat_Object::vector_deleting_destructor(flags); }
+    { this_->~TRIBE_Combat_Object(); if (flags & 1) operator_delete_internal(this_); return this_; }
 // 0x00559F30 <- TRIBE_Combat_Object3
 static TRIBE_Combat_Object* __fastcall TRIBE_Combat_Object_TRIBE_Combat_Object3_trampoline(
     TRIBE_Combat_Object* this_, DWORD dummy, int infile, RGE_Game_World* gworld, int do_setup)
