@@ -10658,3 +10658,28 @@ comment resolved (the IDB names fixed)."
   that position) - reverted to the base-qualified form (the shipped
   shape); the TRIBE/member slot-0 bodies keep the magic names (the
   vtable slot contents are correct - the hazard is CALL-SITE only).
+
+- THE DOUBLE BASE-DESTRUCTOR CALL (the owner debugger catch 2026-12-04,
+  the TRIBE_Combat_Object dtor emitting ~RGE_Combat_Object twice): the
+  ported dtor bodies kept the original's explicit base call (the faithful
+  RGE_X::~RGE_X() port of the routed asm call) BUT as real C++
+  destructors the compiler UNCONDITIONALLY appends the implicit base
+  destruction - the explicit call does not satisfy it - so every base
+  dtor body ran TWICE up the whole chain to ~RGE_Static_Object. The
+  free-function era had no such duplication (a free function's base
+  constant call WAS the whole chain). THE SHIPPED TIERS CARRIED THE SAME
+  BUG (Action/Combat/Missile/Moving: the emissions showed the doubled
+  ??1RGE_* calls, e.g. the Combat tier's 8636/8639) - the in-game passes
+  absorbed it because the game's dtor bodies are largely guarded (the
+  mROO gate, the null-after-free style); the UNGUARDED bodies re-fired
+  (the Combat-level visible-unit deregistration has only the id >= 0
+  gate). FIXED: the explicit base-dtor calls removed from all 5 dtor
+  bodies (Action/Combat/Missile/Moving/TRIBE_Combat) - the compiler's
+  implicit call performs the same callee (the direct implementation the
+  original's routed call reached), same this, same position after the
+  body. VERIFIED: the per-TU /Fa emissions = exactly ONE base-dtor call
+  per dtor body (5/5); build 0 errors; LINK CLOSED (efpatch.dll
+  817,664). THE RULE: the C++ destructor conversion must REMOVE the
+  ported explicit base-dtor call - the implicit base destruction IS the
+  faithful form; a ported base call = a double run. (Static is the root
+  - no base call; Animated/Tree/Doppleganger have no ported dtor bodies.)
