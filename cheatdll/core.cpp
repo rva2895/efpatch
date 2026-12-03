@@ -1333,8 +1333,13 @@ void setCoreHooks()
     //static const BYTE is_gate_openable_patch[] = { 0x8B, 0x41, 0x14, 0x56, 0x66, 0x83, 0x78, 0x1E, 0x08, 0x75, 0x51, 0x8B, 0xF1, 0x57 };
     //writeData(0x005582F0, is_gate_openable_patch, sizeof(is_gate_openable_patch));
     //capture_frame_3d_square
-    writeNops(0x0054CE9A, 8);
-    writeNops(0x0054CEA5, 3);
+    // retired 2026-12-03: the two writeNops strip the vanilla id-assert
+    // (cmp id vs dword_692450; jnz; int 3 @0x54CE9A-0x54CEA7) - baked into
+    // the owned capture_frame_3d_square (the // CAPTURE_ASSERT marker in
+    // src/engine/object/RGE_Static_Object.cpp; the shipped replacement had
+    // transcribed the assert as __debugbreak - the retroactive-scan catch).
+    //writeNops(0x0054CE9A, 8);
+    //writeNops(0x0054CEA5, 3);
     //get_node
     writeNops(0x00547547, 3);
     //decode_mp3_data

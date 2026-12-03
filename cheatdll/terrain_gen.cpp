@@ -255,16 +255,27 @@ foundation_terrain_continue:
 #pragma optimize( "s", on )
 void setTerrainGenHooks(int ver)
 {
-#ifndef TARGET_VOOBLY
-    writeByte(0x00557DD6, 53);   //gungan foundation: 53
-#endif
+    // retired 2026-12-03: baked into TRIBE_Building_Object__set_terrain_new
+    // (the selector-2 switch arm 4 -> 53 - the // GUNGAN_FOUNDATION marker
+    // in src/engine/object/TRIBE_Building_Object.cpp).
+    //#ifndef TARGET_VOOBLY
+    //writeByte(0x00557DD6, 53);   //gungan foundation: 53
+    //#endif
 
-    setHook((void*)0x00557E45, onChangeTerrain2);
+    // retired 2026-12-03: baked into TRIBE_Building_Object__set_terrain_new
+    // (the tile store gated by the protected set {4,59,142,235} x the
+    // override-new set {7,8,29,30,31,48,226,227,228} - the //
+    // ON_CHANGE_TERRAIN_2 marker in the class file).
+    //setHook((void*)0x00557E45, onChangeTerrain2);
     //setHook((void*)0x00557E09, set_terrain_pre);
     //setHook((void*)0x00557E74, check_terrain_changed);
     if (ver == VER_EF)
     {
-        setHook((void*)0x00557DAA, onFarmTerrain);
+        // retired 2026-12-03: baked into TRIBE_Building_Object__set_terrain_new
+        // (the culture-10 GE dispatch -> get_geo_terrain + the foundation arm's
+        // culture-10 -> 11 - the // FARM_TERRAIN / // FOUNDATION_TERRAIN markers
+        // in the class file).
+        //setHook((void*)0x00557DAA, onFarmTerrain);
         setHook((void*)0x005FD0F3, onFarmPick);
         // retired 2026-12-03: baked into the owned
         // TRIBE_Building_Object__change_terrain_new (the onFarmDead1
@@ -283,7 +294,10 @@ void setTerrainGenHooks(int ver)
         //setHook((void*)0x00553BB7, onFarmDead2);
         //setHook((void*)0x005539C8, onFarmDead3);
 
-        setHook((void*)0x00557DE5, onFoundationTerrain);
+        // retired 2026-12-03: baked into TRIBE_Building_Object__set_terrain_new
+        // (the culture-6 foundation arm extended with the culture-10 -> 11 -
+        // the // FOUNDATION_TERRAIN marker in the class file).
+        //setHook((void*)0x00557DE5, onFoundationTerrain);
     }
 }
 #pragma optimize( "", on )

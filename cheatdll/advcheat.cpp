@@ -457,7 +457,11 @@ always_powered:
 void setAdvCheatHooks()
 {
     setHook((void*)0x005ED9AA, processCheatCode2);
-    setHook((void*)0x0054BE05, checkPowerResource);
+    // retired 2026-12-03: baked into the owned RGE_Static_Object::is_powered
+    // (the owner gate attribute_num > 211 && attributes[211] > 0.0f -> the
+    // always-powered short-circuit - the // CHECK_POWER_RESOURCE marker in
+    // src/engine/object/RGE_Static_Object.cpp).
+    //setHook((void*)0x0054BE05, checkPowerResource);
 
     //tech
     //writeByte(0x005BFE08, 0xEB);

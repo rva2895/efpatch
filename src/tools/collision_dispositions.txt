@@ -1,0 +1,47 @@
+# collision_dispositions.txt - the standing dispositions for the
+# collision_scan.ps1 PATCH hits (owner-ruled / the documented classes).
+# Format: <file> <0xaddress> <class-tag> ; the note text follows.
+# The tool: a hit matching (the file + the in-range hex) prints as the
+# DISPOSITIONED class instead of PATCH. The rows rot with the edits -
+# re-verify per the class notes.
+#
+# THE VTABLE RE-POINTS (compatible-live documented 2026-11-24): the .data
+# vtable slots re-written with the ORIGINAL entry addresses - which carry
+# our E9s - so the dispatch routes through the owned replacements
+# transparently. The no-op under the hooks.
+core.cpp 0x006638C8 COMPAT-LIVE
+core.cpp 0x00663428 COMPAT-LIVE
+core.cpp 0x0065C12C COMPAT-LIVE
+core.cpp 0x0065B89C COMPAT-LIVE
+core.cpp 0x0065BB20 COMPAT-LIVE
+core.cpp 0x0065785C COMPAT-LIVE
+core.cpp 0x0065516C COMPAT-LIVE
+# THE J-THUNK BYPASS NO-OP (the SPEED2-round disposition): re-points the
+# Animated vector-deleting-destructor thunk slot at the j_-thunk target
+# that itself routes to the hooked destructor - behaviorally a no-op.
+core.cpp 0x0046FE74 COMPAT-LIVE
+# THE VALUE REFERENCE (not a write target): 0x40A8E0 = the
+# RGE_Action__destructor ENTRY ADDRESS used as the rel32 computation VALUE
+# at writeDword(0x4061B4, 0x40A8E0 - 0x4061B8) - the target 0x4061B4 sits
+# outside every owned range.
+core.cpp 0x0040A8E0 VALUE-REF
+# THE MAP_SIZE NEVER-BAKE EXCEPTION (the markers at the owned sites):
+# the big-map mod re-points the unified_map_offsets disp32s - the
+# intentional divergence documented at RGE_Visible_Map::get_visible_new
+# (0x61543A) and TRIBE_Building_Object::change_ownership_new (0x555DCF).
+mapsize.cpp 0x0061543A MAP-SIZE
+mapsize.cpp 0x00555DCF MAP-SIZE
+# THE PATHING PATCHES NOT-USED (the owner's standing ruling 2026-11-20:
+# no bake, no note, no further analysis - the interior targets sit in the
+# dead bytes under the owned BMotion/DIMU entry E9s).
+pathing.cpp 0x0049D15C NOT-USED
+pathing.cpp 0x004A49B9 NOT-USED
+# THE TEST.CPP BLOCK-COMMENT FALSE POSITIVES (the diagnostic-era sites
+# inside a slash-star block - the tool's line-level comment filter cannot
+# see the block form).
+test.cpp 0x004098C0 BLOCK-COMMENT
+test.cpp 0x00409874 BLOCK-COMMENT
+# THE DEAD INSTALLER (animatedterrain's setAnimTerrainHooks call is
+# commented at dllmain - the line never runs; the S3-round disposition,
+# no bake per the owner).
+animatedterrain.cpp 0x0054BA83 DEAD-INSTALLER

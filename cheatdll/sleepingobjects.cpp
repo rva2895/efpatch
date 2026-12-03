@@ -80,7 +80,10 @@ __declspec(naked) void on_player_update_list() //004C1985
 #pragma optimize( "s", on )
 void setSleepingObjectsHooks()
 {
-    setHook((void*)0x00554C17, on_sleep);
+    // retired 2026-12-03: baked into TRIBE_Building_Object__set_object_state_
+    // new (the vanilla id==72 sleep gate replaced by is_sleeping_object at the
+    // scenario-sleep gate; see the // ON_SLEEP marker in the class file).
+    //setHook((void*)0x00554C17, on_sleep);
     setHook((void*)0x004C1985, on_player_update_list);
 
     // retired 2026-12-03: the gbg_is_regenerating_bldg replacement was

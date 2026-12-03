@@ -367,7 +367,10 @@ void setHarborHooks()
     setHook((void*)0x0055521E, harbor_garrison_2);
     setHook((void*)0x005D4BD0, harbor_garrison_3);
     setHook((void*)0x005D4C8D, harbor_garrison_4);
-    setHook((void*)0x0054BDE3, harbor_power);
+    // retired 2026-12-03: baked into the owned RGE_Static_Object::is_powered
+    // (the self-powered id ladder extended with HARBOR_ID_COMPLETE 7353 - the
+    // // HARBOR_POWER marker in src/engine/object/RGE_Static_Object.cpp).
+    //setHook((void*)0x0054BDE3, harbor_power);
     setHook((void*)0x00505BAB, harbor_back_to_work_1);
     setHook((void*)0x005D56E8, harbor_back_to_work_2);
     // retired 2026-11-30: baked into TRIBE_Combat_Object__work2_new

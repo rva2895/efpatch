@@ -81,7 +81,11 @@ __declspec(naked) void onFortDestroyed() //00554D9C
 #pragma optimize( "s", on )
 void setZannFortHooks()
 {
-    setHook((void*)0x00554B81, onFortBuilt);
-    setHook((void*)0x00554D9C, onFortDestroyed);
+    // retired 2026-12-03: both baked into TRIBE_Building_Object__set_object_
+    // state_new (zannfort_onChange(owner) folded after the id-82
+    // add_attribute_num in the completion arm and the cancel arm; see the //
+    // ZANNFORT markers in the class file).
+    //setHook((void*)0x00554B81, onFortBuilt);
+    //setHook((void*)0x00554D9C, onFortDestroyed);
 }
 #pragma optimize( "", on )

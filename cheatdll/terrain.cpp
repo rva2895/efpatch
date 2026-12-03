@@ -1398,7 +1398,11 @@ void setExtraTerrainHooks()
     setHook((void*)0x005CC095, snow_terrain_fix_9);
     setHook((void*)0x004E4519, snow_terrain_fix_10);
     setHook((void*)0x004E6209, snow_terrain_fix_11);
-    setHook((void*)0x00554995, snow_terrain_fix_12);
+    // retired 2026-12-03: baked into TRIBE_Building_Object__set_object_state_
+    // new (the 16-case Farm-snow switch dispatch replaced by isSnow at the
+    // completion arm's snow check; see the // SNOW_TERRAIN marker in the
+    // class file). The 11 sibling snow sites outside the owned range stay.
+    //setHook((void*)0x00554995, snow_terrain_fix_12);
 
     setHook((void*)0x005CBCCE, ice_terrain_fix_1);
     setHook((void*)0x0049A456, ice_terrain_fix_2);

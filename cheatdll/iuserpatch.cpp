@@ -313,7 +313,10 @@ bool CUserPatch::Init(struct UserPatchConfig_t &config)
         //setTerrainGenHooks();
         setSaveGameVerHooks(true);
 
-        writeByte(0x00557DD6, 53);   //gungan foundation: 53
+        // retired 2026-12-03: baked into TRIBE_Building_Object__set_terrain_new
+        // (the selector-2 switch arm 4 -> 53 - the // GUNGAN_FOUNDATION marker
+        // in src/engine/object/TRIBE_Building_Object.cpp).
+        //writeByte(0x00557DD6, 53);   //gungan foundation: 53
     }
     else if (strstr(config.VooblyModDirPath, WideToUTF8_c_str(VOOBLY_DATA_MOD_NAME)))
     {
@@ -321,7 +324,9 @@ bool CUserPatch::Init(struct UserPatchConfig_t &config)
         setSaveGameVerHooks(false);
         g_pVoobly->Log("Running in EF mode");
 
-        writeByte(0x00557DD6, 53);   //gungan foundation: 53
+        // retired 2026-12-03: the same bake as above (the // GUNGAN_FOUNDATION
+        // marker in src/engine/object/TRIBE_Building_Object.cpp).
+        //writeByte(0x00557DD6, 53);   //gungan foundation: 53
     }
     else
     {

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include <new>
+#include "harbor.h"                     // HARBOR_ID_COMPLETE (the HARBOR_POWER bake in is_powered)
 
 #include "stdafx.h"
 
@@ -2465,10 +2466,13 @@ unsigned __int8 RGE_Static_Object::is_powered(
     }
     RGE_Master_Static_Object* master = this->master_obj;                 // asm mov edx,[esi+14h]
     __int16 id = master->id;                                              // asm mov cx,[edx+18h] (@24)
-    if (id == 109 || id == 82 || id == 50)                                // asm cmp cx,6Dh/52h/32h
+    if (id == 109 || id == 82 || id == 50 || id == HARBOR_ID_COMPLETE)    // asm cmp cx,6Dh/52h/32h + the HARBOR_POWER bake (harbor.cpp:370 @0x54BDE3: id 7353 added to the ladder, the stub replays the vanilla 50-test)
         return 1;
     __int16 group = master->object_group;                                 // asm mov cx,[edx+1Eh]
     if (group == 34 || group == 36 || group == 10 || group == 9)          // asm cmp cx,22h/24h/0Ah/9 (the registry)
+        return 1;
+    if (this->owner->attribute_num > 211                                  // the CHECK_POWER_RESOURCE bake (advcheat.cpp:460 @0x54BE05: the owner gate before the tile query)
+        && this->owner->attributes[211] > 0.0f)                           // "Buildings are self powered" (the registry; the stub's test ah,41h = the {<=, NaN} not-powered - the literal > MATCH row)
         return 1;
     return RGE_Tile__is_powered(                                          // asm shl edi,5; mov ecx,map_row_offset[+0BF18h]; mov ecx,[ecx+eax*4]; add ecx,edi; push flag/player_id; call (the constant)
         &this->owner->world->map->map_row_offset[row][col],
@@ -5374,8 +5378,10 @@ void RGE_Static_Object::capture_frame_3d_square(
     TDrawArea* render_area,
     __int16 x, __int16 y)
 {
-    if (this->id == *dword_692450)                                         // asm 0x54CE9A-0x54CEA7 (cmp eax,ecx; jnz skip; int 3 - the assert kept)
-        __debugbreak();
+    // the CAPTURE_ASSERT bake (core.cpp:1336/1337 writeNops @0x54CE9A/0x54CEA5):
+    // the vanilla id-assert (cmp id vs dword_692450; jnz; int 3) is stripped
+    // by the patch - the replacement omits it (the shipped form transcribed
+    // it as __debugbreak, the pre-sweep miss).
     RGE_Map* map = this->owner->world->map;                                // asm 0x54CE8B-0x54CEA2 (owner @24 / world @140 / map @52; var_20)
     RGE_Master_Static_Object* master = this->master_obj;                   // asm 0x54CEAE mov ecx,[esi+14h]
     unsigned __int8 outline = (*base_game)->outline_type;                   // asm 0x54CEB1 mov dl,[edi+70h] @+0x70

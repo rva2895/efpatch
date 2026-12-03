@@ -10407,3 +10407,20 @@ comment resolved (the IDB names fixed)."
   cancel_desolid/findUnitsUnderGate/updateGate) are decode-complete.
   gbg_do_regenerate DECODE-COMPLETE (the building_regen_accumulator
   float; the IR resolved by the owner's IDB correction).
+- CANCEL_DESOLID DESYNC FIXED (the strict re-walk + the owner-approved
+  fix 2026-12-03): THREE divergences — D1 the row advance (the tile
+  source fixed on row y1; the dead row_ptr/col_left locals the tell;
+  rows y1+1..y2 never scanned; fixed `++row` = the asm's var_14 += 4),
+  D2 the corner shrink (subss/addss + cvttss2si; fixed: the precise
+  bracket + the (double) operands -> cvtps2pd x2 + subsd/addsd +
+  cvttsd2si; the negate folds unfolded to comis+jae+xorps), D3 the live
+  patch baked (miscbugfix.cpp:899 setHookCall 0x55824D — the interior
+  call-redirect to the :727 cancel_build_exception guard on the
+  build_new-armed marker — dead under the hook; baked, the site
+  retired). The six suspect-list items ALL cleared (the Object_List**
+  type, the ±5+ftol order, the dx/dy split, the var_C square-radius
+  reuse, the ah,1 masks, the loop bounds). GATES: TU 0/0 x2; the gate
+  artifact 16 = 16 = 12 jcc + 4 cmov keyed; width diff critical=0; scan
+  1 in-range = the own hook; LINK CLOSED (efpatch.dll 803,328);
+  defs/refs 1/1. IN-GAME re-test owed. Re-verify: the `++row` line; the
+  cancel_build_exception call; miscbugfix.cpp:899 active = 0.
