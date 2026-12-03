@@ -10422,5 +10422,123 @@ comment resolved (the IDB names fixed)."
   reuse, the ah,1 masks, the loop bounds). GATES: TU 0/0 x2; the gate
   artifact 16 = 16 = 12 jcc + 4 cmov keyed; width diff critical=0; scan
   1 in-range = the own hook; LINK CLOSED (efpatch.dll 803,328);
-  defs/refs 1/1. IN-GAME re-test owed. Re-verify: the `++row` line; the
+  defs/refs 1/1. IN-GAME CLEAN (owner-confirmed 2026-12-03). Re-verify: the `++row` line; the
   cancel_build_exception call; miscbugfix.cpp:899 active = 0.
+- SET_TERRAIN DESYNC — THREE STACKED CAUSES (the strict re-walks + the
+  owner-approved fixes 2026-12-03): (1) the culture-2 switch transposed the
+  45/47 arms (the shipped 45->4/47->30; the table bytes say 45->KEEP
+  [byte_557EB8[18] = the default selector], 47->4 [[20] = selector 2];
+  27->48/28->31/49->30 were right; the BD14-PENDING table comparison
+  EXECUTED: the emitted two-level table 23/23 byte-identical vs
+  byte_557EB8). (2) THE CORNER SHRINK (the D2 rule-(f) class): the four
+  footprint ftols compiled subss/addss + cvttss2si (x2/y2 = the
+  float-rounded SUM before the 53-bit -0.001) - fixed: the precise bracket
+  + the (double) operands (cvtps2pd x6/subsd+addsd x6/cvttsd2si x4,
+  ss-ops 0). dbl_656B88 = dq 0.001 verified (lst :987356). (3) THE MISSED
+  COLLISION SET (five sites, the BD14-era inline scans = the silent
+  one-liner failures): GUNGAN_FOUNDATION (writeByte 0x557DD6,53 x3 - the
+  selector-2 arm = 53 NOT 4/30), ON_CHANGE_TERRAIN_2 (terrain_gen:262
+  @0x557E45 - the store gated by the protected tiles {4,59,142,235} x the
+  override new {7,8,29,30,31,48,226,227,228}), ON_FARM_TERRAIN
+  (terrain_gen:267 @0x557DAA - the culture-10 GE arm ->
+  get_geo_terrain({7->226,8->228,29->227})), ON_FOUNDATION_TERRAIN
+  (terrain_gen:286 @0x557DE5 - 27: culture 6 -> 6 / culture 10 -> 11).
+  ALL BAKED + 8 patch lines retired (terrain_gen x3 + iuserpatch x2 +
+  terrain_gen writeByte x1... the detail in the code markers). GATES: TU
+  0/0; the table 23/23; width critical=0 (1 SUSPICIOUS = the no-disp
+  store, manual ✓); LINK CLOSED. IN-GAME CLEAN (owner-confirmed 2026-12-03). Re-verify: the
+  // GUNGAN_FOUNDATION / // ON_CHANGE_TERRAIN_2 / // FARM_TERRAIN / //
+  FOUNDATION_TERRAIN markers; the terrain_gen/iuserpatch active sites = 0.
+- THE COLLISION SCAN TOOL + THE RETROACTIVE SWEEP (owner-directed
+  2026-12-03): src/tools/collision_scan.ps1 (+ the sidecar
+  collision_dispositions.txt) — the owned inventory parsed from the
+  installer setHook targets (812, resolved by the ENTRY ADDRESS), the
+  writer literals repo-wide classified SELF/SELF-ENTRY/CITATION/
+  DISPOSITIONED/GATED/PATCH, exit 0 = clean. THE SWEEP over ALL 812
+  ranges caught THREE real bugs: (1) is_powered missing the HARBOR_POWER
+  bake (the id ladder +7353, harbor.cpp:370 retired) + the
+  CHECK_POWER_RESOURCE bake (the owner gate attribute_num > 211 &&
+  attributes[211] > 0.0f -> always powered, advcheat.cpp:460 retired);
+  (2) capture_frame_3d_square_new TRANSCRIBED the vanilla int3 id-assert
+  as __debugbreak (the core.cpp:1336/1337 nops strip it - baked, the
+  assert deleted, the sites retired); (3) the BD7 change_ownership
+  MAP_SIZE claim WRONG (mapsize.cpp:1788 writeDword(0x555DCF) IS in the
+  range - the marker text corrected; the failed-one-liner class). THE
+  TOOL MANDATED PER BATCH (the template step-3b now references it).
+  GATES: the build 0 errors (805,376). Re-verify: re-run the scan per
+  batch (exit 0); the markers in RGE_Static_Object.cpp.
+- BUILDING UPDATE WRITTEN + GATED (owner-approved; BD16 batch, the
+  installer 75, efpatch.dll 807,424): update @0x00555130
+  [0x555130,0x55590F) 2015 B single-pass (81 asm branches = 81 emitted).
+  The arms per the ledger decode-state. FOUR BAKES landed, the sites
+  retired: HARBOR_GARRISON x2 (harbor.cpp:366/367 - the garrison-sprite
+  skip ladders +7353), ANNEX_CRASH (miscbugfix.cpp:781 - the state-0
+  facet arm's sprite null guard), RESGEN (resgenbldgs.cpp:71 -
+  doResGen(this_) at the per-second head). PRECISION: the precise bracket
+  + the (double) operands - the emitted census subss/addss/cvttss2si = 0,
+  divsd x4 (the two fidiv progress chains), cvttsd2si x13; the two
+  completion gates = X87_LE_NAN; the hp/heal gates = the literal >=/>/
+  MATCH rows; the u8 progress truncations (movzx al). raider_build_
+  countdown @396 via the 70-tier downcast (the master_type-70 gate = the
+  runtime evidence); the vanilla null-path conditional count kept
+  faithful. GATE CATCHES: the boundary casts (the removeObject/addObject
+  node slot = RGE_Static_Object_idb**, the List elements idb->class, the
+  70-tier downcast, the updateGate dummy, nine this-> typos) + THE ARM
+  FLATTEN (the four arm guards share the skip target -> the multi-jcc
+  AND form - caught and corrected pre-gate). Width critical=0 (4
+  SUSPICIOUS = the linked_child walker minus/no-disp forms, manual ✓).
+  Scan = the own hook only. LINK CLOSED. IN-GAME CLEAN (owner-confirmed 2026-12-03). Re-verify: the
+  // HARBOR_GARRISON / // ANNEX_CRASH / // RESGEN markers; the harbor/
+  miscbugfix/resgenbldgs active sites = 0.
+- FIND_UNLOAD_POSITION DESYNC FIXED (the strict re-walk + the fix,
+  2026-12-03): ROOT CAUSE = the check_placement's 11th stack arg - THE
+  IGNORE_OBJ SLOT = THIS BUILDING (0x559CB3 push edi); the shipped form
+  passed 0 -> every unload candidate self-blocked on the building's own
+  footprint -> the collapse to the map fallback. THE ARGUMENT-IDENTITY
+  CLASS, the third instance (the unload_object tasks-source, the BMotion
+  collisionUnits, this). Also: the fallback count gate's invented u8
+  truncation dropped (the asm = the signed dword compare of the
+  zero-extended byte vs the full deref). The idb->class arg cast (the
+  member's ignore_obj = the idb-typed). GATES: TU 0/0; the emitted push
+  edi at the param-11 position; 11 = 11 conditionals; LINK CLOSED
+  (807,424). IN-GAME CLEAN (owner-confirmed 2026-12-03). Re-verify: the
+  (RGE_Static_Object_idb *)this_, 0 call tail; the plain int count gate.
+
+- NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the Building
+  runtime tier 75/76 (TRIBE_Building_Object.cpp; the installer 75/75/0,
+  efpatch.dll 807,424; the master side 22/22 closed). THE LAST REMAINING:
+  get_unload_position (5205 B - THE TWO-PASS BAR (a) FIRES: Pass 1 = the
+  aligned transcription, suite-verify, Pass 2 = the restructure; the
+  .c + the asm decode state banked in the BD14 entry). IN-GAME
+  VALIDATION CLEAN (owner-confirmed 2026-12-03) for this session's fixes: set_terrain (the switch
+  45/47 + the corners + the FOUR terrain-gen/iuserpatch bakes),
+  is_powered (the HARBOR_POWER +7353 id + the CHECK_POWER_RESOURCE
+  attributes[211] gate), capture_frame_3d_square (the vanilla int3
+  assert STRIPPED - the core.cpp nops baked), update (the HARBOR_
+  GARRISON x2 +7353, the ANNEX_CRASH sprite guard, the RESGEN doResGen),
+  find_unload_position (the check_placement 11th arg = this building -
+  the ignore_obj slot), cancel_desolid (the row advance + the corners +
+  the cancel_build_exception bake). THE COLLISION SCAN IS NOW THE
+  SCRIPTED TOOL: src/tools/collision_scan.ps1 (+ collision_dispositions
+  .txt) - RUN IT PER BATCH, exit 0 required (the template step-3b
+  references it; the inline one-liners banned). THIS SESSION SHIPPED:
+  the cancel_desolid desync fix (the row advance + the corners + the
+  cancel_build_exception bake), BD15 set_object_state, the set_terrain
+  3-round desync fix, the collision scan tool + the retroactive sweep
+  (the is_powered/capture/change_ownership fixes), BD16 update, the
+  find_unload_position desync fix. ALL GATED + LINKED. IDB CANDIDATE:
+  the Building vtbl heal2 member declares (this_, RGE_Static_Object*,
+  float, float) = 3 stack args while the Combat vtbl member + the
+  function constants declare (this_, float) = 1 - the update's slot-65
+  dispatch pushes 1 (the asm truth); the candidate for the next regen.
+  CARRIED: the store_read script limitations (the minus/no-disp forms +
+  the [reg+reg+disp] forms invisible - the manual verification
+  disposition); the registry candidates (the attribute mode >= 4, the
+  held-type 4, the master ids {72, 117, 155, 195}, the history events
+  5/7, the terrain snow set, the farm-placed terrain 29). PROTOCOL: the
+  approval gate before every write; the control-flow gate = the
+  MECHANICAL ARTIFACT; the width diffs + the /Fa censuses + the LINK
+  gate per batch; the scripted collision scan; VSLANG=1033 + the quoted
+  set; long double casts NEVER; the DIAG harness owner-requested only."
