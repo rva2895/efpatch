@@ -10629,3 +10629,32 @@ comment resolved (the IDB names fixed)."
   ledger). CARRIED: the idb regen items; the registry candidates; the
   store_read script limitations.
 
+
+- THE DELETING-DESTRUCTOR NAME-MAPPING HAZARD - THE OWNER DEBUGGER CATCH +
+  THE CENSUS (2026-12-04): MSVC resolves the THIS->QUALIFIED call
+  this_->CLASS::vector_deleting_destructor(flags) to its synthesized ??_G
+  (scalar, flags FORCED TO 0) instead of the member - the /Fa proof: the
+  TRIBE vdel trampoline emitted call ??_GTRIBE_Combat_Object@@QAEPAXI@Z.
+  FIXED (7b1955f): all 7 slot-0 trampolines rewritten to the explicit
+  verbatim thunk form (this_->~T(); if (flags & 1)
+  operator_delete_internal(this_); return this_;) - Static/Animated/
+  Action/Combat/Missile/Moving/TRIBE_Combat. VERIFIED: zero ??_G call
+  sites in all 7 /Fa listings + zero ??_G names in the shipped DLL
+  (817,664). THE CENSUS (tree-wide, the remaining deleting-destructor
+  call forms ALL classified): (a) the UNQUALIFIED in-member virtual call
+  (RGE_Static_Object recycle_out_of_game's two self-destruct sites, the
+  asm vfptr[0](1) class) = the emission IS the true virtual slot-0
+  dispatch (mov eax,[esi]; push 1; call [eax]) - byte-matches the
+  original - CORRECT, do not touch; (b) the BASE-qualified form (the
+  Animated member's RGE_Static_Object::vector_deleting_destructor(flags))
+  = the flags ride through the base's own form - CORRECT (shipped-
+  verified); (c) the legacy mpsetupscreen/overlay defs = the C-style
+  free-function classes, no C++ member resolution - no hazard. THE RULE:
+  never call the deleting-destructor-named members through the THIS->
+  QUALIFIED member syntax; write the verbatim thunk semantics explicitly;
+  the unqualified virtual dispatch and the base-qualified form are the
+  sanctioned forms. NOTE: the Animated member's explicit-form attempt
+  hit C2300 (the pseudo-dtor to the non-virtual base dtor rejected in
+  that position) - reverted to the base-qualified form (the shipped
+  shape); the TRIBE/member slot-0 bodies keep the magic names (the
+  vtable slot contents are correct - the hazard is CALL-SITE only).
