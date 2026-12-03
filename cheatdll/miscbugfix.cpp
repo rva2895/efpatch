@@ -778,7 +778,10 @@ void setMiscBugfixHooks(int ver)
     writeNops(0x0064DC8D, 25);
 
     //workaround for annex unit crash from state 0
-    setHook((void*)0x00555640, annex_unit_crash_mitigation);
+    // retired 2026-12-03: baked into the owned TRIBE_Building_Object__update
+    // (the state-0 facet arm's sprite null guard - the // ANNEX_CRASH marker
+    // in src/engine/object/TRIBE_Building_Object.cpp).
+    //setHook((void*)0x00555640, annex_unit_crash_mitigation);
 
     //MP mouse lag
     writeByte(0x0049F686, 0x0C);

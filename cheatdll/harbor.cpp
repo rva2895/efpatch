@@ -363,8 +363,12 @@ void setHarborHooks()
     setHook((void*)0x005D463E, pointer_vars_drop_at_harbor);
     setHook((void*)0x005F7D2C, target_task_harbor);
 
-    setHook((void*)0x005551D3, harbor_garrison_1);
-    setHook((void*)0x0055521E, harbor_garrison_2);
+    // retired 2026-12-03: baked into the owned TRIBE_Building_Object__update
+    // (the garrison-sprite skip-set ladders extended with HARBOR_ID_COMPLETE
+    // 7353 - the // HARBOR_GARRISON marker in
+    // src/engine/object/TRIBE_Building_Object.cpp).
+    //setHook((void*)0x005551D3, harbor_garrison_1);
+    //setHook((void*)0x0055521E, harbor_garrison_2);
     setHook((void*)0x005D4BD0, harbor_garrison_3);
     setHook((void*)0x005D4C8D, harbor_garrison_4);
     // retired 2026-12-03: baked into the owned RGE_Static_Object::is_powered

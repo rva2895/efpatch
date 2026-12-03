@@ -68,7 +68,10 @@ void initBldgResProdList(const wchar_t* prefix, const wchar_t* filename)
 
         if (!resGenHooksInstalled)
         {
-            setHook((void*)0x005553C6, resGenHook);
+            // retired 2026-12-03: baked into the owned
+            // TRIBE_Building_Object__update (doResGen(this_) at the per-second
+            // block head - the // RESGEN marker in the class file).
+            //setHook((void*)0x005553C6, resGenHook);
             resGenHooksInstalled = true;
 
             efpatch_atexit(resgen_atexit);
