@@ -180,7 +180,7 @@ TRIBE_Combat_Object::TRIBE_Combat_Object(
 // SEH fold: chunk 0x6449F0 -> RGE_Combat_Object__destructor (HOOKED,
 // routes) - the throw-during-destruction unwind runs the FULL base
 // destructor, immediate base level.
-__declspec(noinline) TRIBE_Combat_Object::~TRIBE_Combat_Object()
+TRIBE_Combat_Object::~TRIBE_Combat_Object()
 {
     if (this->own_master != 0)                          // asm 0x55A063-0x55A071 (byte @+0x1AE)
     {

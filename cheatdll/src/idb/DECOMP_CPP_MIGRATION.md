@@ -81,7 +81,9 @@ redirector thunk jumping to the original address. Slot count, order,
 and the redirector targets must match exactly.
 
 ### 3b. The conversion mechanics (measured 2026-11-28; AMENDED 2026-12-04 -
-### the CONVERSION GUARDS replacing the macro-order rename, owner-approved)
+### the CONVERSION GUARDS replacing the macro-order rename, owner-approved;
+### AMENDED 2026-12-04 again - the hazard rules (sec 16) and the sweep-tool
+### protocol (sec 17) bind every conversion)
 
 THE CONVERSION GUARDS - the idb_types.h guard+twin form (owner-directed
 2026-12-04; supersedes the stdafx macro-order rename, which deleted):
@@ -733,3 +735,100 @@ derived-layout gate (section 5 item 1): written per extension field at
 skeleton creation, re-run per regen alongside the offset asserts. The
 per-field assert is one line; the batch = the class's full extension
 block (the Combat pilot: 10 fields; Missile: 4).
+
+## 16. THE CONVERSION-HAZARD RULES (the owner debugger catches, 2026-12-04;
+##     both verified at the /Fa emission level; bind every conversion)
+
+**16.1 THE DELETING-DESTRUCTOR NAME-MAPPING HAZARD.** MSVC resolves the
+THIS->QUALIFIED call `this_->CLASS::vector_deleting_destructor(flags)` to
+its synthesized ??_G scalar deleting destructor with FLAGS FORCED TO 0 -
+the member body never executes. The /Fa proof: the TRIBE vdel trampoline
+emitted `call ??_GTRIBE_Combat_Object@@QAEPAXI@Z`. THE RULES:
+- The slot-0 THUNKS (the hook trampolines) write the verbatim original
+  semantics EXPLICITLY, never resolving the magic name:
+      { this_->~T(); if (flags & 1) operator_delete_internal(this_); return this_; }
+- The SANCTIONED forms (verified, do not "fix" them):
+  (a) the UNQUALIFIED in-member virtual call
+      `vector_deleting_destructor(1)` - the emission IS the true virtual
+      slot-0 dispatch (mov eax,[esi]; push 1; call [eax]) - byte-matches
+      the original's vfptr[0](1);
+  (b) the BASE-QUALIFIED call `BASE::vector_deleting_destructor(flags)`
+      (no this->) - the flags ride through the base's own form.
+- The vtable slot CONTENTS are unaffected (slot 0 = our member; the
+  hazard is CALL-SITE only) - the vtable walk does not catch this class;
+  the /Fa census does: grep the listings for `call ??_G`.
+- The pseudo-dtor form `this_->~T()` compiles to `??_G(this, 0)` - the
+  compiler's DESTRUCT-ONLY implementation (no heap action; the same
+  ported body) - SANCTIONED: the destructor trampolines' `~T()` calls
+  are the plain-dtor call expressed through the compiler's internal
+  form; the caller's own flags&1 handling composes the vdel semantics.
+  THE HAZARD is the FLAGS-ARGUMENT call form (16.1a: the qualified
+  call PASSING flags - the argument is dropped); the pseudo-dtor form
+  passes no flags, so nothing is dropped. THE AUDIT SPLIT: 16.1a (the
+  source-level) = the gate; the listing-level ??_G census (16.1b) =
+  report-only (the sanctioned pseudo-dtor emission).
+
+**16.2 THE DOUBLE BASE-DESTRUCTOR CALL.** The ported dtor body kept the
+original's explicit base call (the faithful RGE_X::~RGE_X() port of the
+routed asm call), but as a real C++ destructor the compiler
+UNCONDITIONALLY appends the implicit base destruction - the explicit call
+does not satisfy it - so every base dtor body ran TWICE up the whole
+chain to ~RGE_Static_Object. The free-function era could not have this
+bug (a free function's base-constant call WAS the whole chain). The
+shipped tiers carried it silently (the game's dtor bodies are largely
+guarded - the mROO gate, the null-after-free style; the UNGUARDED bodies
+re-fired, e.g. the Combat visible-unit deregistration with only the
+id >= 0 gate). THE RULE: the C++ destructor conversion REMOVES the
+ported explicit base-dtor call - the implicit base destruction IS the
+faithful form (the same callee, the direct implementation; same this;
+same position after the body). Static is the root (no base call);
+the tiers without ported dtor bodies are unaffected. THE AUDIT: grep the
+dtor PROCs in the /Fa listings for the doubled `call ??1RGE_*` - exactly
+ONE base-dtor call per dtor body.
+
+## 17. THE SWEEP-SCRIPT SAFETY PROTOCOL + THE TOOLS (owner-directed
+##    2026-12-04, after the 232-file null-line near-loss)
+
+**17.1 THE INCIDENT.** An inline member-cast pass shipped an invalid
+regex; .NET threw NON-TERMINATING exceptions under
+$ErrorActionPreference='Stop'; the null-unsafe change-guard
+(`$new -ne $lines[$i]` with $new=$null is always true) wrote null lines
+into 232 .cpp files in one pass. Recovered in full only because every
+.cpp was clean at HEAD and the sweeps were replayable.
+
+**17.2 THE SAFETY TEMPLATE (mandatory for every tree-writing script).**
+1. COMPILE-THEN-RUN: every regex constructed via [regex]::new() BEFORE
+   any file is read - a bad pattern aborts at construction.
+2. TWO-PHASE ALL-THEN-NOTHING: phase A transforms EVERY file in memory;
+   phase B validates EVERY file (null-line guard, line-count invariant
+   for line-preserving passes); phase C writes - but ONLY if every file
+   validated. Any single failure anywhere = ZERO writes.
+3. NULL-SAFE GUARDS: `if ($null -ne $new -and $new -cne $orig)` - a null
+   result aborts the file, never writes.
+4. PER-FILE BACKUP before overwrite (a temp mirror), so the uncommitted
+   rollback is possible without git.
+5. EXPLICIT ABORT: a .NET exception inside the per-file loop does NOT
+   terminate under $ErrorActionPreference='Stop' - the abort must be
+   explicit (count the failures, return the failure verdict, let the
+   caller throw).
+The reference implementation: src/tools/hardened_sweep_template.ps1
+(the Transform-Tree harness + the worked passes from the foundation
+migration).
+
+**17.3 THE TOOLS PREFERRED (owner-directed).** The tree-modifying and
+verification work runs through the checked-in src/tools scripts, never
+inline one-liners (the collision-scan doctrine extended to all sweeps):
+- inject_conversion_guards.ps1 - the idb_types.h guard+twin injection
+  (idempotent; the REGEN RITUAL after every IDB regen)
+- hardened_sweep_template.ps1 - the safety harness (the template + the
+  reference passes)
+- dtor_thunk_audit.ps1 - the 16.1/16.2 hazard census (read-only: the
+  deleting-destructor call forms, the doubled base-dtor /Fa calls, the
+  ??_G references)
+- vtable_walk.ps1 - the shipped-DLL vtable verification (read-only: the
+  reloc-run table census, the [-1]/end checks, the installer-address
+  identity)
+- collision_scan.ps1 / store_read_width_diff.ps1 /
+  stream_width_diff.ps1 - the standing per-batch gates
+Ad-hoc analysis stays in temp and never writes the tree; anything that
+edits the tree = a hardened script in src/tools, presented and committed.
