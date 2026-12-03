@@ -4229,818 +4229,705 @@ unsigned __int8 __fastcall TRIBE_Building_Object__update_new(
 // get_unload_position @0x00558810 [0x558810,0x559C55) 5189 B (lst :575156/
 // :577109; idb_functions.h:3978). unsigned __int8, retn 0Ch = this + 3 stack
 // args (unload_master, float* unload_x, float* unload_y). THE TWO-PASS BAR
-// (a) FIRES (>= 4096): PASS 1 = THE ALIGNED TRANSCRIPTION (this body - the
-// .c rendering transcribed 1:1, the IDA nesting + the LABEL gotos + the
-// v-names preserved; the value-level fixes only - the ledger below). PASS 2
-// = the restructure, owed on the suite-verified baseline. BD17 (2026-12-03).
+// (a) FIRED (>= 4096); PASS 1 = the aligned transcription (SUITE-VERIFIED,
+// the diff reference in VCS); THIS BODY = PASS 2, THE SHIPPED RESTRUCTURE:
+// the v-names dissolved to the role names, the LABEL gotos dissolved to the
+// sequential arm pipeline (the route flags for the arm-7/8 double gate),
+// the IDA synthetic while(2) nests flattened to the do-while forms, the
+// per-arm locals block-scoped. BD17 (2026-12-03).
 //
 // SHAPE: the two-pass directional ring search around the building. The four
 // wall-corner probes (objectGroupOnTile(world, -1, 6, ...) - group 6 WALL,
-// two probes per footprint corner) arm the corner-suppress flags
-// v148/v149/v158/v160; the gather-point override (-1.0 sentinel) biases
-// v122/v127; the main do-loop (v11 = 1..2) walks ten band arms, each a
-// 4-point per-step rectangle test via the master check_placement (slot
-// 14 = +0x38, the 12-push form (owner,x,y,0,1,1,1,0,0,1,0,0), the 0 return
-// = FREE -> the write + 1); then the 1-tile-OUT ring (4 sides); then the
-// 1-tile-IN ring via the OWNED find_unload_position (the constant routes
-// into find_unload_position_new); the tail = num < 255 (setl, the signed
-// int compare).
+// two probes per footprint corner) arm the corner-suppress flags; the
+// gather-point override (-1.0 sentinel) biases aim_x/aim_y; the main
+// do-loop (pass_num = 1..2) walks ten band arms, each a 4-point per-step
+// rectangle test via the master check_placement (slot 14 = +0x38, the
+// 12-push form (owner,x,y,0,1,1,1,0,0,1,0,0), the 0 return = FREE -> the
+// write + 1); then the 1-tile-OUT ring (4 sides); then the 1-tile-IN ring
+// via the OWNED find_unload_position (the constant routes into
+// find_unload_position_new); the tail = num < 255 (setl, the signed int
+// compare).
 //
-// VALUE-FIX LEDGER (the Pass-1 classes): (1) the -1.0 sentinels -> the
-// {==,NaN} test ah,40h form -> X87_EQ_NAN / !X87_EQ_NAN (the .c's literal
-// ==/!= diverge on the NaN rows; flt_6545C8 = dd -1.0 @006545C8); (2) the
-// __int64 renders -> the ftol class ((int)((double)expr +/- 1.0f), the
-// 53-bit operand consumed); (3) the fst-no-pop step splits (fst stores the
-// m32, fcomp consumes the 53-bit st0) -> the double locals; (4) the
-// rule-(j) widen-before-op with the asm's faddp association ((2*brx +
-// 2*orx) + LEFT - NOT the .c's 4-add left-assoc render); (5) the
-// X87_LE_NAN step-continues (the .c's literal <= diverges on NaN: the ring
-// B/C steps + the inner side A) + the X87_LT_NAN ring entries (sides A/D);
-// (6) the literal >=/> MATCH rows kept literal; (7) v148 = the INT flag
-// (the .c's double+LODWORD render = the slot artifact); the fallback's
-// brx+0.5 = the fresh v148r float (the var_34 slot reuse); (8) the
-// write-staging renders (v46..v56) dissolved to direct writes; (9) the
-// side-B/D shared write (loc_559912, the asm's own jmp merge) = the
-// LABEL_209 form with the vacuous function-scope v-names; (10) the .c's
-// while(2)/while(1) constant-condition renders -> while(true) (the C4127
-// class at the project's /W4; the control flow identical).
+// THE STAGE MAP (each stage = the asm dispatch region):
+//  S1  setup            0x558810-0x5588D2   S9  arm 6  0x559117-0x5591F4
+//  S2  the probes       0x5588D2-0x558AAC   S10 arm 7 + the gates 0x5591F4-0x55932A
+//  S3  gather + fabs    0x558AAC-0x558B1A   S11 arm 8  0x55932A-0x559418
+//  S4  arm 1            0x558B1A-0x558C62   S12 arm 9  0x559418-0x559503
+//  S5  arm 2            0x558C62-0x558D8E   S13 arm 10 0x559503-0x5595CA
+//  S6  arm 3            0x558D8E-0x558EB0   S14 the pass tail 0x5595CA-0x5597AE
+//  S7  arm 4            0x558EB0-0x558FD2   S15 the outer ring 0x5597AE-0x559A27
+//  S8  arm 5            0x558FD2-0x559117   S16 the inner ring 0x559A27-0x559C42
+//                                           S17 the tail return 0x559C42-0x559C55
+//
+// PRECISION LEDGER (retained from Pass 1 - every form asm-cited inline):
+// the -1.0 sentinels = the {==,NaN} test ah,40h form -> X87_EQ_NAN /
+// !X87_EQ_NAN (flt_6545C8 = dd -1.0 @006545C8); the __int64 renders -> the
+// ftol class ((int)((double)expr +/- 1.0f)); the fst-no-pop step splits ->
+// the double locals (the loop tests consume the UNROUNDED step, NEVER the
+// for-condition on the stored float); the rule-(j) widen-before-op with the
+// asm's faddp association ((2*brx + 2*orx) + LEFT); the X87_LE_NAN /
+// X87_LT_NAN continue/entry classes per the test-mask table; the literal
+// >=/> MATCH rows kept literal; the whole-function FILE-SCOPE precise wrap
+// (the in-function bracket did not hold - the Pass-1 /Fa catch).
 // CONSTANTS: flt_6545BC = dd 0.1 @006545BC; flt_654968 = dd 0.25 @00654968;
 // const_f_one = 1.0f; const_f_half = 0.5f.
-// PRECISION: the FILE-SCOPE precise wrap (the M11 capstone form - the
-// in-function bracket did not hold: the /Fa shrink scan caught two LIMIT
-// chains contracting to the float-domain mulss 1.25f, the rule-(j) class).
+//
+// THE NAME MAP (the Pass-1 v-name -> the role):
+// v8/v9 = pos_x/pos_y (the st pins); v123/v121 = bldg_rx/bldg_ry; v10 =
+// y_span (the UNROUNDED double); v128 = x_span; v115 = edge_left;
+// test_pt_y + v131 = edge_yplus (the duplicate slots collapsed - the SAME
+// value: wy+span commuted); v118 + var_70 = edge_yminus (collapsed);
+// v124 = edge_right; v122/v127 = aim_x/aim_y; v144/v139 =
+// aim_dist_x/aim_dist_y; v11 = pass_num; v148/v149/v158/v160 =
+// walled_left_yplus / walled_right_yplus / walled_right_yminus /
+// walled_left_yminus (the probe-corner names); v101..v110 = the per-arm
+// `limit` blocks; v57/v58 = outer_wx/outer_wy (the FRESH loads); v148r =
+// half_span_wide; v116/test_pt_ya/v125/v119 = outer_left/top/right/bottom;
+// v70 = last_num; v130 = half_span_shrink; v117 = inner_left; v71 =
+// ry_minus_half (the UNROUNDED double); test_pt_yb = inner_top; v126 =
+// inner_right; v120 = inner_bottom; the arm cursor pairs (v147/v151 ...) =
+// py/px per block; the step doubles (v14/v17/...) = stepped per block.
+// ============================================================================
 #pragma float_control(precise, on, push)
 unsigned __int8 __fastcall TRIBE_Building_Object__get_unload_position_new(
     TRIBE_Building_Object *this_, DWORD dummy, RGE_Master_Static_Object *unload_master,
     float *unload_x, float *unload_y)
 {
-    int v148 = 0;                                        // 0x55882E / 0x558948 / 0x55893F (mov var_34, ebx=0; ebp=1 both paths) - the INT flag
-    int v149 = 0;                                        // 0x55884D (mov var_30, ebx)
-    int v158 = 0;                                        // 0x558864-region (mov var_C, ebx)
-    int v160 = 0;                                        // 0x558823-region (mov var_4, ebx)
+    int walled_left_yplus = 0;                           // 0x55882E / 0x558948 / 0x55893F (mov var_34, ebx=0; ebp=1 both paths)
+    int walled_right_yplus = 0;                          // 0x55884D (mov var_30, ebx)
+    int walled_right_yminus = 0;                         // 0x558864-region (mov var_C, ebx)
+    int walled_left_yminus = 0;                          // 0x558823-region (mov var_4, ebx)
     int objectCount;                                     // 0x558849 (lea eax, [esp+objectCount])
-    const float v8 = this_->world_x;                     // 0x558876 (fld [edi+48h] - the st1 pin)
-    const float v9 = this_->world_y;                     // 0x558879 (fld [edi+4Ch] - the st0 pin)
-    const float v123 = this_->master_obj->radius_x;      // 0x55883B (mov ecx,[eax+3Ch]; mov var_88)
-    const float v121 = this_->master_obj->radius_y;      // 0x55883E (mov edx,[eax+40h]; mov var_90)
+    const float pos_x = this_->world_x;                  // 0x558876 (fld [edi+48h] - the st1 pin)
+    const float pos_y = this_->world_y;                  // 0x558879 (fld [edi+4Ch] - the st0 pin)
+    const float bldg_rx = this_->master_obj->radius_x;   // 0x55883B (mov ecx,[eax+3Ch]; mov var_88)
+    const float bldg_ry = this_->master_obj->radius_y;   // 0x55883E (mov edx,[eax+40h]; mov var_90)
     const float object_radius_x = (float)((double)unload_master->radius_x + (double)unload_master->radius_x + (double)0.1f);   // 0x558823-54 (fld [esi+3Ch]; fadd st,st; fadd flt_6545BC; fstp) - the 53-bit chain, ONE store-round
     const float object_radius_y = (float)((double)unload_master->radius_y + (double)unload_master->radius_y + (double)0.1f);   // 0x558858-72 (fld [esi+40h]; ...; fstp)
-    const double v10 = (double)v121 + (double)object_radius_y;                 // 0x558892-96 (fld var_90; fadd ory) - the st value NEVER stored
-    const float v128 = (float)((double)v123 + (double)object_radius_x);        // 0x55887C-84 (fld var_88; fadd orx; fstp var_7C)
-    const float v115 = (float)((double)v8 - (double)v128);                     // 0x558888-8E (fld st(1); fsub var_7C; fstp var_9C - LEFT)
-    const float test_pt_y = (float)((double)v9 + v10);                          // 0x55889A-9E (fld st(1); fadd st,st(1); fstp - TOP)
-    const float v124 = (float)((double)v128 + (double)v8);                      // 0x5588A2-B4 (fld var_7C; fadd st,st(3); fst var_84 + var_78 - RIGHT)
-    const float v131 = (float)(v10 + (double)v9);                               // 0x5588AC-B0 (fld st(1); fadd st,st(3); fstp var_74 - BOTTOM_PLUS)
-    const float v118 = (float)((double)v9 - v10);                               // 0x5588B6-C4 (fxch; fsub st,st(1); fst var_94 + var_70 - BOTTOM_MINUS)
-    float v122;                                          // 0x5589AC-BE (mov var_8C, [*unload_x])
-    float v127;                                          // 0x5589B0-C2 (mov var_80, [*unload_y])
-    float v144;                                          // 0x558B00-09 (fld [edi+48h]; fsub var_8C; fabs; fstp var_44)
-    float v139;                                          // 0x558B0D-16 (fld [edi+4Ch]; fsub var_80; fabs; fstp var_58)
-    int v11 = 1;                                         // 0x55893A + 0x558948 (mov ebp,1 - BOTH probe-1 paths)
-    float test_pt_x;                                     // 0x558B8F-region (the shared cursor slot [-0xB0]; the .c's test_pt_xa..xp = the per-arm IDA names)
-    float v101, v102, v103, v104, v105, v106, v107, v108, v109, v110;   // the arm LIMITs (var_A8 per arm)
-    float v63;                                           // the side-B/D fixed-x staging (the merged loc_559912 write)
-    float test_pt_xj, test_pt_xk, test_pt_xl;            // the ring cursors (the shared slot)
-    double v59, v60, v61, v62, v64, v65, v66, v67;       // the ring step splits (the fst-no-pop class; the vacuous decls for the LABEL_209 jump)
+    const double y_span = (double)bldg_ry + (double)object_radius_y;           // 0x558892-96 (fld var_90; fadd ory) - the st value NEVER stored
+    const float x_span = (float)((double)bldg_rx + (double)object_radius_x);   // 0x55887C-84 (fld var_88; fadd orx; fstp var_7C)
+    const float edge_left = (float)((double)pos_x - (double)x_span);           // 0x558888-8E (fld st(1); fsub var_7C; fstp var_9C)
+    const float edge_yplus = (float)((double)pos_y + y_span);                   // 0x55889A-9E + 0x5588AC-B0 (test_pt_y AND var_74 - the SAME value, the duplicate slots collapsed)
+    const float edge_right = (float)((double)x_span + (double)pos_x);          // 0x5588A2-B4 (fld var_7C; fadd st,st(3); fst var_84 + var_78)
+    const float edge_yminus = (float)((double)pos_y - y_span);                  // 0x5588B6-C4 (fxch; fsub st,st(1); fst var_94 + var_70)
+    float aim_x;                                         // 0x5589AC-BE (mov var_8C, [*unload_x])
+    float aim_y;                                         // 0x5589B0-C2 (mov var_80, [*unload_y])
+    float aim_dist_x;                                    // 0x558B00-09 (fld [edi+48h]; fsub var_8C; fabs; fstp var_44)
+    float aim_dist_y;                                    // 0x558B0D-16 (fld [edi+4Ch]; fsub var_80; fabs; fstp var_58)
+    int pass_num = 1;                                    // 0x55893A + 0x558948 (mov ebp,1 - BOTH probe-1 paths)
 
-    if (RGE_Game_World__objectGroupOnTile(               // probe 1a 0x5588D2-F9 (ftol(TOP-1.0) y; ftol(LEFT) x; push 6,-1)
+    // S2: the four wall-corner probes (the pair passes -> the flag)
+    if (RGE_Game_World__objectGroupOnTile(               // probe 1a 0x5588D2-F9 (ftol(TOP-1.0) y; ftol(LEFT) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)v115, (int)((double)test_pt_y - 1.0f), &objectCount, 0) == -1
+            (int)edge_left, (int)((double)edge_yplus - 1.0f), &objectCount, 0) == -1
         || RGE_Game_World__objectGroupOnTile(            // probe 1b 0x558903-30 (ftol(TOP) y; ftol(LEFT+1.0) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)((double)v115 + 1.0f), (int)test_pt_y, &objectCount, 0) == -1)
+            (int)((double)edge_left + 1.0f), (int)edge_yplus, &objectCount, 0) == -1)
     {
         ;                                                // loc_558948 (mov ebp,1 - the flag stays 0)
     }
     else
     {
-        v148 = 1;                                        // 0x55893A-3F (mov ebp,1; mov var_34, ebp)
+        walled_left_yplus = 1;                           // 0x55893A-3F (mov ebp,1; mov var_34, ebp)
     }
     if (RGE_Game_World__objectGroupOnTile(               // probe 2a 0x55894D-7A (ftol(BP) y; ftol(RIGHT-1.0) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)((double)v124 - 1.0f), (int)v131, &objectCount, 0) != -1
+            (int)((double)edge_right - 1.0f), (int)edge_yplus, &objectCount, 0) != -1
         && RGE_Game_World__objectGroupOnTile(            // probe 2b 0x558984-B1 (ftol(BP-1.0) y; ftol(RIGHT) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)v124, (int)((double)v131 - 1.0f), &objectCount, 0) != -1)
+            (int)edge_right, (int)((double)edge_yplus - 1.0f), &objectCount, 0) != -1)
     {
-        v149 = 1;                                        // 0x5589BB (mov var_30, ebp)
+        walled_right_yplus = 1;                          // 0x5589BB (mov var_30, ebp)
     }
     if (RGE_Game_World__objectGroupOnTile(               // probe 3a 0x5589C2-EF (ftol(BM+1.0) y; ftol(RIGHT) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)v124, (int)((double)v118 + 1.0f), &objectCount, 0) != -1
+            (int)edge_right, (int)((double)edge_yminus + 1.0f), &objectCount, 0) != -1
         && RGE_Game_World__objectGroupOnTile(            // probe 3b 0x5589F9-26 (ftol(BM) y; ftol(RIGHT-1.0) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)((double)v124 - 1.0f), (int)v118, &objectCount, 0) != -1)
+            (int)((double)edge_right - 1.0f), (int)edge_yminus, &objectCount, 0) != -1)
     {
-        v158 = 1;                                        // 0x558A30 (mov var_C, ebp)
+        walled_right_yminus = 1;                         // 0x558A30 (mov var_C, ebp)
     }
     if (RGE_Game_World__objectGroupOnTile(               // probe 4a 0x558A37-64 (ftol(BM) y; ftol(LEFT+1.0) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)((double)v115 + 1.0f), (int)v118, &objectCount, 0) != -1
+            (int)((double)edge_left + 1.0f), (int)edge_yminus, &objectCount, 0) != -1
         && RGE_Game_World__objectGroupOnTile(            // probe 4b 0x558A6E-9B (ftol(BM+1.0) y; ftol(LEFT) x)
             (RGE_Game_World *)this_->owner->world, -1, 6,
-            (int)v115, (int)((double)v118 + 1.0f), &objectCount, 0) != -1)
+            (int)edge_left, (int)((double)edge_yminus + 1.0f), &objectCount, 0) != -1)
     {
-        v160 = 1;                                        // 0x558AA5 (mov var_4, ebp)
+        walled_left_yminus = 1;                          // 0x558AA5 (mov var_4, ebp)
     }
-    v122 = *unload_x;                                    // 0x5589AC-BE
-    v127 = *unload_y;                                    // 0x5589B0-C2
-    if (X87_EQ_NAN(v122, -1.0f)                          // 0x5589C6-D5 (fld var_8C; fcomp flt_6545C8; test ah,40h; jz skips - the {==,NaN} override)
+
+    // S3: the gather-point override + the direction distances
+    aim_x = *unload_x;                                   // 0x5589AC-BE
+    aim_y = *unload_y;                                   // 0x5589B0-C2
+    if (X87_EQ_NAN(aim_x, -1.0f)                         // 0x5589C6-D5 (fld var_8C; fcomp flt_6545C8; test ah,40h; jz skips - the {==,NaN} override)
         && this_->gather_point_exists                    // 0x5589D7-DD (cmp [edi+214h], ebx; jz)
         && this_->gather_point_target != this_->id)      // 0x5589DF-EA (cmp [edi+224h], [edi+10h]; jz)
     {
-        v122 = this_->gather_point_x;                    // 0x5589EC-F8 (mov var_8C, [edi+218h])
-        v127 = this_->gather_point_y;                    // 0x5589AF2-F8 (mov var_80, [edi+21Ch])
+        aim_x = this_->gather_point_x;                   // 0x5589EC-F8 (mov var_8C, [edi+218h])
+        aim_y = this_->gather_point_y;                   // 0x5589AF2-F8 (mov var_80, [edi+21Ch])
     }
-    v144 = (float)fabs((double)this_->world_x - (double)v122);   // 0x558B00-09 (fld [edi+48h]; fsub var_8C; fabs; fstp var_44)
-    v139 = (float)fabs((double)this_->world_y - (double)v127);   // 0x558B0D-16 (fld [edi+4Ch]; fsub var_80; fabs; fstp var_58)
+    aim_dist_x = (float)fabs((double)this_->world_x - (double)aim_x);   // 0x558B00-09 (fld [edi+48h]; fsub var_8C; fabs; fstp var_44)
+    aim_dist_y = (float)fabs((double)this_->world_y - (double)aim_y);   // 0x558B0D-16 (fld [edi+4Ch]; fsub var_80; fabs; fstp var_58)
+
+    // S4-S14: the two-pass directional arm pipeline
+    bool route_arm5gate = walled_left_yplus;             // 0x558B21 (jnz 558FD2 - v148 skips ARMS 1-4 to the arm-5 gate)
     do
     {
-        if (v148 != 0)                                   // 0x558B1A-21 (cmp var_34, ebx; jnz 558FD2)
-            goto LABEL_90;
-        if (!X87_EQ_NAN(v127, -1.0f) && v11 != 2         // 0x558B27-36 (fcomp flt_6545C8 ah,40h jnz; cmp ebp,2 jz)
-            && (X87_LE_NAN(v127, this_->world_y)         // 0x558B3D-49 (fcomp [edi+4Ch]; test ah,41h; jnz -> LABEL_38)
-                || X87_LT_NAN(v139, v144)                // 0x558B4F-5C (fcomp var_44; test ah,1; jnz -> LABEL_38)
-                || (!X87_EQ_NAN(v122, -1.0f)             // 0x558B62-71 (test ah,40h; jnz -> arm 1)
-                    && v122 >= this_->world_x)))         // 0x558B73-7F (fcomp [edi+48h]; test ah,1; jz -> LABEL_38 - the >= MATCH row)
-            goto LABEL_38;
-        test_pt_x = v115;                                    // 0x558B8F-93 (mov test_pt_x, var_9C)
-        v101 = (float)(((double)v123 * (double)0.25f + (double)v123) + (double)v115);   // 0x558B85-9F (fld var_88; fmul flt_654968; fadd var_88; fadd var_9C; fstp var_A8)
-        if (v115 >= v101)                                    // 0x558BA3-B0 (fld var_9C; fcomp var_A8; test ah,1; jz - the >= MATCH row)
-            goto LABEL_38;
-        while (true)
-        {
-            float v147 = test_pt_y;                          // 0x558BB6-BE (mov var_38, test_pt_y)
-            float v151 = test_pt_x;                          // 0x558BBA-C5 (mov var_28, test_pt_x)
-            for (int i = 0; i < 4; ++i)                      // 0x558BCC-45 (xor ebx,ebx; ...; inc ebx; cmp ebx,4; jl)
-            {
-                switch (i)                                   // 0x558BCE-D7 (the dec-chain)
-                {
-                case 1:                                      // 0x558BFA-C5 (fld var_38; fsub ory; fstp var_38)
-                    v147 = v147 - object_radius_y;
-                    break;
-                case 2:                                      // 0x558BE6-F8 (fld var_28; fadd orx; fstp var_28)
-                    v151 = v151 + object_radius_x;
-                    goto LABEL_35;
-                case 3:                                      // 0x558BD9-E4 (fld var_38; fadd ory)
-                    v147 = v147 + object_radius_y;
-                    break;
-                default:                                     // i == 0 (no adjust)
-                    goto LABEL_35;
-                }
-            LABEL_35:
-                if (unload_master->vfptr->check_placement(   // 0x558C0C-36 (mov edx,[esi]; call [edx+38h] = slot 14; the 12-push form; test al; jz -> the write)
-                        unload_master, (RGE_Player *)this_->owner, v151, v147,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v151;                        // loc_5595F0
-                    *unload_y = v147;                        // (the .c's v46 staging dissolved)
-                    return 1;
-                }
+        // ---- arm 1: the y=edge_yplus band, x from edge_left stepping +orx (0x558B1A-C62) ----
+        // the gate skip (0x558B1A-7F): v148; or (!EQ(aim_y,-1) && pass!=2 &&
+        //   (LE(aim_y,wy) || LT(aim_dist_y,aim_dist_x) || (!EQ(aim_x,-1) && aim_x >= wx)));
+        // the run = the inverted chain (the truth table per the multi-jcc rule).
+        if (!route_arm5gate && (X87_EQ_NAN(aim_y, -1.0f) || pass_num == 2
+                || (aim_y > this_->world_y && aim_dist_y >= aim_dist_x
+                    && (X87_EQ_NAN(aim_x, -1.0f) || aim_x < this_->world_x)))) {
+            const float limit = (float)(((double)bldg_rx * (double)0.25f + (double)bldg_rx) + (double)edge_left);   // 0x558B85-9F (fmul flt_654968; fadd var_88; fadd var_9C; fstp var_A8)
+            if (X87_LT_NAN(edge_left, limit)) {          // 0x558BA3-B0 (fcomp var_A8; test ah,1; jz skips - the body on {<,NaN})
+                float cx = edge_left;                    // 0x558B8F-93 (mov test_pt_x, var_9C)
+                double stepped;
+                do {
+                    float py = edge_yplus;               // 0x558BB6-BE (mov var_38, test_pt_y - per iteration)
+                    float px = cx;                       // 0x558BBA-C5 (mov var_28, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x558BCC-45
+                        switch (k) {                     // 0x558BCE-D7 (the dec-chain)
+                        case 1: py = py - object_radius_y; break;   // 0x558BFA-C5
+                        case 2: px = px + object_radius_x; break;   // 0x558BE6-F8
+                        case 3: py = py + object_radius_y; break;   // 0x558BD9-E4
+                        default: break;                  // k == 0 (no adjust)
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x558C0C-36 (slot 14 = +0x38; the 12-push form)
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_5595F0
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cx + (double)object_radius_x;   // 0x558C47-4B (fld; fadd - the UNROUNDED st0)
+                    cx = (float)stepped;                 // 0x558C4F (fst - the store-round)
+                } while (X87_LT_NAN(stepped, limit));    // 0x558C53-5C (fcomp var_A8 NO-POP; test ah,1; jnz - {<,NaN} continue)
             }
-            const double v14 = (double)test_pt_x + (double)object_radius_x;   // 0x558C47-4B (fld test_pt_x; fadd orx - the UNROUNDED st0)
-            test_pt_x = (float)v14;                          // 0x558C4F (fst test_pt_x - the store-round)
-            if (X87_LT_NAN(v14, v101))                       // 0x558C53-5C (fcomp var_A8 NO-POP; test ah,1; jnz - {<,NaN} continue)
-                continue;
-            break;                                           // -> loc_558C62 (LABEL_38)
         }
-    LABEL_38:
-        if (!X87_EQ_NAN(v122, -1.0f) && v11 != 2             // 0x558C62-76
-            && (v122 >= this_->world_x                       // 0x558C78-84 (test ah,1; jz -> LABEL_56 - the >= MATCH row)
-                || X87_LE_NAN(v144, v139)                    // 0x558C8A-97 (test ah,41h; jnz -> LABEL_56)
-                || (!X87_EQ_NAN(v127, -1.0f)                 // 0x558C9D-AC (test ah,40h; jnz -> arm 2)
-                    && X87_LE_NAN(v127, this_->world_y))))   // 0x558CAE-BA (test ah,41h; jnz -> LABEL_56)
-            goto LABEL_56;
-        test_pt_x = test_pt_y;                               // 0x558CCA-D2 (mov test_pt_x, test_pt_y - the y cursor = TOP)
-        v102 = (float)((double)test_pt_y - ((double)v121 * (double)0.25f + (double)v121));   // 0x558CC0-DA (fld var_90; fmul flt_654968; fadd var_90; fsubr test_pt_y; fstp var_A8)
-        if (X87_LE_NAN(test_pt_y, v102))                     // 0x558CDE-EB (fld test_pt_y; fcomp var_A8; test ah,41h; jnz)
-            goto LABEL_56;
-        while (true)
-        {
-            float v136 = test_pt_x;                          // 0x558CF1-F9 (mov var_64, test_pt_x - the y cursor copy)
-            float v159 = v115;                               // 0x558CF5-FD (mov var_8, var_9C - the fixed LEFT x)
-            int v15 = 0;                                     // 0x558D04 (xor ebx,ebx)
-            while (true)
-            {
-                switch (v15)                                 // 0x558D06-0F (the dec-chain)
-                {
-                case 1:                                      // 0x558D2F-37
-                    v136 = v136 - object_radius_y;
-                    break;
-                case 2:                                      // 0x558D1B-26
-                    v159 = v159 + object_radius_x;
-                    break;
-                case 3:                                      // 0x558D11-19
-                    v136 = v136 + object_radius_y;
-                    break;
-                default:                                     // v15 == 0
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x558D3B-62
-                        unload_master, (RGE_Player *)this_->owner, v159, v136,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v159;                        // loc_55961F
-                    *unload_y = v136;
-                    return 1;
-                }
-                if (++v15 < 4)                               // 0x558D6D-71
-                    continue;
-                break;
-            }
-            const double v17 = (double)test_pt_x - (double)object_radius_y;   // 0x558D73-77 (fld test_pt_x; fsub ory)
-            test_pt_x = (float)v17;                          // 0x558D7B (fst)
-            if (v17 > v102)                                  // 0x558D7F-88 (fcomp var_A8 NO-POP; test ah,41h; jz - the {>} MATCH row)
-                continue;
-            break;
-        }
-    LABEL_56:
-        if (v149 || (!X87_EQ_NAN(v127, -1.0f) && v11 != 2    // 0x558D8E-DB (test var_30; jnz 558EB0)
-            && (X87_LE_NAN(v127, this_->world_y)             // 0x558DB3-BF (test ah,41h; jnz -> LABEL_73)
-                || X87_LT_NAN(v139, v144))))                 // 0x558DC5-D2 (test ah,1; jnz -> LABEL_73)
-            goto LABEL_73;
-        v103 = (float)((((double)v123 + (double)v123) + ((double)object_radius_x + (double)object_radius_x)) + (double)v115);   // 0x558DD8-EA (fld var_88; fadd st,st; fld orx; fadd st,st; faddp; fadd var_9C; fstp - the faddp ASSOCIATION)
-        {
-            const double v18 = ((double)v123 * (double)0.25f + (double)v123) + (double)v115;   // 0x558DEE-E00 (fld var_88; fmul; fadd var_88; fadd var_9C - the UNROUNDED x0)
-            test_pt_x = (float)v18;                          // 0x558E00 (fst)
-            if (v18 >= v103)                                 // 0x558E04-0D (fcomp var_A8 NO-POP; test ah,1; jz - the >= MATCH row)
-                goto LABEL_73;
-        }
-        while (true)
-        {
-            float v143 = test_pt_y;                          // 0x558E13-1B (mov var_48, test_pt_y)
-            float v153 = test_pt_x;                          // (mov var_20, test_pt_x)
-            int v19 = 0;
-            while (true)
-            {
-                switch (v19)                                 // 0x558E28-31
-                {
-                case 1:                                      // 0x558E51-59
-                    v143 = v143 - object_radius_y;
-                    break;
-                case 2:                                      // 0x558E3D-48
-                    v153 = v153 + object_radius_x;
-                    break;
-                case 3:                                      // 0x558E33-3B
-                    v143 = v143 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x558E5D-84
-                        unload_master, (RGE_Player *)this_->owner, v153, v143,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v153;                        // loc_55964B
-                    *unload_y = v143;
-                    return 1;
-                }
-                if (++v19 < 4)                               // 0x558E8F-93
-                    continue;
-                break;
-            }
-            const double v21 = (double)test_pt_x + (double)object_radius_x;   // 0x558E95-99
-            test_pt_x = (float)v21;                          // fst
-            if (X87_LT_NAN(v21, v103))                       // 0x558EA1-AA (test ah,1; jnz)
-                continue;
-            break;
-        }
-    LABEL_73:
-        if (v160 || (!X87_EQ_NAN(v122, -1.0f) && v11 != 2    // 0x558EB0-F4 (test var_4; jnz 558FD2)
-            && (v122 >= this_->world_x                       // 0x558ED5-E1 (test ah,1; jz -> LABEL_90)
-                || X87_LE_NAN(v144, v139))))                 // 0x558EE7-F4 (test ah,41h; jnz)
-            goto LABEL_90;
-        v104 = (float)((double)test_pt_y - (((double)v121 + (double)v121) + ((double)object_radius_y + (double)object_radius_y)));   // 0x558EFA-0C (fld var_90; fadd st,st; fld ory; fadd st,st; faddp; fsubr test_pt_y; fstp)
-        {
-            const double v22 = (double)test_pt_y - ((double)v121 * (double)0.25f + (double)v121);   // 0x558F10-1E (fld var_90; fmul; fadd var_90; fsubr - the UNROUNDED y0)
-            test_pt_x = (float)v22;                          // fst
-            if (X87_LE_NAN(v22, v104))                       // 0x558F26-2F (fcomp var_A8 NO-POP; test ah,41h; jnz)
-                goto LABEL_90;
-        }
-        while (true)
-        {
-            float v141 = test_pt_x;                          // 0x558F35-3D (mov var_50, test_pt_x - the y cursor copy)
-            float v157 = v115;                               // 0x558F39-41 (mov var_10, var_9C)
-            int v23 = 0;
-            while (true)
-            {
-                switch (v23)                                 // 0x558F4A-53
-                {
-                case 1:                                      // 0x558F73-7B
-                    v141 = v141 - object_radius_y;
-                    break;
-                case 2:                                      // 0x558F5F-6A
-                    v157 = v157 + object_radius_x;
-                    break;
-                case 3:                                      // 0x558F55-5D
-                    v141 = v141 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x558F7F-A6
-                        unload_master, (RGE_Player *)this_->owner, v157, v141,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v157;                        // loc_559677
-                    *unload_y = v141;
-                    return 1;
-                }
-                if (++v23 < 4)                               // 0x558FB1-B5
-                    continue;
-                break;
-            }
-            const double v25 = (double)test_pt_x - (double)object_radius_y;   // 0x558FB7-BB
-            test_pt_x = (float)v25;                          // fst
-            if (v25 > v104)                                  // 0x558FC3-CC (test ah,41h; jz - the {>} MATCH row)
-                continue;
-            break;
-        }
-    LABEL_90:
-        if (v149 || (!X87_EQ_NAN(v122, -1.0f) && v11 != 2    // 0x558FD2-FF (test var_30; jnz 5591F4)
-            && (X87_LE_NAN(v122, this_->world_x)             // 0x558FF7-03 (test ah,41h; jnz -> LABEL_123)
-                || X87_LE_NAN(v144, v139))))                 // 0x559009-16 (test ah,41h; jnz)
-            goto LABEL_123;
-        if (!X87_EQ_NAN(v127, -1.0f) && v11 != 2             // 0x55901C-30
-            && X87_LE_NAN(v127, this_->world_y))             // 0x559032-3E (test ah,41h; jnz -> LABEL_110)
-            goto LABEL_110;
-        v105 = (float)((double)v131 - (double)v121);         // 0x559044-54 (fld var_74; fsub var_90; fstp var_A8)
-        test_pt_x = v131;                                    // 0x55904C-50 (mov test_pt_x, var_74 - the y cursor = BOTTOM_PLUS)
-        if (X87_LE_NAN(v131, v105))                          // 0x559058-65 (fld var_74; fcomp var_A8; test ah,41h; jnz)
-            goto LABEL_110;
-        while (true)
-        {
-            float v146 = test_pt_x;                          // 0x55906B-73 (mov var_3C, test_pt_x)
-            float v155 = v124;                               // 0x55906F-7A (mov var_18, var_84)
-            int v26 = 0;
-            while (true)
-            {
-                switch (v26)                                 // 0x559083-8C
-                {
-                case 1:                                      // 0x5590AF-BA
-                    v146 = v146 - object_radius_y;
-                    break;
-                case 2:                                      // 0x55909B-A6
-                    v155 = v155 + object_radius_x;
-                    break;
-                case 3:                                      // 0x55908E-99
-                    v146 = v146 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x5590C1-EB
-                        unload_master, (RGE_Player *)this_->owner, v155, v146,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v155;                        // loc_5596A3
-                    *unload_y = v146;
-                    return 1;
-                }
-                if (++v26 < 4)                               // 0x5590F6-FA
-                    continue;
-                break;
-            }
-            const double v28 = (double)test_pt_x - (double)object_radius_y;   // 0x5590FC-100
-            test_pt_x = (float)v28;                          // fst
-            if (v28 > v105)                                  // 0x559108-11 (test ah,41h; jz)
-                continue;
-            break;
-        }
-    LABEL_110:
-        if (v158)                                            // 0x559117-20 (mov var_C; test; jnz 5591F4)
-            goto LABEL_123;
-        v106 = (float)((double)v131 - (((double)v121 + (double)v121) + ((double)object_radius_y + (double)object_radius_y)));   // 0x559126-38 (faddp; fsubr var_74; fstp)
-        {
-            const double v29 = (double)v131 - (double)v121;  // 0x55913C-40 (fld var_74; fsub var_90 - the UNROUNDED y0)
-            test_pt_x = (float)v29;                          // fst
-            if (X87_LE_NAN(v29, v106))                       // 0x559148-51 (fcomp var_A8 NO-POP; test ah,41h; jnz)
-                goto LABEL_123;
-        }
-        while (true)
-        {
-            float v137 = test_pt_x;                          // 0x559157-5F (mov var_60, test_pt_x)
-            float v150 = v124;                               // (mov var_2C, var_84)
-            int v30 = 0;
-            while (true)
-            {
-                switch (v30)                                 // 0x55916C-75
-                {
-                case 1:                                      // 0x559195-9D
-                    v137 = v137 - object_radius_y;
-                    break;
-                case 2:                                      // 0x559181-8C
-                    v150 = v150 + object_radius_x;
-                    break;
-                case 3:                                      // 0x559177-7F
-                    v137 = v137 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x5591A1-C8
-                        unload_master, (RGE_Player *)this_->owner, v150, v137,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v150;                        // loc_5596D2
-                    *unload_y = v137;
-                    return 1;
-                }
-                if (++v30 < 4)                               // 0x5591D3-D7
-                    continue;
-                break;
-            }
-            const double v32 = (double)test_pt_x - (double)object_radius_y;   // 0x5591D9-DD
-            test_pt_x = (float)v32;                          // fst
-            if (v32 > v106)                                  // 0x5591E5-EE (test ah,41h; jz)
-                continue;
-            break;
-        }
-    LABEL_123:
-        if (v160 || (!X87_EQ_NAN(v127, -1.0f) && v11 != 2    // 0x5591F4-238 (test var_4; jnz 559409)
-            && (v127 >= this_->world_y                       // 0x559219-25 (test ah,1; jz -> 559409 - the >= MATCH row)
-                || X87_LT_NAN(v139, v144))))                 // 0x55922B-38 (test ah,1; jnz -> 559409)
-        {
-            if (v158)                                        // loc_559409 (mov var_C; test; jnz 5595CA)
-                goto LABEL_185;
-            goto LABEL_158;
-        }
-        if (!X87_EQ_NAN(v122, -1.0f) && v11 != 2             // 0x55923E-52
-            && v122 >= this_->world_x)                       // 0x559254-60 (test ah,1; jz -> 55932A - the >= MATCH row)
-            goto LABEL_143;
-        v107 = (float)((double)v115 + (double)v123);         // 0x559266-76 (fld var_98; fadd var_88; fstp var_A8)
-        test_pt_x = v115;                                    // 0x55926A-72 (mov - the X cursor)
-        if (v115 >= v107)                                    // 0x55927A-87 (fld var_98; fcomp var_A8; test ah,1; jz - the >= MATCH row)
-            goto LABEL_143;
-        while (true)
-        {
-            float v138 = v118;                               // 0x55928D-95 (mov var_5C, var_70 - the row = BOTTOM_MINUS)
-            float v152 = test_pt_x;                          // (mov var_24, test_pt_x)
-            int v33 = 0;
-            while (true)
-            {
-                switch (v33)                                 // 0x5592A2-AB
-                {
-                case 1:                                      // 0x5592CB-D3
-                    v138 = v138 - object_radius_y;
-                    break;
-                case 2:                                      // 0x5592B7-C2
-                    v152 = v152 + object_radius_x;
-                    break;
-                case 3:                                      // 0x5592AD-B5
-                    v138 = v138 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x5592D7-FE
-                        unload_master, (RGE_Player *)this_->owner, v152, v138,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v152;                        // loc_5596FE
-                    *unload_y = v138;
-                    return 1;
-                }
-                if (++v33 < 4)                               // 0x559309-0D
-                    continue;
-                break;
-            }
-            const double v35 = (double)test_pt_x + (double)object_radius_x;   // 0x55930F-13
-            test_pt_x = (float)v35;                          // fst
-            if (X87_LT_NAN(v35, v107))                       // 0x55931B-24 (test ah,1; jnz)
-                continue;
-            break;
-        }
-    LABEL_143:
-        if (v158)                                            // 0x55932A-33 (mov var_C; test; jnz 5595CA)
-            goto LABEL_185;
-        v108 = (float)((((double)v123 + (double)v123) + ((double)object_radius_x + (double)object_radius_x)) + (double)v115);   // 0x559339-4B (the faddp association, as v103)
-        {
-            const double v36 = (double)v115 + (double)v123;  // 0x55934F-53 (fld var_98; fadd var_88 - the UNROUNDED x0)
-            test_pt_x = (float)v36;                          // fst
-            if (v36 >= v108)                                 // 0x55935B-64 (fcomp var_A8 NO-POP; test ah,1; jz)
-                goto LABEL_158;
-        }
-        while (true)
-        {
-            float v140 = v118;                               // 0x55936A-72 (mov var_54, var_70)
-            float v154 = test_pt_x;                          // (mov var_1C, test_pt_x)
-            int v37 = 0;
-            while (true)
-            {
-                switch (v37)                                 // 0x55937F-88
-                {
-                case 1:                                      // 0x5593A8-B0
-                    v140 = v140 - object_radius_y;
-                    break;
-                case 2:                                      // 0x559394-9F
-                    v154 = v154 + object_radius_x;
-                    break;
-                case 3:                                      // 0x55938A-92
-                    v140 = v140 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x5593B4-DB
-                        unload_master, (RGE_Player *)this_->owner, v154, v140,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v154;                        // loc_55972A
-                    *unload_y = v140;
-                    return 1;
-                }
-                if (++v37 < 4)                               // 0x5593E6-EA
-                    continue;
-                break;
-            }
-            const double v39 = (double)test_pt_x + (double)object_radius_x;   // 0x5593EC-F0
-            test_pt_x = (float)v39;                          // fst
-            if (X87_LT_NAN(v39, v108))                       // 0x5593F8-401 (test ah,1; jnz)
-                continue;
-            break;
-        }
-        // 0x559407 jmp short 559418 - the fall into arm 9's gate (LABEL_158)
-    LABEL_158:
-        if (!v149 || !v160 || v11 != 2)                      // 0x559418-39 (test var_30; jz 5595CA / test var_4; jz 5595CA / cmp ebp,2; jnz 5595CA)
-            goto LABEL_185;
-        v109 = (float)((double)v124 - (double)v123);         // 0x55943F-4F (fld var_78; fsub var_88; fstp var_A8)
-        test_pt_x = v124;                                    // 0x559447-4B (mov - the X cursor = RIGHT)
-        if (X87_LE_NAN(v124, v109))                          // 0x559453-60 (fld var_78; fcomp var_A8; test ah,41h; jnz)
-            goto LABEL_173;
-        while (true)
-        {
-            float v142 = v118;                               // 0x559466-6E (mov var_4C, var_94)
-            float v156 = test_pt_x;                          // (mov var_14, test_pt_x)
-            int v40 = 0;
-            while (true)
-            {
-                switch (v40)                                 // 0x55947B-84
-                {
-                case 1:                                      // 0x5594A4-AC
-                    v142 = v142 - object_radius_y;
-                    break;
-                case 2:                                      // 0x559490-9B
-                    v156 = v156 + object_radius_x;
-                    break;
-                case 3:                                      // 0x559486-8E
-                    v142 = v142 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x5594B0-D7
-                        unload_master, (RGE_Player *)this_->owner, v156, v142,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v156;                        // loc_559756
-                    *unload_y = v142;
-                    return 1;
-                }
-                if (++v40 < 4)                               // 0x5594E2-E6
-                    continue;
-                break;
-            }
-            const double v42 = (double)test_pt_x - (double)object_radius_x;   // 0x5594E8-EC (fld test_pt_x; fsub orx - DECREMENTS)
-            test_pt_x = (float)v42;                          // fst
-            if (v42 > v109)                                  // 0x5594F4-FD (test ah,41h; jz - the {>} MATCH row)
-                continue;
-            break;
-        }
-    LABEL_173:
-        v110 = (float)((double)v118 + (double)v121);         // 0x559503-0B (fld var_94; fadd var_90; fstp var_A8)
-        test_pt_x = v118;                                    // 0x559505-0F (mov - the Y cursor = BOTTOM_MINUS)
-        if (v118 >= v110)                                    // 0x559517-24 (fld var_94; fcomp var_A8; test ah,1; jz - the >= MATCH row)
-            goto LABEL_185;
-        while (true)
-        {
-            float v145 = test_pt_x;                          // 0x55952A-32 (mov var_40, test_pt_x)
-            float v129 = v124;                               // 0x55952E-39 (mov var_7C, var_78 - the SLOT REUSE of the setup's v128 slot)
-            int v43 = 0;
-            while (true)
-            {
-                switch (v43)                                 // 0x55953F-48
-                {
-                case 1:                                      // 0x559565-70
-                    v145 = v145 - object_radius_y;
-                    break;
-                case 2:                                      // 0x559557-5F
-                    v129 = v129 + object_radius_x;
-                    break;
-                case 3:                                      // 0x55954A-55
-                    v145 = v145 + object_radius_y;
-                    break;
-                default:
-                    break;
-                }
-                if (unload_master->vfptr->check_placement(   // 0x559577-9E
-                        unload_master, (RGE_Player *)this_->owner, v129, v145,
-                        0, 1, 1, 1, 0, 0, 1, 0, 0) == 0)
-                {
-                    *unload_x = v129;                        // loc_559782
-                    *unload_y = v145;
-                    return 1;
-                }
-                if (++v43 < 4)                               // 0x5595A9-AD
-                    continue;
-                break;
-            }
-            const double v45 = (double)test_pt_x + (double)object_radius_y;   // 0x5595AF-B3 (fld test_pt_x; fadd ory - steps the Y)
-            test_pt_x = (float)v45;                          // fst
-            if (X87_LT_NAN(v45, v110))                       // 0x5595BB-C4 (test ah,1; jnz)
-                continue;
-            break;
-        }
-    LABEL_185:
-        if (X87_EQ_NAN(v122, -1.0f))                         // 0x5595CA-D9 (fld var_8C; fcomp flt_6545C8; test ah,40h; jnz 5597AE - the {==,NaN} break)
-            break;
-        ++v11;                                               // 0x5595DF (inc ebp)
-    }
-    while (v11 <= 2);                                        // 0x5595E0-EB (cmp ebp,2; jg 5597AE; xor ebx,ebx; jmp 558B1A)
 
-    // ---- the 1-tile-OUT ring (the .c's fallback region; the .lst 0x5597AE) ----
-    const float v57 = this_->world_x;                    // 0x5597AE-B1 (fld [edi+48h] - the FRESH load)
-    const float v58 = this_->world_y;                    // 0x5597B1 (fld [edi+4Ch])
-    const float v148r = (float)((double)v123 + 0.5f);    // 0x5597B4-C5 (fld var_88; fadd const_f_half; fstp var_34 - the var_34 SLOT REUSE)
-    const float v116 = (float)((double)v57 - (double)v148r);   // 0x5597C5-CE (fld st(1); fsub var_34; fstp var_9C - LEFT_OUT)
-    const float test_pt_ya = (float)(((double)v58 + (double)v121) + 0.5f);   // 0x5597D2-DE (fld st; fadd var_90; fadd const_f_half; fstp test_pt_y - TOP_OUT)
-    const float v125 = (float)(((double)v57 + (double)v123) + 0.5f);         // 0x5597E2-F8 (fld st(1); fadd var_88; fadd const_f_half; fst var_84 + var_78 - RIGHT_OUT)
-    const float v119 = (float)((double)v58 - ((double)v121 + 0.5f));         // 0x559806-12 (fld var_90; fadd const_f_half; fsubp st(1),st; fst var_94 - BOTTOM_OUT)
-    {
-        v59 = (double)v116 + 1.0f;                       // 0x559827-2B (fld var_9C; fadd const_f_one)
-        test_pt_xj = (float)v59;                         // 0x559831 (fst)
-        if (X87_LT_NAN(v59, v125))                       // 0x559835-3E (fcomp var_84; test ah,1; jz -> side B - the body runs on {<,NaN})
-        {
-            while (unload_master->vfptr->check_placement(    // 0x559844-69 (the fixed y = test_pt_ya, ebx)
-                    unload_master, (RGE_Player *)this_->owner, test_pt_xj, test_pt_ya,
-                    0, 1, 1, 1, 0, 0, 1, 0, 0))
-            {
-                v60 = (double)test_pt_xj + 1.0f;         // 0x55986B-6F (fld; fadd const_f_one)
-                test_pt_xj = (float)v60;                 // fst
-                if (v60 >= v125)                         // 0x559879-82 (fcomp var_84 NO-POP; test ah,1; jz - the >= MATCH row)
-                    goto LABEL_204;
+        // ---- arm 2: the x=edge_left band, y from edge_yplus stepping -ory (0x558C62-D8E) ----
+        // the gate skip (0x558C62-BA): (!EQ(aim_x,-1) && pass!=2 &&
+        //   (aim_x >= wx || LE(aim_dist_x,aim_dist_y) || (!EQ(aim_y,-1) && LE(aim_y,wy))))
+        if (!route_arm5gate && (X87_EQ_NAN(aim_x, -1.0f) || pass_num == 2
+            || (aim_x < this_->world_x && aim_dist_x > aim_dist_y
+                && (X87_EQ_NAN(aim_y, -1.0f) || aim_y > this_->world_y)))) {
+            const float limit = (float)((double)edge_yplus - ((double)bldg_ry * (double)0.25f + (double)bldg_ry));   // 0x558CC0-DA
+            if (edge_yplus > limit) {                    // 0x558CDE-EB (test ah,41h; jnz skips - the {>} MATCH row)
+                float cy = edge_yplus;                   // 0x558CCA-D2 (mov test_pt_x, test_pt_y - the y cursor)
+                double stepped;
+                do {
+                    float px = edge_left;                // 0x558CF5-FD (mov var_8, var_9C - the fixed x)
+                    float py = cy;                       // 0x558CF1-F9 (mov var_64, test_pt_x - per iteration)
+                    for (int k = 0; k < 4; ++k) {        // 0x558D06-71
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x558D2F-37
+                        case 2: px = px + object_radius_x; break;   // 0x558D1B-26
+                        case 3: py = py + object_radius_y; break;   // 0x558D11-19
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x558D3B-62
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_55961F
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cy - (double)object_radius_y;   // 0x558D73-77
+                    cy = (float)stepped;                 // fst
+                } while (stepped > limit);               // 0x558D7F-88 (fcomp var_A8 NO-POP; test ah,41h; jz - the {>} MATCH row)
             }
-            *unload_x = test_pt_xj;                      // loc_559886
-            *unload_y = test_pt_ya;
-            return 1;
         }
+
+        // ---- arm 3: the y=edge_yplus band, x from 1.25*brx stepping +orx (0x558D8E-EB0) ----
+        // the gate skip (0x558D8E-DD): v149; or (!EQ(aim_y,-1) && pass!=2 &&
+        //   (LE(aim_y,wy) || LT(aim_dist_y,aim_dist_x)))
+        if (!route_arm5gate && !walled_right_yplus && (X87_EQ_NAN(aim_y, -1.0f) || pass_num == 2
+                || (aim_y > this_->world_y && aim_dist_y >= aim_dist_x))) {
+            const float limit = (float)((((double)bldg_rx + (double)bldg_rx) + ((double)object_radius_x + (double)object_radius_x)) + (double)edge_left);   // 0x558DD8-EA (the faddp ASSOCIATION)
+            const double start = ((double)bldg_rx * (double)0.25f + (double)bldg_rx) + (double)edge_left;   // 0x558DEE-E00 (the UNROUNDED x0)
+            if (X87_LT_NAN(start, limit)) {              // 0x558E04-0D (fst test_pt_x NO-POP; fcomp var_A8; test ah,1; jz skips)
+                float cx = (float)start;                 // 0x558E00 (fst)
+                double stepped;
+                do {
+                    float py = edge_yplus;               // 0x558E13-1B (mov var_48, test_pt_y)
+                    float px = cx;                       // (mov var_20, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x558E28-45
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x558E51-59
+                        case 2: px = px + object_radius_x; break;   // 0x558E3D-48
+                        case 3: py = py + object_radius_y; break;   // 0x558E33-3B
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x558E5D-84
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_55964B
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cx + (double)object_radius_x;   // 0x558E95-99
+                    cx = (float)stepped;                 // fst
+                } while (X87_LT_NAN(stepped, limit));    // 0x558EA1-AA (test ah,1; jnz)
+            }
+        }
+
+        // ---- arm 4: the x=edge_left band, y from TOP-1.25*bry stepping -ory (0x558EB0-FD2) ----
+        // the gate skip (0x558EB0-F4): v160; or (!EQ(aim_x,-1) && pass!=2 &&
+        //   (aim_x >= wx || LE(aim_dist_x,aim_dist_y)))
+        if (!route_arm5gate && !walled_left_yminus && (X87_EQ_NAN(aim_x, -1.0f) || pass_num == 2
+                || (aim_x < this_->world_x && aim_dist_x > aim_dist_y))) {
+            const float limit = (float)((double)edge_yplus - (((double)bldg_ry + (double)bldg_ry) + ((double)object_radius_y + (double)object_radius_y)));   // 0x558EFA-0C (faddp; fsubr test_pt_y; fstp)
+            const double start = (double)edge_yplus - ((double)bldg_ry * (double)0.25f + (double)bldg_ry);   // 0x558F10-1E (the UNROUNDED y0)
+            if (start > limit) {                         // 0x558F26-2F (fst test_pt_x NO-POP; fcomp var_A8; test ah,41h; jnz skips - the {>} MATCH row)
+                float cy = (float)start;                 // 0x558F1E (fst)
+                double stepped;
+                do {
+                    float px = edge_left;                // 0x558F39-41 (mov var_10, var_9C)
+                    float py = cy;                       // 0x558F35-3D (mov var_50, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x558F4A-53
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x558F73-7B
+                        case 2: px = px + object_radius_x; break;   // 0x558F5F-6A
+                        case 3: py = py + object_radius_y; break;   // 0x558F55-5D
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x558F7F-A6
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_559677
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cy - (double)object_radius_y;   // 0x558FB7-BB
+                    cy = (float)stepped;                 // fst
+                } while (stepped > limit);               // 0x558FC3-CC (test ah,41h; jz - the {>} MATCH row)
+            }
+        }
+
+        // ---- arm 5 gate (0x558FD2-9117): v149 -> THE ARM-7 REGION (0x5591F4, arm 6 SKIPPED);
+        // the gate-1 bias failure (0x559003/0x559016 test ah,41h; jnz 5591F4) -> THE ARM-7 REGION;
+        // the gate-2 (0x55901C-3E): EQ(aim_y,-1)/pass==2 -> the body; LE(aim_y,wy) -> arm 6;
+        // the bounds fail -> arm 6; the body fall -> arm 6. EVERY arm-5 flow lands at arm 6 or
+        // the arm-7 region.
+        bool route_arm7region = walled_right_yplus;     // 0x558FDB (jnz 5591F4)
+        if (!route_arm7region) {
+            const bool g1_pass = X87_EQ_NAN(aim_x, -1.0f) || pass_num == 2
+                || (aim_x > this_->world_x && aim_dist_x > aim_dist_y);
+            if (!g1_pass)
+                route_arm7region = true;                 // the bias failure -> 5591F4 (ARM 6 SKIPPED)
+        }
+        bool arm5_runs = false;
+        if (!route_arm7region && (X87_EQ_NAN(aim_y, -1.0f) || pass_num == 2
+                || aim_y > this_->world_y)) {
+            const float limit = (float)((double)edge_yplus - (double)bldg_ry);   // 0x559044-54 (fld var_74; fsub var_90; fstp var_A8)
+            if (edge_yplus > limit) {                    // 0x559058-65 (fld var_74; fcomp var_A8; test ah,41h; jnz skips - the {>} MATCH row; the {<=,NaN} fail -> arm 6)
+                float cy = edge_yplus;                   // 0x55904C-50 (mov test_pt_x, var_74 - the y cursor = edge_yplus)
+                double stepped;
+                do {
+                    float px = edge_right;               // 0x55906F-7A (mov var_18, var_84)
+                    float py = cy;                       // 0x55906B-73 (mov var_3C, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x559083-8C
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x5590AF-BA
+                        case 2: px = px + object_radius_x; break;   // 0x55909B-A6
+                        case 3: py = py + object_radius_y; break;   // 0x55908E-99
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x5590C1-EB
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_5596A3
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cy - (double)object_radius_y;   // 0x5590FC-100
+                    cy = (float)stepped;                 // fst
+                } while (stepped > limit);               // 0x559108-11 (test ah,41h; jz - the {>} MATCH row)
+            }
+        }
+
+        // ---- arm 6: the x=edge_right band, y from edge_yplus-bldg_ry stepping -ory (0x559117-91F4) ----
+        // reachable ONLY via arm 5 (0x559117-3E): the v149/bias routes JUMP TO THE ARM-7 REGION
+        // the gate skip (0x559117-20): v158 -> the arm-7 region
+        if (!route_arm7region && !walled_right_yminus) {
+            const float limit = (float)((double)edge_yplus - (((double)bldg_ry + (double)bldg_ry) + ((double)object_radius_y + (double)object_radius_y)));   // 0x559126-38 (faddp; fsubr var_74; fstp)
+            const double start = (double)edge_yplus - (double)bldg_ry;   // 0x55913C-40 (the UNROUNDED y0)
+            if (start > limit) {                         // 0x559148-51 (fst test_pt_x NO-POP; fcomp var_A8; test ah,41h; jnz skips - the {>} MATCH row)
+                float cy = (float)start;                 // fst
+                double stepped;
+                do {
+                    float px = edge_right;               // 0x55915B-63 (mov var_2C, var_84)
+                    float py = cy;                       // 0x559157-5F (mov var_60, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x55916C-D7
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x559195-9D
+                        case 2: px = px + object_radius_x; break;   // 0x559181-8C
+                        case 3: py = py + object_radius_y; break;   // 0x559177-7F
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x5591A1-C8
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_5596D2
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cy - (double)object_radius_y;   // 0x5591D9-DD
+                    cy = (float)stepped;                 // fst
+                } while (stepped > limit);               // 0x5591E5-EE (test ah,41h; jz - the {>} MATCH row)
+            }
+        }
+
+        // ---- the arm 7/8 gate region (0x5591F4-932A): the gate7 double route ----
+        // gate7 skip (0x5591F4-38): v160; or (!EQ(aim_y,-1) && pass!=2 &&
+        //   (aim_y >= wy || LT(aim_dist_y,aim_dist_x))) -> { v158 -> LABEL_185;
+        //   else -> LABEL_158 (arm 9's gate - ARM 8 SKIPPED) }
+        // gate7b (0x55923E-60): (!EQ(aim_x,-1) && pass!=2 && aim_x >= wx) ->
+        //   LABEL_143 (arm 8's gate - arm 7's body skipped)
+        bool exit_to_tail = false;                       // the LABEL_185 route
+        bool arm8_skipped = false;                       // the LABEL_158 route
+        if (walled_left_yminus || (!X87_EQ_NAN(aim_y, -1.0f) && pass_num != 2
+                && (aim_y >= this_->world_y || X87_LT_NAN(aim_dist_y, aim_dist_x)))) {
+            if (walled_right_yminus)
+                exit_to_tail = true;                     // loc_559409 -> 5595CA
+            else
+                arm8_skipped = true;                     // -> loc_559418
+        } else if (!X87_EQ_NAN(aim_x, -1.0f) && pass_num != 2
+            && aim_x >= this_->world_x) {                // 0x55923E-60 (test ah,1; jz -> 55932A)
+            ;                                            // -> LABEL_143 (arm 8's gate)
+        } else {
+            // ---- arm 7: the y=edge_yminus band, x from edge_left stepping +orx (0x559266-32A) ----
+            const float limit = (float)((double)edge_left + (double)bldg_rx);   // 0x559266-76 (fld var_98; fadd var_88; fstp var_A8)
+            if (X87_LT_NAN(edge_left, limit)) {          // 0x55927A-87 (test ah,1; jz skips - the body on {<,NaN})
+                float cx = edge_left;                    // 0x55926A-72
+                double stepped;
+                do {
+                    float py = edge_yminus;              // 0x55928D-95 (mov var_5C, var_70)
+                    float px = cx;                       // (mov var_24, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x5592A2-D7
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x5592CB-D3
+                        case 2: px = px + object_radius_x; break;   // 0x5592B7-C2
+                        case 3: py = py + object_radius_y; break;   // 0x5592AD-B5
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x5592D7-FE
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_5596FE
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cx + (double)object_radius_x;   // 0x55930F-13
+                    cx = (float)stepped;                 // fst
+                } while (X87_LT_NAN(stepped, limit));    // 0x55931B-24 (test ah,1; jnz)
+            }
+        }
+
+        // ---- arm 8: the y=edge_yminus band, x from LEFT+brx stepping +orx (0x55932A-9418) ----
+        // the gate skip (0x55932A-33): v158 -> LABEL_185
+        if (!exit_to_tail && !arm8_skipped) {
+            if (walled_right_yminus) {
+                exit_to_tail = true;                     // -> 5595CA
+            } else {
+                const float limit = (float)((((double)bldg_rx + (double)bldg_rx) + ((double)object_radius_x + (double)object_radius_x)) + (double)edge_left);   // 0x559339-4B (the faddp association, as arm 3)
+                const double start = (double)edge_left + (double)bldg_rx;   // 0x55934F-53 (the UNROUNDED x0)
+                if (X87_LT_NAN(start, limit)) {          // 0x55935B-64 (fst test_pt_x NO-POP; fcomp var_A8; test ah,1; jz skips)
+                    float cx = (float)start;             // fst
+                    double stepped;
+                    do {
+                        float py = edge_yminus;          // 0x55936A-72 (mov var_54, var_70)
+                        float px = cx;                   // (mov var_1C, test_pt_x)
+                        for (int k = 0; k < 4; ++k) {    // 0x55937F-EA
+                            switch (k) {
+                            case 1: py = py - object_radius_y; break;   // 0x5593A8-B0
+                            case 2: px = px + object_radius_x; break;   // 0x559394-9F
+                            case 3: py = py + object_radius_y; break;   // 0x55938A-92
+                            default: break;
+                            }
+                            if (unload_master->vfptr->check_placement(   // 0x5593B4-DB
+                                    unload_master, (RGE_Player *)this_->owner, px, py,
+                                    0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                                *unload_x = px;          // loc_55972A
+                                *unload_y = py;
+                                return 1;
+                            }
+                        }
+                        stepped = (double)cx + (double)object_radius_x;   // 0x5593EC-F0
+                        cx = (float)stepped;             // fst
+                    } while (X87_LT_NAN(stepped, limit));     // 0x5593F8-401 (test ah,1; jnz)
+                }
+            }
+            // 0x559407 jmp short 559418 - the fall into arm 9's gate
+        }
+
+        // ---- arm 9: the y=edge_yminus band, x from edge_right stepping -orx; BOTH
+        // the corner flags AND pass 1 required (0x559418-9503) ----
+        // the gate skip (0x559418-39): !v149 || !v160 || pass == 2 -> LABEL_185
+        if (!exit_to_tail && walled_right_yplus && walled_left_yminus && pass_num == 2) {
+            const float limit = (float)((double)edge_right - (double)bldg_rx);   // 0x55943F-4F (fld var_78; fsub var_88; fstp var_A8)
+            if (edge_right > limit) {                    // 0x559453-60 (test ah,41h; jnz skips - the {>} MATCH row)
+                float cx = edge_right;                   // 0x559447-4B (mov - the X cursor)
+                double stepped;
+                do {
+                    float py = edge_yminus;              // 0x559466-6E (mov var_4C, var_94)
+                    float px = cx;                       // (mov var_14, test_pt_x)
+                    for (int k = 0; k < 4; ++k) {        // 0x55947B-E6
+                        switch (k) {
+                        case 1: py = py - object_radius_y; break;   // 0x5594A4-AC
+                        case 2: px = px + object_radius_x; break;   // 0x559490-9B
+                        case 3: py = py + object_radius_y; break;   // 0x559486-8E
+                        default: break;
+                        }
+                        if (unload_master->vfptr->check_placement(   // 0x5594B0-D7
+                                unload_master, (RGE_Player *)this_->owner, px, py,
+                                0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                            *unload_x = px;              // loc_559756
+                            *unload_y = py;
+                            return 1;
+                        }
+                    }
+                    stepped = (double)cx - (double)object_radius_x;   // 0x5594E8-EC (fsub orx - DECREMENTS)
+                    cx = (float)stepped;                 // fst
+                } while (stepped > limit);               // 0x5594F4-FD (test ah,41h; jz - the {>} MATCH row)
+            }
+        }
+
+        // ---- arm 10: the x=edge_right band, y from edge_yminus stepping +ory (0x559503-95CA) ----
+        // reached ONLY through arm 9's region: the arm-9 gate skip (0x559418-39: !v149 || !v160 || pass==2
+        // -> LABEL_185) skips ARM 10 TOO
+        if (!exit_to_tail && walled_right_yplus && walled_left_yminus && pass_num != 2
+            && X87_LT_NAN(edge_yminus, (float)((double)edge_yminus + (double)bldg_ry))) {
+            const float limit = (float)((double)edge_yminus + (double)bldg_ry);   // 0x559503-0B (fld var_94; fadd var_90; fstp var_A8)
+            float cy = edge_yminus;                      // 0x559505-0F (mov - the Y cursor)
+            double stepped;
+            do {
+                float px = edge_right;                   // 0x55952E-39 (mov var_7C, var_78 - the SLOT REUSE of the setup's x_span slot)
+                float py = cy;                           // 0x55952A-32 (mov var_40, test_pt_x)
+                for (int k = 0; k < 4; ++k) {            // 0x55953F-AD
+                    switch (k) {
+                    case 1: py = py - object_radius_y; break;       // 0x559565-70
+                    case 2: px = px + object_radius_x; break;       // 0x559557-5F
+                    case 3: py = py + object_radius_y; break;       // 0x55954A-55
+                    default: break;
+                    }
+                    if (unload_master->vfptr->check_placement(       // 0x559577-9E
+                            unload_master, (RGE_Player *)this_->owner, px, py,
+                            0, 1, 1, 1, 0, 0, 1, 0, 0) == 0) {
+                        *unload_x = px;                  // loc_559782
+                        *unload_y = py;
+                        return 1;
+                    }
+                }
+                stepped = (double)cy + (double)object_radius_y;   // 0x5595AF-B3 (fadd ory - steps the Y)
+                cy = (float)stepped;                     // fst
+            } while (X87_LT_NAN(stepped, limit));        // 0x5595BB-C4 (test ah,1; jnz)
+        }
+
+        // ---- S14: the pass tail (0x5595CA-EB) ----
+        if (X87_EQ_NAN(aim_x, -1.0f))                    // 0x5595CA-D9 (fld var_8C; fcomp flt_6545C8; test ah,40h; jnz 5597AE - the {==,NaN} break)
+            break;
+        ++pass_num;                                      // 0x5595DF (inc ebp)
     }
-LABEL_204:
-    v61 = (double)test_pt_ya - 1.0f;                     // 0x5598AF-B3 (fld var_74 - the TOP_OUT COPY slot)
-    test_pt_xk = (float)v61;                             // fst
-    if (v61 > v119)                                      // 0x5598BD-C6 (fcomp var_94; test ah,41h; jnz -> side C - the {>} MATCH row)
+    while (pass_num <= 2);                               // 0x5595E0-EB (cmp ebp,2; jg 5597AE; xor ebx,ebx; jmp 558B1A)
+
+    // ---- S15: the 1-tile-OUT ring (0x5597AE-9A27; the FRESH world_x/y loads) ----
+    const float outer_wx = this_->world_x;               // 0x5597AE-B1 (fld [edi+48h])
+    const float outer_wy = this_->world_y;               // 0x5597B1 (fld [edi+4Ch])
+    const float half_span_wide = (float)((double)bldg_rx + 0.5f);             // 0x5597B4-C5 (fld var_88; fadd const_f_half; fstp var_34 - the SLOT REUSE)
+    const float outer_left = (float)((double)outer_wx - (double)half_span_wide);   // 0x5597C5-CE (fld st(1); fsub var_34; fstp var_9C)
+    const float outer_top = (float)(((double)outer_wy + (double)bldg_ry) + 0.5f);  // 0x5597D2-DE (fld st; fadd var_90; fadd const_f_half; fstp test_pt_y)
+    const float outer_right = (float)(((double)outer_wx + (double)bldg_rx) + 0.5f);   // 0x5597E2-F8 (fst var_84 + var_78)
+    const float outer_bottom = (float)((double)outer_wy - ((double)bldg_ry + 0.5f));  // 0x559806-12 (fld var_90; fadd const_f_half; fsubp st(1),st; fst var_94)
     {
-        while (unload_master->vfptr->check_placement(    // 0x5598CC-EC (the fixed x = v125, ebx = var_84)
-                unload_master, (RGE_Player *)this_->owner, v125, test_pt_xk,
-                0, 1, 1, 1, 0, 0, 1, 0, 0))
-        {
-            v62 = (double)test_pt_xk - 1.0f;             // 0x5598F3-F7 (fld; fsub const_f_one)
-            test_pt_xk = (float)v62;                     // fst
-            if (X87_LE_NAN(v62, v119))                   // 0x559901-0A (fcomp var_94 NO-POP; test ah,41h; jnz - {<=,NaN} -> side C)
-                goto LABEL_210;
+        // side A: the y=outer_top walk, x from outer_left+1 stepping +1 (0x559827-8AC)
+        const double start = (double)outer_left + 1.0f;  // 0x559827-2B (fld var_9C; fadd const_f_one)
+        float cx = (float)start;                         // fst
+        if (X87_LT_NAN(start, outer_right)) {            // 0x559835-3E (fcomp var_84; test ah,1; jz -> side B - the body on {<,NaN})
+            for (;;) {
+                if (!unload_master->vfptr->check_placement(   // 0x559844-69 (the fixed y = outer_top, ebx)
+                        unload_master, (RGE_Player *)this_->owner, cx, outer_top,
+                        0, 1, 1, 1, 0, 0, 1, 0, 0)) {
+                    *unload_x = cx;                      // loc_559886
+                    *unload_y = outer_top;
+                    return 1;
+                }
+                const double stepped = (double)cx + 1.0f;     // 0x55986B-6F
+                cx = (float)stepped;                     // fst
+                if (stepped >= outer_right)              // 0x559879-82 (fcomp var_84 NO-POP; test ah,1; jz - the >= MATCH row)
+                    break;                               // -> side B
+            }
         }
-        v63 = v125;                                      // loc_55990E (mov eax, var_84; jmp/fall loc_559912)
-        goto LABEL_209;
     }
-LABEL_210:
-    v64 = (double)v125 - 1.0f;                           // 0x559937-3B (fld var_78 - the RIGHT_OUT COPY slot)
-    test_pt_xl = (float)v64;                             // fst
-    if (v64 > v116)                                      // 0x559945-4E (fcomp var_98; test ah,41h; jnz -> side D)
     {
-        while (unload_master->vfptr->check_placement(    // 0x559954-74 (the fixed y = v119, ebx = var_94)
-                unload_master, (RGE_Player *)this_->owner, test_pt_xl, v119,
-                0, 1, 1, 1, 0, 0, 1, 0, 0))
-        {
-            v65 = (double)test_pt_xl - 1.0f;             // 0x55997B-7F
-            test_pt_xl = (float)v65;                     // fst
-            if (X87_LE_NAN(v65, v116))                   // 0x559987-92 (fcomp var_98 NO-POP; test ah,41h; jnz)
-                goto LABEL_215;
+        // side B: the x=outer_right walk, y from outer_top-1 stepping -1 (0x5598AF-937)
+        const double start = (double)outer_top - 1.0f;   // 0x5598AF-B3 (fld var_74 - the TOP_OUT COPY slot)
+        float cy = (float)start;                         // fst
+        if (start > outer_bottom) {                      // 0x5598BD-C6 (fcomp var_94; test ah,41h; jnz -> side C - the {>} MATCH row)
+            for (;;) {
+                if (!unload_master->vfptr->check_placement(   // 0x5598CC-EC (the fixed x = outer_right, ebx = var_84)
+                        unload_master, (RGE_Player *)this_->owner, outer_right, cy,
+                        0, 1, 1, 1, 0, 0, 1, 0, 0)) {
+                    *unload_x = outer_right;             // loc_55990E -> the merged 559912 write
+                    *unload_y = cy;
+                    return 1;
+                }
+                const double stepped = (double)cy - 1.0f;     // 0x5598F3-F7
+                cy = (float)stepped;                     // fst
+                if (X87_LE_NAN(stepped, outer_bottom))   // 0x559901-0A (fcomp var_94 NO-POP; test ah,41h; jnz - {<=,NaN} -> side C)
+                    break;
+            }
         }
-        *unload_x = test_pt_xl;                          // loc_559996
-        *unload_y = v119;
-        return 1;
     }
-LABEL_215:
-    v66 = (double)v119 + 1.0f;                           // 0x5599BF-C3 (fld var_70; fadd const_f_one)
-    test_pt_xk = (float)v66;                             // fst
-    if (X87_LT_NAN(v66, test_pt_ya))                     // 0x5599CD-D6 (fcomp test_pt_y; test ah,1; jz -> LABEL_220 - the body on {<,NaN})
     {
-        while (unload_master->vfptr->check_placement(    // 0x5599DC-FC (the fixed x = v116, ebx = var_98)
-                unload_master, (RGE_Player *)this_->owner, v116, test_pt_xk,
-                0, 1, 1, 1, 0, 0, 1, 0, 0))
-        {
-            v67 = (double)test_pt_xk + 1.0f;             // 0x559A03-07
-            test_pt_xk = (float)v67;                     // fst
-            if (v67 >= test_pt_ya)                       // 0x559A11-1A (fcomp test_pt_y NO-POP; test ah,1; jz - the >= MATCH row)
-                goto LABEL_220;
+        // side C: the y=outer_bottom walk, x from outer_right-1 stepping -1 (0x559937-9BF)
+        const double start = (double)outer_right - 1.0f; // 0x559937-3B (fld var_78 - the RIGHT_OUT COPY slot)
+        float cx = (float)start;                         // fst
+        if (start > outer_left) {                        // 0x559945-4E (fcomp var_98; test ah,41h; jnz -> side D - the {>} MATCH row)
+            for (;;) {
+                if (!unload_master->vfptr->check_placement(   // 0x559954-74 (the fixed y = outer_bottom, ebx = var_94)
+                        unload_master, (RGE_Player *)this_->owner, cx, outer_bottom,
+                        0, 1, 1, 1, 0, 0, 1, 0, 0)) {
+                    *unload_x = cx;                      // loc_559996
+                    *unload_y = outer_bottom;
+                    return 1;
+                }
+                const double stepped = (double)cx - 1.0f;     // 0x55997B-7F
+                cx = (float)stepped;                     // fst
+                if (X87_LE_NAN(stepped, outer_left))     // 0x559987-92 (fcomp var_98 NO-POP; test ah,41h; jnz)
+                    break;                               // -> side D
+            }
         }
-        v63 = v116;                                      // loc_559A1E (mov eax, var_98; jmp 559912)
-    LABEL_209:
-        *unload_x = v63;                                 // loc_559912 (the merged side-B/D write)
-        *unload_y = test_pt_xk;
-        return 1;
     }
-LABEL_220:
-    // ---- the 1-tile-IN ring via find_unload_position (the .lst 0x559A27) ----
-    int v70 = 255;                                       // 0x559A3F (mov ecx,0FFh)
+    {
+        // side D: the x=outer_left walk, y from outer_bottom+1 stepping +1 (0x5599BF-A22)
+        const double start = (double)outer_bottom + 1.0f;     // 0x5599BF-C3 (fld var_70; fadd const_f_one)
+        float cy = (float)start;                         // fst
+        if (X87_LT_NAN(start, outer_top)) {              // 0x5599CD-D6 (fcomp test_pt_y; test ah,1; jz -> the inner ring - the body on {<,NaN})
+            for (;;) {
+                if (!unload_master->vfptr->check_placement(   // 0x5599DC-FC (the fixed x = outer_left, ebx = var_98)
+                        unload_master, (RGE_Player *)this_->owner, outer_left, cy,
+                        0, 1, 1, 1, 0, 0, 1, 0, 0)) {
+                    *unload_x = outer_left;              // loc_559A1E -> the merged 559912 write
+                    *unload_y = cy;
+                    return 1;
+                }
+                const double stepped = (double)cy + 1.0f;     // 0x559A03-07
+                cy = (float)stepped;                     // fst
+                if (stepped >= outer_top)                // 0x559A11-1A (fcomp test_pt_y NO-POP; test ah,1; jz - the >= MATCH row)
+                    break;                               // -> the inner ring
+            }
+        }
+    }
+
+    // ---- S16: the 1-tile-IN ring via find_unload_position (0x559A27-9C42) ----
+    int last_num = 255;                                  // 0x559A3F (mov ecx,0FFh)
     int num_objects_on_tile = 255;                       // 0x559A44 (mov [esp+num_objects_on_tile], ecx)
-    const float v130 = (float)((double)v123 - 0.5f);     // 0x559A2D-48 (fld var_88; fsub const_f_half; fstp var_7C)
-    const float v117 = (float)((double)v57 - (double)v130);   // 0x559A4C-52 (fld st(1); fsub var_7C; fstp var_9C - LEFT_IN)
-    const double v71 = (double)v121 - 0.5f;              // 0x559A56-5A (fld var_90; fsub const_f_half - the st value NEVER stored)
-    const float test_pt_yb = (float)((double)v58 + v71);      // 0x559A5C-6C (fld st(1); fadd st,st(1); fstp test_pt_y - TOP_IN)
-    const float v126 = (float)((double)v130 + (double)v57);   // 0x559A70-76 (fld var_7C; fadd st,st(3); fst var_84 + var_78 - RIGHT_IN)
-    const float v120 = (float)((double)v58 - v71);            // 0x559A7A-9C (fxch; fsub st,st(1); fst var_94 + var_70 - BOTTOM_IN)
-    float test_pt_xm = v117;                             // 0x559A64-68 (mov test_pt_x, var_9C)
-    if (v117 <= v126)                                    // 0x559AA0-AD (fld var_9C; fcomp var_84; test ah,41h; jz -> side B - the {<=,NaN} body, the literal <= MATCH row)
+    const float half_span_shrink = (float)((double)bldg_rx - 0.5f);   // 0x559A2D-48 (fld var_88; fsub const_f_half; fstp var_7C)
+    const float inner_left = (float)((double)outer_wx - (double)half_span_shrink);   // 0x559A4C-52 (fld st(1); fsub var_7C; fstp var_9C)
+    const double ry_minus_half = (double)bldg_ry - 0.5f;   // 0x559A56-5A (fld var_90; fsub const_f_half - the st value NEVER stored)
+    const float inner_top = (float)((double)outer_wy + ry_minus_half);   // 0x559A5C-6C (fld st(1); fadd st,st(1); fstp test_pt_y)
+    const float inner_right = (float)((double)half_span_shrink + (double)outer_wx);   // 0x559A70-76 (fld var_7C; fadd st,st(3); fst var_84 + var_78)
+    const float inner_bottom = (float)((double)outer_wy - ry_minus_half);   // 0x559A7A-9C (fxch; fsub st,st(1); fst var_94 + var_70)
     {
-        double v73;
-        do
-        {
-            const unsigned __int8 v72 = TRIBE_Building_Object__find_unload_position(   // 0x559AAF-D3 (the DIRECT constant - routes into find_unload_position_new; ecx = edi)
-                this_, unload_master, test_pt_xm, test_pt_yb, object_radius_x,
-                object_radius_y, &num_objects_on_tile, unload_x, unload_y);
-            v70 = num_objects_on_tile;                   // 0x559AD8 (mov ecx, [esp+num_objects_on_tile])
-            if (v72)
-            {
-                if (!num_objects_on_tile)                // 0x559AE0-E2 (test ecx,ecx; jz 5598A0)
-                    return 1;                            // loc_5598A0 (the shared return-1 epilogue)
-            }
-            v73 = (double)test_pt_xm + 1.0f;             // 0x559AE8-EC
-            test_pt_xm = (float)v73;                     // fst
-        } while (X87_LE_NAN(v73, v126));                 // 0x559AF6-FF (fcomp var_84 NO-POP; test ah,41h; jnz - the {<=,NaN} continue; THE FIX vs the .c's literal <=)
+        // inner side A: the y=inner_top walk, x from inner_left stepping +1 (0x559AA0-B01)
+        float cx = inner_left;                           // 0x559A64-68 (mov test_pt_x, var_9C)
+        if (cx <= inner_right) {                         // 0x559AA0-AD (fld var_9C; fcomp var_84; test ah,41h; jz -> side B - the {<=,NaN} body, the literal <= MATCH row)
+            double stepped;
+            do {
+                const unsigned __int8 found = TRIBE_Building_Object__find_unload_position(   // 0x559AAF-D3 (the DIRECT constant - routes into find_unload_position_new; ecx = edi)
+                    this_, unload_master, cx, inner_top, object_radius_x,
+                    object_radius_y, &num_objects_on_tile, unload_x, unload_y);
+                last_num = num_objects_on_tile;          // 0x559AD8 (mov ecx, [esp+num_objects_on_tile])
+                if (found)
+                {
+                    if (!num_objects_on_tile)            // 0x559AE0-E2 (test ecx,ecx; jz 5598A0)
+                        return 1;                        // loc_5598A0 (the shared return-1 epilogue)
+                }
+                stepped = (double)cx + 1.0f;             // 0x559AE8-EC
+                cx = (float)stepped;                     // fst
+            } while (X87_LE_NAN(stepped, inner_right));  // 0x559AF6-FF (fcomp var_84 NO-POP; test ah,41h; jnz - the {<=,NaN} continue)
+        }
     }
     {
-        const double v74 = (double)test_pt_yb - 1.0f;    // 0x559B01-0B (fld test_pt_y; fsub const_f_one)
-        float test_pt_xn = (float)v74;                   // fst
-        if (v74 >= v120)                                 // 0x559B0F-18 (fcomp var_70; test ah,1; jnz -> side C - the >= MATCH row)
-        {
-            double v76;
-            do
-            {
-                const unsigned __int8 v75 = TRIBE_Building_Object__find_unload_position(   // 0x559B1A-3E
-                    this_, unload_master, v117, test_pt_xn, object_radius_x,
+        // inner side B: the x=inner_left walk, y from inner_top-1 stepping -1 (0x559B01-9B6C)
+        const double start = (double)inner_top - 1.0f;   // 0x559B01-0B (fld test_pt_y; fsub const_f_one)
+        float cy = (float)start;                         // fst
+        if (start >= inner_bottom) {                     // 0x559B0F-18 (fcomp var_70; test ah,1; jnz -> side C - the >= MATCH row)
+            double stepped;
+            do {
+                const unsigned __int8 found = TRIBE_Building_Object__find_unload_position(   // 0x559B1A-3E
+                    this_, unload_master, inner_left, cy, object_radius_x,
                     object_radius_y, &num_objects_on_tile, unload_x, unload_y);
-                v70 = num_objects_on_tile;               // 0x559B43
-                if (v75)
+                last_num = num_objects_on_tile;          // 0x559B43
+                if (found)
                 {
                     if (!num_objects_on_tile)            // 0x559B4B-4D
                         return 1;
                 }
-                v76 = (double)test_pt_xn - 1.0f;         // 0x559B53-5D
-                test_pt_xn = (float)v76;                 // fst
-            } while (v76 >= v120);                       // 0x559B61-6A (fcomp var_70 NO-POP; test ah,1; jz - the >= MATCH row)
+                stepped = (double)cy - 1.0f;             // 0x559B53-5D
+                cy = (float)stepped;                     // fst
+            } while (stepped >= inner_bottom);           // 0x559B61-6A (fcomp var_70 NO-POP; test ah,1; jz - the >= MATCH row)
         }
     }
     {
-        const double v77 = (double)test_pt_yb - 1.0f;    // 0x559B6C-76 (fld var_74 - the TOP_IN COPY; the .c's v133 re-render = the slot artifact)
-        float test_pt_xo = (float)v77;                   // fst
-        if (v77 >= v120)                                 // 0x559B7A-83 (fcomp var_94; test ah,1; jnz -> side D)
-        {
-            double v79;
-            do
-            {
-                const unsigned __int8 v78 = TRIBE_Building_Object__find_unload_position(   // 0x559B85-A9
-                    this_, unload_master, v126, test_pt_xo, object_radius_x,
+        // inner side C: the x=inner_right walk, y from inner_top-1 stepping -1 (0x559B6C-9BD7)
+        const double start = (double)inner_top - 1.0f;   // 0x559B6C-76 (fld var_74 - the TOP_IN COPY slot)
+        float cy = (float)start;                         // fst
+        if (start >= inner_bottom) {                     // 0x559B7A-83 (fcomp var_94; test ah,1; jnz -> side D - the >= MATCH row)
+            double stepped;
+            do {
+                const unsigned __int8 found = TRIBE_Building_Object__find_unload_position(   // 0x559B85-A9
+                    this_, unload_master, inner_right, cy, object_radius_x,
                     object_radius_y, &num_objects_on_tile, unload_x, unload_y);
-                v70 = num_objects_on_tile;               // 0x559BAE
-                if (v78)
+                last_num = num_objects_on_tile;          // 0x559BAE
+                if (found)
                 {
                     if (!num_objects_on_tile)            // 0x559BB6-B8
                         return 1;
                 }
-                v79 = (double)test_pt_xo - 1.0f;         // 0x559BBE-C8
-                test_pt_xo = (float)v79;                 // fst
-            } while (v79 >= v120);                       // 0x559BD2-D5 (test ah,1; jz - the >= MATCH row)
+                stepped = (double)cy - 1.0f;             // 0x559BBE-C8
+                cy = (float)stepped;                     // fst
+            } while (stepped >= inner_bottom);           // 0x559BD2-D5 (test ah,1; jz - the >= MATCH row)
         }
     }
     {
-        const double v80 = (double)v117 + 1.0f;          // 0x559BD7-DB (fld var_98; fadd const_f_one)
-        float test_pt_xp = (float)v80;                   // fst
-        if (v80 <= v126)                                 // 0x559BE5-EE (fcomp var_78; test ah,41h; jz -> the tail - the literal <= MATCH row)
-        {
-            while (true)
-            {
-                const unsigned __int8 v81 = TRIBE_Building_Object__find_unload_position(   // 0x559BF0-C4
-                    this_, unload_master, test_pt_xp, v120, object_radius_x,
+        // inner side D: the y=inner_bottom walk, x from inner_left+1 stepping +1 (0x559BD7-9C40)
+        const double start = (double)inner_left + 1.0f;  // 0x559BD7-DB (fld var_98; fadd const_f_one)
+        float cx = (float)start;                         // fst
+        if (start <= inner_right) {                      // 0x559BE5-EE (fcomp var_78; test ah,41h; jz -> the tail - the literal <= MATCH row)
+            for (;;) {
+                const unsigned __int8 found = TRIBE_Building_Object__find_unload_position(   // 0x559BF0-C4
+                    this_, unload_master, cx, inner_bottom, object_radius_x,
                     object_radius_y, &num_objects_on_tile, unload_x, unload_y);
-                v70 = num_objects_on_tile;               // 0x559C19
-                if (v81)
+                last_num = num_objects_on_tile;          // 0x559C19
+                if (found)
                 {
                     if (!num_objects_on_tile)            // 0x559C21-23 (test ecx,ecx; jz 5598A0 - the break)
                         break;
                 }
-                const double v82 = (double)test_pt_xp + 1.0f;   // 0x559C29-33
-                test_pt_xp = (float)v82;                 // fst
-                if (v82 > v126)                          // 0x559C3B-40 (fcomp var_78 NO-POP; test ah,41h; jnz - the {>} MATCH row)
-                    return v70 < 255;                    // 0x559C42-4B (cmp ecx,0FFh; setl al - the SIGNED int compare)
+                const double stepped = (double)cx + 1.0f;     // 0x559C29-33
+                cx = (float)stepped;                     // fst
+                if (stepped > inner_right)               // 0x559C3B-40 (fcomp var_78 NO-POP; test ah,41h; jnz - the {>} MATCH row)
+                    return last_num < 255;               // 0x559C42-4B (cmp ecx,0FFh; setl al - the SIGNED int compare)
             }
             return 1;                                    // the break lands here (loc_5598A0)
         }
     }
-    return v70 < 255;                                    // 0x559C42-55 (the all-sides-exhausted tail)
-}
-
+    return last_num < 255;                               // 0x559C42-55 (the all-sides-exhausted tail)
 #pragma float_control(pop)
+}
 
 void install_TRIBE_Building_Object()
 {
