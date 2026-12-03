@@ -10683,3 +10683,20 @@ comment resolved (the IDB names fixed)."
   ported explicit base-dtor call - the implicit base destruction IS the
   faithful form; a ported base call = a double run. (Static is the root
   - no base call; Animated/Tree/Doppleganger have no ported dtor bodies.)
+
+- IN-GAME VALIDATION (owner-confirmed 2026-12-04, ALL TESTS CLEAN): the
+  conversion-guards foundation (bed3c3f), the zero-trace TRIBE_Combat
+  pilot (ccfb059), AND both debugger catches with their fixes - the ??_G
+  name-mapping hazard (7b1955f: the 7 slot-0 trampolines explicit) and
+  the double base-destructor call (3cdf5ed: the 5 dtor bodies, the
+  implicit call only). The destruction paths exercised in-game (the unit
+  deaths, the object-list cleanups). THE C++ CONVERSION LADDER: NINE
+  TIERS CONVERTED AND SHIPPED (Static 139/139, Tree 2/2, Animated 12/12,
+  Doppleganger 9/9, Moving 97/97, Action 46, Combat 53, Missile 16/16,
+  TRIBE_Combat 79/79 = 256 slots). efpatch.dll 817,664.
+- NEXT: TRIBE_Building_Object conversion (259 slots = 256+3, 43 override
+  diffs - the audit banked; the same pipeline: the audit -> the header
+  (the displaced-name reconciliation vs the base decls) -> the transform
+  -> the boundary sweeps -> the gates -> the vtable walk) - THE LADDER'S
+  LAST TIER; after it, the masters' parallel ladder + the zero-trace
+  sweep completion (the 15.1 terminal state).
