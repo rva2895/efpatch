@@ -1477,9 +1477,9 @@ int __fastcall TRIBE_Building_Object__unload_object_new(
                                 ((RGE_Master_Action_Object *)unit->master_obj)->tasks;
                             if (tasks->vfptr->get_target_task(            // 0x556D4E-55 (Task_List vtbl slot 1 = +4; 8 stack args)
                                     tasks,
-                                    (RGE_Action_Object_idb *)unit,
+                                    (RGE_Action_Object *)unit,
                                     (RGE_Master_Action_Object *)unit->master_obj,  // 0x556D53 push eax = THE UNIT'S OWN master (esi+14h), NOT the target's
-                                    (RGE_Static_Object_idb *)target_obj,
+                                    (RGE_Static_Object *)target_obj,
                                     x, y, 0.0f,
                                     RGE_ACTION_TYPE_ENTER, 0))           // (unit, master, target, x, y, 0, 3, 0)
                             {
@@ -1558,7 +1558,7 @@ void __fastcall TRIBE_Building_Object__damage_new(
     {
         this_->linked_owner->vfptr->damage(this_->linked_owner,          // 0x55685C-7F (slot 58 = +0xE8; the named dispatch, the explicit this)
             weapon_num, damage, attack_modifier,
-            attacking_player, (RGE_Static_Object_idb *)attacking_object, 1);
+            attacking_player, (RGE_Static_Object *)attacking_object, 1);
         return;                                                          // 0x55687F-80
     }
     if (this_->hp > 0.0f)                                                // 0x556883-91 (test ah,41h; jnz exits on {<=, NaN} - the literal > MATCH row)
@@ -1913,8 +1913,8 @@ int __fastcall TRIBE_Building_Object__setup_new(
         && X87_EQ_NAN(this_->build_pts, 0.0f)                            // 0x553DBD-CE (test ah,40h; jz skips - the {==, NaN} proceed)
         && this_->desolid_flag == 0)                                     // 0x555DD0-D6 (byte @+0x235)
     {
-        (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb *)this_);   // 0x553DD8-E1 (slot 11 = +0x2C; the pointer-to-slot deref; the class->idb arg cast)
-        (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb *)this_);     // 0x553DE4-ED
+        (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object *)this_);   // 0x553DD8-E1 (slot 11 = +0x2C; the pointer-to-slot deref; the class->idb arg cast)
+        (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object *)this_);     // 0x553DE4-ED
         TRIBE_Master_Building_Object *fresh_master =                     // 0x553DF0-F8 (slot 13 = +0x34; the idb member 13 = make_new_master)
             (TRIBE_Master_Building_Object *)this_->master_obj->vfptr->make_new_master(this_->master_obj);   // the ladder-prefix downcast
         this_->master_obj = fresh_master;                                // 0x553DF8
@@ -2748,8 +2748,8 @@ void __fastcall TRIBE_Building_Object__solidifyBuildingBeingConstructed_new(
             this_->DoppleInstalled = RGE_Doppleganger_Creator__add_doppleganger_check(   // 0x55646F-7C (:1492, 0x470770)
                 owner->doppleganger_creator, (RGE_Static_Object *)this_, umv_addr);
         }
-        (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb *)this_);   // 0x556482-8D (slot +0x28 = 10; the pointer-to-slot derefs; the class->idb ARG cast per 15.1)
-        (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb *)this_);     // 0x55648E-97
+        (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object *)this_);   // 0x556482-8D (slot +0x28 = 10; the pointer-to-slot derefs; the class->idb ARG cast per 15.1)
+        (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object *)this_);     // 0x55648E-97
         this_->lastMoveTimeValue = this_->owner->world->world_time;    // 0x55649A-A6 (lastMoveTimeValue @292; world @+0x8C; world_time @+0x10)
     }
 }
@@ -3119,7 +3119,7 @@ unsigned __int8 __fastcall TRIBE_Building_Object__find_unload_position_new(
         }
         if (unload_master->vfptr->check_placement(                     // 0x559CAD-D2 (slot 14 = +0x38; the established 12-push form)
                 unload_master, (RGE_Player *)this_->owner, pt_x, pt_y, 0, 1, 1, 1, 0, 1, 1,
-                (RGE_Static_Object_idb *)this_, 0) == 0)                                        // 0x559CB3 push edi - THE ARGUMENT-IDENTITY FIX 2026-12-03 (the ignore_obj slot; the class->idb arg cast per 15.1)
+                (RGE_Static_Object *)this_, 0) == 0)                                        // 0x559CB3 push edi - THE ARGUMENT-IDENTITY FIX 2026-12-03 (the ignore_obj slot; the class->idb arg cast per 15.1)
         {
             *unload_x = pt_x;                                          // 0x559D52-63 (fld var_4; fstp [ecx])
             *unload_y = pt_y;                                          // 0x559D65-6B (fld var_8; fstp [edx])
@@ -3715,7 +3715,7 @@ void __fastcall TRIBE_Building_Object__set_object_state_new(
             this_->vfptr->explore_terrain(this_, (RGE_Player *)this_->owner, 0, -1, 0);   // 0x55480B-17 (slot 88 = +0x160)
         }
         RGE_Sprite *sprite = this_->master_obj->vfptr->get_sprite(this_->master_obj,   // 0x55481D-25 (the master slot 1 = +4)
-            (RGE_Static_Object_idb *)this_);
+            (RGE_Static_Object *)this_);
         this_->vfptr->new_sprite(this_, sprite);                       // 0x554828-2B (slot 44 = +0xB0)
         if (this_->master_obj->building_connect_flag == 0              // 0x554831-3A
             && this_->master_obj->object_group != 34                   // 0x55483C-44
@@ -3728,9 +3728,9 @@ void __fastcall TRIBE_Building_Object__set_object_state_new(
         if (this_->master_obj->on_build_make_obj > -1)                 // 0x55487E-89 (word, jle)
         {
             (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land,   // 0x55488F-98 (slot 11 = +0x2C)
-                (RGE_Static_Object_idb *)this_);
+                (RGE_Static_Object *)this_);
             (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air,   // 0x55489B-A4
-                (RGE_Static_Object_idb *)this_);
+                (RGE_Static_Object *)this_);
             if (this_->tile != 0 && this_->linked_owner == 0)          // 0x5548A7-B2
             {
                 RGE_Map__clear_map_area_reference(this_->owner->world->map,   // 0x5548B4-FF (:1954; the push order y2/x2/y1/x1 = (x1,y1,x2,y2))
@@ -3783,7 +3783,7 @@ void __fastcall TRIBE_Building_Object__set_object_state_new(
                     this_->master_obj->id, this_->id, 0);
         }
         this_->owner->vfptr->registerBuild(this_->owner,               // 0x554A86-93 (slot 93 = +0x174)
-            (RGE_Static_Object_idb *)this_, this_->unique_build_id);
+            (RGE_Static_Object *)this_, this_->unique_build_id);
         int cost = 0;                                                  // 0x554A9C-A2
         for (size_t i = 0; i < _countof(this_->master_obj->build_inventory); ++i)   // 0x554AA7-C2 (the stride-6 walk)
         {
@@ -3946,14 +3946,14 @@ unsigned __int8 __fastcall TRIBE_Building_Object__update_new(
         if (this_->goto_sleep_flag != 0)                                    // 0x555143-48 (byte @91)
         {
             TRIBE_Player *owner = this_->owner;                              // 0x55514D (@24)
-            RGE_Static_Object_idb **node = this_->player_object_node;                            // 0x55514A (@104; the idb-typed slot pointer)                           // 0x55514A (@104)
+            RGE_Static_Object **node = this_->player_object_node;                            // 0x55514A (@104; the idb-typed slot pointer)                           // 0x55514A (@104)
             const unsigned __int8 dopple = this_->dopple_flag;                 // 0x555153 (@90)
             this_->goto_sleep_flag = 0;                                       // 0x555156
             this_->sleep_flag = 1;                                            // 0x55515A (@89)
             owner->vfptr->removeObject(owner,                                 // 0x55515E-64 (slot 73 = +0x124)
-                (RGE_Static_Object_idb *)this_, 0, dopple, node);
+                (RGE_Static_Object *)this_, 0, dopple, node);
             this_->player_object_node = owner->vfptr->addObject(owner,        // 0x55516A-78 (slot 72 = +0x120)
-                (RGE_Static_Object_idb *)this_, 1, dopple);
+                (RGE_Static_Object *)this_, 1, dopple);
         }
         return 0;                                                             // 0x555181-86 (xor al, al)
     }

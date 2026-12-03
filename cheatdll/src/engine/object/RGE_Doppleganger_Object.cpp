@@ -99,7 +99,7 @@ RGE_Doppleganger_Object::RGE_Doppleganger_Object(RGE_Master_Doppleganger_Object*
             {
                 RGE_Master_Static_Object* sprite_master =
                     obj_to_dopple->owner->master_objects[construction_id];      // asm 0x46FD3D-0x46FD47 (@0x74)
-                sprite = sprite_master->vfptr->get_sprite(sprite_master, (RGE_Static_Object_idb*)obj_to_dopple);   // the MASTER vtbl slot +4 (asm 0x46FD4C)
+                sprite = sprite_master->vfptr->get_sprite(sprite_master, (RGE_Static_Object*)obj_to_dopple);   // the MASTER vtbl slot +4 (asm 0x46FD4C)
                 swap_flag = 1;                                                  // asm 0x46FD52
             }
         }
@@ -297,7 +297,7 @@ void RGE_Doppleganger_Object::recycle_in_to_game(RGE_Master_Static_Object* tobj,
             {
                 RGE_Master_Static_Object* sprite_master =
                     obj_to_dopple->owner->master_objects[construction_id];   // .c:133681
-                sprite = sprite_master->vfptr->get_sprite(sprite_master, (RGE_Static_Object_idb*)obj_to_dopple);   // .c:133682
+                sprite = sprite_master->vfptr->get_sprite(sprite_master, (RGE_Static_Object*)obj_to_dopple);   // .c:133682
                 installed = 1;                                 // .c:133683
             }
         }

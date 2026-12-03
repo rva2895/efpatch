@@ -147,7 +147,7 @@ void __fastcall RGE_Action_Enter__first_in_stack_new(
         this_->vfptr->set_state(this_, RGE_ACTION_STATE_GOTO);               // asm 0x4030D4 (4 = Goto)
         return;                                                  // asm 0x4030D8
     }
-    if (this_->target_obj->vfptr->more_room(this_->target_obj, (RGE_Static_Object_idb*)this_->obj))   // asm 0x403048 (slot 83 = +0x14C)
+    if (this_->target_obj->more_room( (RGE_Static_Object*)this_->obj))   // asm 0x403048 (slot 83 = +0x14C)
     {
         this_->vfptr->set_state(this_, RGE_ACTION_STATE_GOTO);               // asm 0x4030CE-0x4030D4 (4 = Goto - the room to enter)
         return;                                                  // asm 0x4030D8
@@ -243,17 +243,17 @@ void __fastcall RGE_Action_Enter__set_state_new(
     {
         if (this_->sub_actions)                                  // asm (the second sub_actions delete)
             RGE_Action_List__delete_list(this_->sub_actions);
-        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm (the master get_sprite virtual - slot 1 = +0x4)
-        this_->obj->vfptr->new_sprite(this_->obj, base_sprite);   // asm (the obj new_sprite virtual - slot 44 = +0xB0)
+        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object*)this_->obj);   // asm (the master get_sprite virtual - slot 1 = +0x4)
+        this_->obj->new_sprite( base_sprite);   // asm (the obj new_sprite virtual - slot 44 = +0xB0)
         if (!this_->subActionValue)                              // asm (the gate)
-            this_->obj->vfptr->notify(this_->obj, this_->obj->id, this_->obj->id, 505, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm (the obj notify virtual - the Static vtbl slot 75 = +0x12C; the mType 505 blocked-entry + the ENTER action payload - the registry candidates)
+            this_->obj->notify( this_->obj->id, this_->obj->id, 505, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm (the obj notify virtual - the Static vtbl slot 75 = +0x12C; the mType 505 blocked-entry + the ENTER action payload - the registry candidates)
         return;                                                  // asm
     }
     case RGE_ACTION_STATE_WAIT:                                  // WAIT (2)
     {
         this_->timer = 1.0f;                                     // asm (@+0x2C)
-        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);
-        this_->obj->vfptr->new_sprite(this_->obj, base_sprite);
+        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object*)this_->obj);
+        this_->obj->new_sprite( base_sprite);
         return;                                                  // asm
     }
     case RGE_ACTION_STATE_GOTO:                                  // GOTO (4) - the big arm
@@ -263,7 +263,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
         {
             if (this_->target_obj->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)   // asm 0x403207 (cmp byte @+4, 50h)
                 isBuilding = 1;                                  // asm 0x40320D
-            if (!this_->target_obj->vfptr->more_room(this_->target_obj, (RGE_Static_Object_idb*)this_->obj))   // asm 0x40321A-0x403228 (slot 83 = +0x14C)
+            if (!this_->target_obj->more_room( (RGE_Static_Object*)this_->obj))   // asm 0x40321A-0x403228 (slot 83 = +0x14C)
             {
                 if (isBuilding)                                  // asm 0x40322E
                     (*base_game)->vfptr->display_cant_do_msg(*base_game, 3065, (*base_game)->save_music_track_from);   // asm 0x403232-0x40324C (0xBF9 = 3065; the player arg = the game field @+0xA0 - the base-pointer resolution)
@@ -403,7 +403,7 @@ void __fastcall RGE_Action_Enter__set_state_new(
 unsigned __int8 __fastcall RGE_Action_Enter__update_new(
     RGE_Action_Enter* this_, DWORD dummy)
 {
-    RGE_Action_Object_idb* obj = this_->obj;
+    RGE_Action_Object* obj = this_->obj;
     if ((this_->targetID != -1                                     // asm 0x403533
          && !RGE_Game_World__object((RGE_Game_World*)obj->owner->world, this_->targetID))   // asm 0x40353B-0x40354F (:6086 @0x623DB0; the TRIBE_World* -> RGE_Game_World* dual-naming family cast, the is_idle precedent)
         || (this_->target_obj                                      // asm 0x403551
@@ -418,7 +418,7 @@ unsigned __int8 __fastcall RGE_Action_Enter__update_new(
         && !RGE_Game_World__object((RGE_Game_World*)obj->owner->world, this_->target2ID))   // asm 0x4035A5-0x4035B9 (the family cast)
         this_->vfptr->set_target_obj2(this_, 0);                   // asm 0x4035BB (slot 23 = +0x5C)
     if (this_->target_obj                                          // asm 0x4035C3
-        && !this_->target_obj->vfptr->more_room(this_->target_obj, (RGE_Static_Object_idb*)obj))   // asm 0x4035CA-0x4035D6 (slot 83 = +0x14C)
+        && !this_->target_obj->more_room( (RGE_Static_Object*)obj))   // asm 0x4035CA-0x4035D6 (slot 83 = +0x14C)
     {
         this_->vfptr->set_target_obj(this_, 0);                    // asm 0x4035DA
         this_->vfptr->set_state(this_, RGE_ACTION_STATE_MOVE);     // asm 0x4035E3 (11 = Move)
@@ -530,7 +530,7 @@ unsigned __int8 __fastcall RGE_Action_Enter__update_new(
 int __fastcall RGE_Action_Enter__enter_target_new(
     RGE_Action_Enter* this_, DWORD dummy)
 {
-    RGE_Action_Object_idb* obj = this_->obj;
+    RGE_Action_Object* obj = this_->obj;
     if (obj->master_obj->object_group == 58                        // asm 0x40375C-0x403764 (cmp word @+0x1E, 3Ah - the Worker registry)
         || (obj->master_obj->object_group == 14                    // asm (the stub's cmp word @+1Eh, 14 - the Utility Trawler registry - THE BAKED HARBOR_DROP_OFF extension)
             && current_loaded_version >= 8))                       // asm (the stub's cmp edx,8; jge - the signed version gate)
@@ -555,7 +555,7 @@ int __fastcall RGE_Action_Enter__enter_target_new(
                 obj->attribute_amount_held = (float)deposit;           // asm 0x4037F6-0x4037FA (fild; fstp - the int back into the field)
                 obj->owner->vfptr->add_attribute_num(obj->owner, attribute_index, obj->attribute_amount_held, 1);   // asm 0x4037FD-0x40380A (slot 32 = +0x80; the amount = the UPDATED float passed as the declared float)
                 obj->owner->vfptr->trackUnitGather(obj->owner, obj->id, attribute_index, (int)obj->attribute_amount_held);   // asm 0x403813-0x403831 (slot 24 = +0x60; the int amount)
-                obj->vfptr->set_attribute(obj, -1, 0.0f);              // asm 0x403834-0x40383D (slot 62 = +0xF8; the carried attribute (-1, 0.0))
+                obj->set_attribute( -1, 0.0f);              // asm 0x403834-0x40383D (slot 62 = +0xF8; the carried attribute (-1, 0.0))
             }
         }
     }
@@ -566,7 +566,7 @@ int __fastcall RGE_Action_Enter__enter_target_new(
         {
             (*base_game)->vfptr->display_cant_do_msg(*base_game, 3051, obj->owner->id);   // asm 0x40386B-0x403885 (0xBEB = 3051; the slot 18 = +0x48 dispatch)
             if (!this_->subActionValue)                        // asm 0x403888 (al @+0x3C)
-                obj->vfptr->notify(obj, obj->id, obj->id, 505, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm 0x403893-0x4038AB (slot 120 = +0x1E0; the mType 505 blocked-entry + the ENTER action payload - the registry candidates)
+                obj->notify( obj->id, obj->id, 505, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm 0x403893-0x4038AB (slot 120 = +0x1E0; the mType 505 blocked-entry + the ENTER action payload - the registry candidates)
             this_->vfptr->set_state(this_, RGE_ACTION_STATE_FAILED);   // asm loc_403A21 (13 = Failed)
             return 0;                                          // asm 0x4038BD / 0x403A2D
         }
@@ -574,7 +574,7 @@ int __fastcall RGE_Action_Enter__enter_target_new(
     // the selected bit is captured BEFORE the attempt (the tail reselect)
     unsigned __int8 saved_selected = obj->selected;            // asm 0x4038CC (mov bl, [ecx+46h])
     if (!target->inside_obj)                                   // asm 0x4038C7-0x4038CF ([edx+2Ch])
-        obj->vfptr->enter_obj(obj, (RGE_Static_Object_idb*)target, 0);                 // asm 0x4038D1-0x4038D6 (slot 84 = +0x150)
+        obj->enter_obj( (RGE_Static_Object*)target, 0);                 // asm 0x4038D1-0x4038D6 (slot 84 = +0x150)
     if (!obj->inside_obj)                                      // asm 0x4038DC-0x4038E4 (the obj failed to get inside)
     {
         if (target->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)   // asm 0x4039CB-0x4039D5 (the target master re-fetch)
@@ -594,14 +594,14 @@ int __fastcall RGE_Action_Enter__enter_target_new(
         int snd_idx = obj->owner->world->gbg_unknown_3;        // asm 0x4038FF-0x403911 ([world+19Ch] = 412 - the walker-verified field, tasks @0x18C anchor)
         if (snd_idx != -1 && obj->owner->world->sounds[snd_idx])   // asm 0x403911-0x40391D (sounds @+0x3C; the element test)
         {
-            int civ = obj->vfptr->gbg_get_civ_override(obj);   // asm 0x40391F-0x403923 (slot 2 = +0x8 - this-only; the stub's push -1 here is play's OWN culture arg surviving the this-only callee = the lingering push)
+            int civ = obj->gbg_get_civ_override();   // asm 0x40391F-0x403923 (slot 2 = +0x8 - this-only; the stub's push -1 here is play's OWN culture arg surviving the this-only callee = the lingering push)
             RGE_Sound__play(obj->owner->world->sounds[snd_idx], 1, pan, volume, (short)civ, -1);   // asm 0x403926-0x403945 (:3662 @0x544400 - the 5-stack-arg prototype (1, pan, volume, player_id, culture -1))
         }
     }
     if (!target->owner->id)                                    // asm 0x40394A-0x403958 (target->owner->id @+0xA0)
         target->change_ownership((RGE_Player*)obj->owner);   // asm 0x40395A-0x403963 (slot 47 = +0xBC; the TRIBE_Player* -> RGE_Player* dual-naming cast, the C2 precedent)
     if (!this_->subActionValue)                                // asm 0x403969
-        obj->vfptr->notify(obj, obj->id, obj->id, 506, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm 0x403970-0x403988 (slot 120; 0x269 = 506 - the success capture; 505 above = the blocked entry)
+        obj->notify( obj->id, obj->id, 506, RGE_UNITAI_ACTION_ENTER, 0, 0);   // asm 0x403970-0x403988 (slot 120; 0x269 = 506 - the success capture; 505 above = the blocked entry)
     this_->vfptr->set_state(this_, RGE_ACTION_STATE_DONE);     // asm 0x40398E-0x403994 (1 = Done)
     if (saved_selected & 1)                                    // asm 0x403997 (test bl, 1)
     {
@@ -644,7 +644,7 @@ int __fastcall RGE_Action_Enter__enter_target_new(
 int __fastcall RGE_Action_Enter__calculateTargetPoint_new(
     RGE_Action_Enter* this_, DWORD dummy, float* tX, float* tY)
 {
-    RGE_Action_Object_idb* obj = this_->obj;
+    RGE_Action_Object* obj = this_->obj;
     RGE_Static_Object* target = (RGE_Static_Object *)this_->target_obj;
     if (!target)                                               // asm 0x403A47-0x403A4C
         return 0;                                              // asm loc_403D1C (NOTHING written - the null-target exit)
@@ -675,13 +675,13 @@ int __fastcall RGE_Action_Enter__calculateTargetPoint_new(
             tgt_pt.y = (int)target->world_y;                   // asm 0x403B01-0x403B09
             if (target->master_obj->object_flags & 2)          // asm 0x403B0D-0x403B18 (test byte @+0xAC, 2 - the SHIP UNIT flag (the owner-supplied bit registry): the ship targets walk the water-tile terrains 2/37)
             {
-                if (obj->vfptr->firstTileAlongLine(obj, &obj_pt, &tgt_pt, &out_pt, 2, 2, 1) == 1)   // asm 0x403B1E-0x403B40 (slot 147 = +0x24C)
+                if (obj->firstTileAlongLine( &obj_pt, &tgt_pt, &out_pt, 2, 2, 1) == 1)   // asm 0x403B1E-0x403B40 (slot 147 = +0x24C)
                 {
                     *tX = (float)out_pt.x + 0.5f;              // asm 0x403B42-0x403B56 (fild + fadd const_f_half + fstp - the tile-center form; the exact-sum addss = rule (d) float-safe)
                     *tY = (float)out_pt.y + 0.5f;              // asm 0x403B58-0x403B62
                     return 1;                                  // asm 0x403B67
                 }
-                if (obj->vfptr->firstTileAlongLine(obj, &obj_pt, &tgt_pt, &out_pt, 37, 37, 1) == 1)   // asm 0x403B6A-0x403B8D (0x25 = 37)
+                if (obj->firstTileAlongLine( &obj_pt, &tgt_pt, &out_pt, 37, 37, 1) == 1)   // asm 0x403B6A-0x403B8D (0x25 = 37)
                 {
                     *tX = (float)out_pt.x + 0.5f;              // asm 0x403B8F-0x403B9D
                     *tY = (float)out_pt.y + 0.5f;              // asm 0x403B9F-0x403BA3 (fild var_14) -> the shared fadd/fstp tail loc_403C7E

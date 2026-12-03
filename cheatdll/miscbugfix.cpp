@@ -597,7 +597,7 @@ void __fastcall RGE_Object_List__removeAllObjects_new(RGE_Object_List* ol)
     while (node)
     {
         if (node->node)
-            node->node->vfptr->__vecDelDtor(node->node, 1);
+            node->node->__vecDelDtor( 1);
         node_cur = node;
         node = node->next;
         free_internal(node_cur);

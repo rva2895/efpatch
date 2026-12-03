@@ -179,7 +179,7 @@ void __stdcall objPanel(TRIBE_Panel_Object* obj_panel)
         return;
 
     //exit if has garrison
-    if (obj_panel->game_obj->vfptr->garrisoned_count(obj_panel->game_obj) > 0)
+    if (obj_panel->game_obj->garrisoned_count() > 0)
         return;
 
     if (obj_panel->game_obj->master_obj->master_type == 80)

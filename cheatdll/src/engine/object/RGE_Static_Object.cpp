@@ -518,9 +518,9 @@ RGE_Static_Object::~RGE_Static_Object()
         if (this->selected & 1)
             RGE_Player__unselect_one_object((RGE_Player*)this->owner, this);
         ((RGE_Player*)this->owner)->vfptr->removeObject(
-            (RGE_Player*)this->owner, (RGE_Static_Object_idb*)this,
+            (RGE_Player*)this->owner, (RGE_Static_Object*)this,
             this->sleep_flag, this->dopple_flag,
-            (RGE_Static_Object_idb **)this->player_object_node);
+            (RGE_Static_Object **)this->player_object_node);
         this->owner = 0;
     }
     if (this->tile != 0 && this->tile->ObjectDeleteLock == 0)
@@ -532,16 +532,16 @@ RGE_Static_Object::~RGE_Static_Object()
         && this->mROOAlreadyCalled == 0)
     {
         if (this->master_obj->movement_type == 1)
-            (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this);
         else
-            (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this);
     }
     if (this->ObstructionDataList != 0)
     {
         if (this->master_obj != 0 && this->master_obj->movement_type == 1)
-            (*OBSystem_Air)->vfptr->DeleteObList(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Air)->vfptr->DeleteObList(*OBSystem_Air, (RGE_Static_Object*)this);
         else
-            (*OBSystem_Land)->vfptr->DeleteObList(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Land)->vfptr->DeleteObList(*OBSystem_Land, (RGE_Static_Object*)this);
     }
     if (this->inside_obj != 0)
     {
@@ -551,7 +551,7 @@ RGE_Static_Object::~RGE_Static_Object()
     if (this->objects != 0)
     {
         for (int i = this->objects->Number_of_objects - 1; i >= 0; --i)
-            this->objects->List[i]->vfptr->exit_obj(this->objects->List[i]);
+            this->objects->List[i]->exit_obj();
         RGE_New_Object_List__destructor(this->objects);
         operator_delete_internal(this->objects);
         this->objects = 0;
@@ -641,9 +641,9 @@ void RGE_Static_Object::recycle_out_of_game()
         if (this->selected & 1)
             RGE_Player__unselect_one_object((RGE_Player*)this->owner, this);
         ((RGE_Player*)this->owner)->vfptr->removeObject(
-            (RGE_Player*)this->owner, (RGE_Static_Object_idb*)this,
+            (RGE_Player*)this->owner, (RGE_Static_Object*)this,
             this->sleep_flag, this->dopple_flag,
-            (RGE_Static_Object_idb **)this->player_object_node);
+            (RGE_Static_Object **)this->player_object_node);
         this->owner = 0;
     }
     if (this->tile != 0 && this->tile->ObjectDeleteLock == 0)
@@ -659,7 +659,7 @@ void RGE_Static_Object::recycle_out_of_game()
     if (this->objects != 0)
     {
         for (int i = this->objects->Number_of_objects - 1; i >= 0; --i)
-            this->objects->List[i]->vfptr->exit_obj(this->objects->List[i]);
+            this->objects->List[i]->exit_obj();
         RGE_New_Object_List__destructor(this->objects);
         operator_delete_internal(this->objects);
         this->objects = 0;
@@ -673,19 +673,19 @@ void RGE_Static_Object::recycle_out_of_game()
     if (this->master_obj != 0 && this->master_obj->radius_z > 0.0f)
     {
         if (this->master_obj->movement_type == 1)
-            (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this);
         else
-            (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this);
     }
     if (this->ObstructionDataList != 0)
     {
         if (this->master_obj != 0 && this->master_obj->movement_type == 1)
         {
-            (*OBSystem_Air)->vfptr->DeleteObList(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Air)->vfptr->DeleteObList(*OBSystem_Air, (RGE_Static_Object*)this);
             this->master_obj = 0;
             return;
         }
-        (*OBSystem_Land)->vfptr->DeleteObList(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+        (*OBSystem_Land)->vfptr->DeleteObList(*OBSystem_Land, (RGE_Static_Object*)this);
     }
     this->master_obj = 0;
 }
@@ -898,8 +898,8 @@ unsigned __int8 RGE_Static_Object::update()
         unsigned __int8 dopple = this->dopple_flag;                 // asm 0x54EF94 (@+0x5A)
         this->goto_sleep_flag = 0;                                  // asm 0x54EF97
         this->sleep_flag = 1;                                       // asm 0x54EF9A (@+0x59)
-        owner->vfptr->removeObject(owner, (RGE_Static_Object_idb*)this, 0, dopple, (RGE_Static_Object_idb **)this->player_object_node);   // asm 0x54EFA3 (slot 73 = +0x124)
-        this->player_object_node = (RGE_Static_Object **)owner->vfptr->addObject(owner, (RGE_Static_Object_idb*)this, 1, this->dopple_flag);   // asm 0x54EFAE-0x54EFB7 (slot 72 = +0x120; the dopple RE-READ after removeObject - the double-read kept faithful)
+        owner->vfptr->removeObject(owner, (RGE_Static_Object*)this, 0, dopple, (RGE_Static_Object **)this->player_object_node);   // asm 0x54EFA3 (slot 73 = +0x124)
+        this->player_object_node = (RGE_Static_Object **)owner->vfptr->addObject(owner, (RGE_Static_Object*)this, 1, this->dopple_flag);   // asm 0x54EFAE-0x54EFB7 (slot 72 = +0x120; the dopple RE-READ after removeObject - the double-read kept faithful)
         return 0;                                                    // asm 0x54EFC1
     }
     if (this->inside_obj)                                           // asm 0x54EFC9-0x54EFCC (@+0x2C)
@@ -924,7 +924,7 @@ unsigned __int8 RGE_Static_Object::update()
         if (this->hp >= 1.0f)                                       // asm 0x54EFF1-0x54EFFF (LABEL_15: fld @+0x3C/fcomp const_f_one/test ah,1/jz -> the default tail; MATCH row: NaN takes the death path in both)
             break;
         set_object_state(3);                    // asm 0x54F00B (slot 53)
-        new_sprite(this->master_obj->vfptr->get_death_sprite(this->master_obj, (RGE_Static_Object_idb*)this));   // asm 0x54F019 (master slot 3 = +0xC) / 0x54F01F (slot 44 = +0xB0)
+        new_sprite(this->master_obj->vfptr->get_death_sprite(this->master_obj, (RGE_Static_Object*)this));   // asm 0x54F019 (master slot 3 = +0xC) / 0x54F01F (slot 44 = +0xB0)
         if (!this->sprite_list)                                     // asm 0x54F025 (@+0x24)
         {
             if (this->sprite)                                       // asm 0x54F02D (@+0x1C)
@@ -958,7 +958,7 @@ unsigned __int8 RGE_Static_Object::update()
             if (this->master_obj->undead_flag)                      // asm 0x54F138-0x54F13B (@+0x30)
             {
                 set_object_state(6);            // asm 0x54F141 (slot 53)
-                new_sprite(this->master_obj->vfptr->get_undead_sprite(this->master_obj, (RGE_Static_Object_idb*)this));   // asm 0x54F14F (master slot 4 = +0x10) / 0x54F155 (slot 44)
+                new_sprite(this->master_obj->vfptr->get_undead_sprite(this->master_obj, (RGE_Static_Object*)this));   // asm 0x54F14F (master slot 4 = +0x10) / 0x54F155 (slot 44)
             }
             else
             {
@@ -2007,8 +2007,8 @@ int RGE_Static_Object::play_unload_sound()
 void RGE_Static_Object::change_unique_id()
 {
     this->owner->vfptr->removeObject(                                        // asm mov edx,[esi+68h]; mov ecx,[esi+18h]; push node/dopple/sleep/this; call [eax+124h] slot 73
-        this->owner, (RGE_Static_Object_idb*)this, this->sleep_flag, this->dopple_flag,
-        (RGE_Static_Object_idb **)this->player_object_node);
+        this->owner, (RGE_Static_Object*)this, this->sleep_flag, this->dopple_flag,
+        (RGE_Static_Object **)this->player_object_node);
     int new_id;
     if (this->master_obj->recyclable != 0)                                   // asm mov eax,[esi+14h]; mov cl,[eax+0BCh]; test; jz loc_54C81C
         new_id = RGE_Game_World__get_next_reusable_object_id(                 // asm mov ecx,[ecx+8Ch]; call :623E60 (the TRIBE_World family cast)
@@ -2018,7 +2018,7 @@ void RGE_Static_Object::change_unique_id()
             (RGE_Game_World*)this->owner->world);
     this->id = new_id;                                                       // asm mov [esi+10h],eax
     this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(               // asm push dopple/sleep/this; call [eax+120h] slot 72; mov [esi+68h],eax
-        this->owner, (RGE_Static_Object_idb*)this, this->sleep_flag, this->dopple_flag);
+        this->owner, (RGE_Static_Object*)this, this->sleep_flag, this->dopple_flag);
 }
 
 // ---------------------------------------------------------------------------
@@ -2068,11 +2068,11 @@ void RGE_Static_Object::set_sleep_flag(
         this->goto_sleep_flag = 0;                                       // asm mov byte ptr [esi+5Bh],0
         return;
     }
-    this->owner->vfptr->removeObject(this->owner, (RGE_Static_Object_idb*)this,                // asm push node/dopple/sleep(the entry sleep_flag)/this; call [ebp+124h] slot 73
-        this->sleep_flag, this->dopple_flag, (RGE_Static_Object_idb **)this->player_object_node);
+    this->owner->vfptr->removeObject(this->owner, (RGE_Static_Object*)this,                // asm push node/dopple/sleep(the entry sleep_flag)/this; call [ebp+124h] slot 73
+        this->sleep_flag, this->dopple_flag, (RGE_Static_Object **)this->player_object_node);
     this->sleep_flag = 0;                                                // asm mov byte ptr [esi+59h],0 @0x5529EB - BETWEEN the two calls (the DESYNC FIX: the dropped interleaved store - the object re-registered awake while its own flag stayed set -> the later crash)
     this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(           // asm push dopple/0/this; call [eax+120h] slot 72; mov [esi+68h],eax
-        this->owner, (RGE_Static_Object_idb*)this, 0, this->dopple_flag);
+        this->owner, (RGE_Static_Object*)this, 0, this->dopple_flag);
 }
 
 // ---------------------------------------------------------------------------
@@ -2143,7 +2143,7 @@ unsigned __int8 RGE_Static_Object::gbg_unknown23()
     RGE_Master_Static_Object* master = this->master_obj;                 // asm mov ecx,[esi+14h]
     if (master->object_group != 58)                                       // asm cmp word ptr [ecx+1Eh],3Ah; jnz loc_54B9B2 (58 = Worker - the registry)
         return (master->object_flags >> 4) & 1;                           // asm mov eax,[ecx+0ACh]; shr eax,4; and eax,1 (the registry bit 4 = mechanical)
-    RGE_Sprite* sprite = master->vfptr->get_sprite(master, (RGE_Static_Object_idb*)this);        // asm push esi; call [eax+4] slot 1 (x3 in the original - the hoist)
+    RGE_Sprite* sprite = master->vfptr->get_sprite(master, (RGE_Static_Object*)this);        // asm push esi; call [eax+4] slot 1 (x3 in the original - the hoist)
     if (sprite == 0)                                                      // asm test eax,eax; jz loc_54B9B2
         return (master->object_flags >> 4) & 1;
     size_t len = strlen(sprite->name);                                    // asm add edi,54h; xor eax,eax; repne scasb; not ecx; dec ecx (the name @+0x54)
@@ -2161,7 +2161,7 @@ unsigned __int8 RGE_Static_Object::gbg_isBiological()
     __int16 group = master->object_group;                                 // asm mov ax,[ecx+1Eh]
     if (group != 58 && group != 14)                                       // asm cmp ax,3Ah; jz loc_54B9F7; cmp ax,0Eh; jnz loc_54BA4E (the registry)
         return (master->object_flags >> 5) & 1;                           // asm mov eax,[ecx+0ACh]; shr eax,5; and eax,1 (the registry bit 5 = biological)
-    RGE_Sprite* sprite = master->vfptr->get_sprite(master, (RGE_Static_Object_idb*)this);        // asm call [eax+4] slot 1 (x3 in the original - the hoist)
+    RGE_Sprite* sprite = master->vfptr->get_sprite(master, (RGE_Static_Object*)this);        // asm call [eax+4] slot 1 (x3 in the original - the hoist)
     if (sprite == 0)                                                      // asm test eax,eax; jz loc_54BA4E
         return (master->object_flags >> 5) & 1;
     size_t len = strlen(sprite->name);                                    // the name @+0x54 (the strlen chain)
@@ -2493,9 +2493,9 @@ void RGE_Static_Object::teleport_off_map()
     if (this->master_obj != 0 && this->master_obj->movement_type == 1)  // asm test eax,eax; jz loc_54F798; cmp byte ptr [eax+78h],1; jnz (the sideways-cast proof: the twin structs/vtbls)
         ob = (RGE_Obstruction_Manager*)*OBSystem_Air;                     // asm mov edi,OBSystem_Air
     if (this->master_obj->radius_z > 0.0f)                               // asm fld [eax+44h]; fcomp ds:const_f_zero; test ah,41h; jnz loc_54F7B0 (the literal > MATCH row)
-        ob->vfptr->RemoveObjectObstruction(ob, (RGE_Static_Object_idb*)this);                    // asm mov eax,[edi]; push esi; mov ecx,edi; call [eax+2Ch] slot 11
+        ob->vfptr->RemoveObjectObstruction(ob, (RGE_Static_Object*)this);                    // asm mov eax,[edi]; push esi; mov ecx,edi; call [eax+2Ch] slot 11
     if (this->ObstructionDataList != 0)                                  // asm mov eax,[esi+64h]; test; jz loc_54F7BF
-        ob->vfptr->DeleteObList(ob, (RGE_Static_Object_idb*)this);                               // asm mov edx,[edi]; push esi; mov ecx,edi; call [edx+40h] slot 16
+        ob->vfptr->DeleteObList(ob, (RGE_Static_Object*)this);                               // asm mov edx,[edi]; push esi; mov ecx,edi; call [edx+40h] slot 16
     RGE_Map__OL_DeleteObjectListEntry((*base_game)->world->map,           // asm mov ecx,base_game; push theObj/theTile; mov edx,[ecx+420h]; mov ecx,[edx+34h]; call (the constant)
         this->tile, this);
     unexplore_terrain((RGE_Player*)this->owner, 0, -1, 0);   // asm push 0/0FFFFFFFFh/0/owner; call [eax+164h] slot 89 (the dual-naming cast)
@@ -2786,7 +2786,7 @@ void RGE_Static_Object::create_doppleganger_when_dying()
                                                                           // slot: RGE_Master_Doppleganger_ObjectVtbl:21953; the Animated master vtbl ends
                                                                           // at slot 29, idb_types.h:15988) - the M4 derived-master-cast precedent
                 dopple_master->vfptr->make_new_obj_2(dopple_master, (RGE_Player *)viewer,
-                    this->world_x, this->world_y, this->world_z, (RGE_Static_Object_idb*)this);
+                    this->world_x, this->world_y, this->world_z, (RGE_Static_Object*)this);
                                                                           // asm 0x55091D-0x55091F: mov edx,[ecx] / call [edx+78h] - the virtual dispatch
                                                                           // slot 30 = +0x78; the pushes (player, x, y, z, this) match the member decl
                                                                           // (RGE_Player*, float, float, float, RGE_Static_Object*); the return discarded
@@ -2829,9 +2829,9 @@ void RGE_Static_Object::enter_obj(RGE_Static_Object *target, unsigned __int8 for
     if (this->master_obj->movement_type == 1)                            // asm 0x551488: cmp byte [edx+78h],1 (movement_type @120)
         ob = (RGE_Obstruction_Manager *)(*OBSystem_Air);                  // asm 0x55148E; the sideways cast Airspace->Obstruction - the layout-proven twin
                                                                           // (member-identical structs, slot-identical vtbls - the passableTile decode)
-    ob->vfptr->RemoveObjectObstruction(ob, (RGE_Static_Object_idb*)this);                        // asm 0x551494-0x551499: the virtual dispatch slot 11 = +0x2C
+    ob->vfptr->RemoveObjectObstruction(ob, (RGE_Static_Object*)this);                        // asm 0x551494-0x551499: the virtual dispatch slot 11 = +0x2C
     if (this->ObstructionDataList != 0)                                  // asm 0x55149C-0x5514A1: [esi+64h] @100
-        ob->vfptr->DeleteObList(ob, (RGE_Static_Object_idb*)this);                               // asm 0x5514A3-0x5514A8: the virtual dispatch slot 16 = +0x40
+        ob->vfptr->DeleteObList(ob, (RGE_Static_Object*)this);                               // asm 0x5514A3-0x5514A8: the virtual dispatch slot 16 = +0x40
     if (this->mGroupID != -1)                                            // asm 0x5514AB-0x5514B5: [esi+88h] mGroupID @136 (the A4 grounding)
     {
         BUnitGroup *group = RGE_Game_World__getUnitGroup((RGE_Game_World *)this->owner->world, this->mGroupID);
@@ -3134,7 +3134,7 @@ void RGE_Static_Object::new_sprite(RGE_Sprite *nsprite)
 {
     RGE_Sprite *sprite = nsprite;                                         // asm 0x54FDA1: mov ebx,[esp+4+sprite]
     if (sprite == 0)                                                      // asm 0x54FDA8-0x54FDAA
-        sprite = this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this);
+        sprite = this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this);
                                                                           // asm 0x54FDAC-0x54FDB5: the master vtbl slot 1 = +0x4; the single
                                                                           // dispatch, the result USED
     if (this->sprite == sprite)                                          // asm 0x54FDB7-0x54FDBC: cmp [esi+1Ch] @28
@@ -3245,7 +3245,7 @@ void RGE_Static_Object::remove_visible_resource()
                         (RGE_Master_Doppleganger_Object *)viewer->master_objects[243];
                                                                           // asm 0x550830-0x550833: [eax+74h] / [ecx+3CCh] = element 243
                     dopple_master->vfptr->make_new_obj_2(dopple_master, (RGE_Player *)viewer,
-                        this->world_x, this->world_y, this->world_z, (RGE_Static_Object_idb*)this);
+                        this->world_x, this->world_y, this->world_z, (RGE_Static_Object*)this);
                                                                           // asm 0x55083B: call [edx+78h] - the virtual dispatch slot 30
                                                                           // (the S3-verified dopple-only declaration); the return discarded
                 }
@@ -3557,12 +3557,12 @@ void RGE_Static_Object::transform(RGE_Master_Static_Object *obj)
     RGE_Player__update_built_object_count((RGE_Player *)this->owner, this->master_obj->id, -1);
                                                                           // asm 0x550486: the DIRECT call (:2661 @0x4C4350)
     if (this->master_obj->movement_type == 1)                        // asm 0x550493: cmp [eax+78h],bl (bl = 1)
-        (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+        (*OBSystem_Air)->vfptr->RemoveObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this);
                                                                           // asm 0x550498-0x5504A1: push esi / call [edx+2Ch] slot 11 -
                                                                           // THE 2-ARG FORM (the .c's 5-arg render = the IDA spill artifact;
                                                                           // the raw block has no extra pushes - the member suspect RESOLVED)
     else
-        (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+        (*OBSystem_Land)->vfptr->RemoveObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this);
                                                                           // asm 0x5504A6-0x5504AF
     this->master_obj = obj;                                          // asm 0x5504B2-region
     RGE_Player__update_object_count((RGE_Player *)this->owner, obj->id, 1);
@@ -3573,12 +3573,12 @@ void RGE_Static_Object::transform(RGE_Master_Static_Object *obj)
         explore_terrain((RGE_Player *)this->owner, 0, -1, 0);
                                                                           // asm 0x5504ED: slot 88 = +0x160
     if (this->master_obj->movement_type == 1)                        // asm 0x5504F6: cmp [ecx+78h],bl
-        (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+        (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this);
                                                                           // asm 0x550504: slot 10 = +0x28 (NEW GROUNDING)
     else
-        (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+        (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this);
                                                                           // asm 0x550512
-    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this));
+    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this));
                                                                           // asm 0x55051C/0x550522: the master slot 1 = +0x4; new_sprite
                                                                           // slot 44 = +0xB0 (routes to new_sprite_new)
     state = this->object_state;                                      // asm 0x550537-region
@@ -4313,7 +4313,7 @@ void RGE_Static_Object::check_damage_sprites()
                                                                           // asm 0x552F3E7-0x552F3F5: cmp bl,2 jnz skips; [eax+edx*8+5]
                                                                           // (the flag @+5 NEW pin) != 2 required
             {
-                new_sprite(master->vfptr->get_sprite(master, (RGE_Static_Object_idb*)this));
+                new_sprite(master->vfptr->get_sprite(master, (RGE_Static_Object*)this));
                                                                           // asm 0x552F3FC/0x552F402: the master slot 1 + the new_sprite
                                                                           // slot 44 (routes to new_sprite_new)
                 this->curr_damage_percent = new_pct;                 // asm: the EARLY-return store
@@ -4385,7 +4385,7 @@ void RGE_Static_Object::recycle_in_to_game(RGE_Master_Static_Object *tobj, RGE_P
     this->world_x = x;                                               // asm: @72
     this->world_y = y;                                               // asm: @76
     this->world_z = z;                                               // asm: @80
-    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this));
+    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this));
                                                                           // asm 0x552BFC1/0x552BFC7: the master slot 1 = +0x4; the
                                                                           // new_sprite slot 44 = +0xB0 (routes to new_sprite_new)
     this->old_sprite = 0;                                            // asm: @32 (the SECOND store - the .c order)
@@ -4404,7 +4404,7 @@ void RGE_Static_Object::recycle_in_to_game(RGE_Master_Static_Object *tobj, RGE_P
     }
     teleport(x, y, z);                                 // asm 0x552C031: slot 42 = +0xA8 - the 1-arg (float z) form
                                                                           // per the .c (the member decl pinned at the gate)
-    this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(this->owner, (RGE_Static_Object_idb*)this,
+    this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(this->owner, (RGE_Static_Object*)this,
         this->sleep_flag, this->dopple_flag);
                                                                           // asm 0x552C04B: slot 72 = +0x120 (the S2b grounding)
     this->mPathingGroupSize = 0;                                     // asm: @112 - BEFORE the sound block (the setup contrast)
@@ -4478,7 +4478,7 @@ int RGE_Static_Object::setup(RGE_Master_Static_Object *tobj, RGE_Player *obj_own
     this->world_x = x;                                               // asm: @72
     this->world_y = y;                                               // asm: @76
     this->world_z = z;                                               // asm: @80
-    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this));
+    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this));
                                                                           // asm 0x552C428/0x552C42E: the master slot 1 + the new_sprite
                                                                           // slot 44
     this->old_sprite = 0;                                            // asm: @32 (after the new_sprite - the .c order)
@@ -4494,7 +4494,7 @@ int RGE_Static_Object::setup(RGE_Master_Static_Object *tobj, RGE_Player *obj_own
                                                                           // asm: the LOBYTE clamp
     }
     teleport(x, y, z);                                 // asm 0x552C498: slot 42 = +0xA8
-    this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(this->owner, (RGE_Static_Object_idb*)this,
+    this->player_object_node = (RGE_Static_Object **)this->owner->vfptr->addObject(this->owner, (RGE_Static_Object*)this,
         this->sleep_flag, this->dopple_flag);
                                                                           // asm 0x552C4B2: slot 72 = +0x120
     if (*combat_comparison == 0 && this->master_obj->created_sound != 0
@@ -4548,21 +4548,21 @@ void RGE_Static_Object::change_ownership(
         unexplore_terrain((RGE_Player*)this->owner,   // asm 0x54FFD5 call [eax+164h] slot 89
             0, -1, 0);
     this->owner->vfptr->removeObject(                                      // asm 0x54FFE1-0x54FFF1 push node/dopple/sleep/this; call [edx+124h] slot 73
-        this->owner, (RGE_Static_Object_idb*)this, this->sleep_flag, this->dopple_flag,
-        (RGE_Static_Object_idb **)this->player_object_node);
+        this->owner, (RGE_Static_Object*)this, this->sleep_flag, this->dopple_flag,
+        (RGE_Static_Object **)this->player_object_node);
     this->player_object_node = (RGE_Static_Object **)new_owner->vfptr->addObject(                // asm 0x54FFF7-0x550011 push dopple/sleep/this; call [edx+120h] slot 72; mov [esi+68h],eax
-        new_owner, (RGE_Static_Object_idb*)this, this->sleep_flag, this->dopple_flag);
+        new_owner, (RGE_Static_Object*)this, this->sleep_flag, this->dopple_flag);
     RGE_Master_Static_Object* new_master =
         new_owner->master_objects[old_master->id];                          // asm 0x550014-0x55001C (movsx id; [ecx+eax*4])
     RGE_Sprite* swap_sprite;
-    if (this->sprite == old_master->vfptr->get_sprite(old_master, (RGE_Static_Object_idb*)this))              // asm 0x55001F-0x550029 call [edx+4] slot 1; cmp [esi+1Ch]
-        swap_sprite = new_master->vfptr->get_sprite(new_master, (RGE_Static_Object_idb*)this);             // asm 0x55002B-0x550030 call [eax+4]
-    else if (this->sprite == old_master->vfptr->get_death_sprite(old_master, (RGE_Static_Object_idb*)this))   // asm 0x550035-0x550041 call [edx+0Ch] slot 3
-        swap_sprite = new_master->vfptr->get_death_sprite(new_master, (RGE_Static_Object_idb*)this);        // asm 0x550043-0x550048 call [eax+0Ch]
-    else if (this->sprite == old_master->vfptr->get_undead_sprite(old_master, (RGE_Static_Object_idb*)this))  // asm 0x55004D-0x550059 call [edx+10h] slot 4
-        swap_sprite = new_master->vfptr->get_undead_sprite(new_master, (RGE_Static_Object_idb*)this);       // asm 0x55005B-0x550060 call [eax+10h]
+    if (this->sprite == old_master->vfptr->get_sprite(old_master, (RGE_Static_Object*)this))              // asm 0x55001F-0x550029 call [edx+4] slot 1; cmp [esi+1Ch]
+        swap_sprite = new_master->vfptr->get_sprite(new_master, (RGE_Static_Object*)this);             // asm 0x55002B-0x550030 call [eax+4]
+    else if (this->sprite == old_master->vfptr->get_death_sprite(old_master, (RGE_Static_Object*)this))   // asm 0x550035-0x550041 call [edx+0Ch] slot 3
+        swap_sprite = new_master->vfptr->get_death_sprite(new_master, (RGE_Static_Object*)this);        // asm 0x550043-0x550048 call [eax+0Ch]
+    else if (this->sprite == old_master->vfptr->get_undead_sprite(old_master, (RGE_Static_Object*)this))  // asm 0x55004D-0x550059 call [edx+10h] slot 4
+        swap_sprite = new_master->vfptr->get_undead_sprite(new_master, (RGE_Static_Object*)this);       // asm 0x55005B-0x550060 call [eax+10h]
     else
-        swap_sprite = new_master->vfptr->get_sprite(new_master, (RGE_Static_Object_idb*)this);              // asm 0x550065-0x55006A call [edx+4] (the fallback)
+        swap_sprite = new_master->vfptr->get_sprite(new_master, (RGE_Static_Object*)this);              // asm 0x550065-0x55006A call [edx+4] (the fallback)
     if (swap_sprite != 0)                                                   // asm 0x550082 test eax,eax; jz loc_55007C
         new_sprite(swap_sprite);                       // asm 0x550076 call [edx+0B0h] slot 44
 
@@ -4684,7 +4684,7 @@ int RGE_Static_Object::setup_read(
     }
     if (this->owner->id == 0)                                              // asm 0x54C76D-0x54C775 ([ecx+0A0h]; test; jnz loc_54C78D)
     {
-        this->owner->vfptr->addObject(this->owner, (RGE_Static_Object_idb*)this,                 // asm 0x54C777-0x54C785 call [eax+120h] slot 72 (the node DISCARDED)
+        this->owner->vfptr->addObject(this->owner, (RGE_Static_Object*)this,                 // asm 0x54C777-0x54C785 call [eax+120h] slot 72 (the node DISCARDED)
             this->sleep_flag, this->dopple_flag);
     }
     else
@@ -4695,7 +4695,7 @@ int RGE_Static_Object::setup_read(
             RGE_Player_Object_List__Add_node(this->owner->doppleganger_objects, this);  // asm 0x54C7A0 ([ecx+80h])
         else
             RGE_Player_Object_List__Add_node(this->owner->objects, this);  // asm 0x54C7A8 ([ecx+78h])
-        this->owner->world->vfptr->addObject(this->owner->world, (RGE_Static_Object_idb*)this);  // asm 0x54C7B0-0x54C7BC ([eax+8Ch]; [edx+11Ch] TRIBE_WorldVtbl slot 71 - the node DISCARDED)
+        this->owner->world->vfptr->addObject(this->owner->world, (RGE_Static_Object*)this);  // asm 0x54C7B0-0x54C7BC ([eax+8Ch]; [edx+11Ch] TRIBE_WorldVtbl slot 71 - the node DISCARDED)
     }
 
     // BAKED (los.cpp:1033 @0x0054C7C2, the re-registration join): the
@@ -4843,12 +4843,12 @@ void RGE_Static_Object::copy_obj(
     if (this->object_state == 2)                                           // asm 0x550603-0x550618 (mov al,[esi+58h]; cmp al,bl consumed after the fpu block)
         check_damage_sprites();                          // asm 0x55061E call [edx+98h] slot 38 (+0x98)
     RGE_Sprite* swap_sprite = 0;                                            // asm 0x5505B6 xor ebp,ebp
-    if (this->sprite == old_master->vfptr->get_sprite(old_master, (RGE_Static_Object_idb*)this))              // asm 0x550624-0x550630 slot 1 (+4)
-        swap_sprite = source->vfptr->get_sprite(source, (RGE_Static_Object_idb*)this);             // asm 0x550632-0x550637
-    else if (this->sprite == old_master->vfptr->get_death_sprite(old_master, (RGE_Static_Object_idb*)this))   // asm 0x55063C-0x550648 slot 3 (+0xC)
-        swap_sprite = source->vfptr->get_death_sprite(source, (RGE_Static_Object_idb*)this);       // asm 0x55064A-0x55064F
-    else if (this->sprite == old_master->vfptr->get_undead_sprite(old_master, (RGE_Static_Object_idb*)this))  // asm 0x550654-0x550660 slot 4 (+0x10)
-        swap_sprite = source->vfptr->get_undead_sprite(source, (RGE_Static_Object_idb*)this);      // asm 0x550662-0x550667
+    if (this->sprite == old_master->vfptr->get_sprite(old_master, (RGE_Static_Object*)this))              // asm 0x550624-0x550630 slot 1 (+4)
+        swap_sprite = source->vfptr->get_sprite(source, (RGE_Static_Object*)this);             // asm 0x550632-0x550637
+    else if (this->sprite == old_master->vfptr->get_death_sprite(old_master, (RGE_Static_Object*)this))   // asm 0x55063C-0x550648 slot 3 (+0xC)
+        swap_sprite = source->vfptr->get_death_sprite(source, (RGE_Static_Object*)this);       // asm 0x55064A-0x55064F
+    else if (this->sprite == old_master->vfptr->get_undead_sprite(old_master, (RGE_Static_Object*)this))  // asm 0x550654-0x550660 slot 4 (+0x10)
+        swap_sprite = source->vfptr->get_undead_sprite(source, (RGE_Static_Object*)this);      // asm 0x550662-0x550667
     this->hp = (float)((double)source->hp * hp_ratio);                     // asm 0x55066C-0x55067E (fild [edi+32h]; fmul var_4; fstp [esi+3Ch] - LABEL_13, after the ladder)
     if (swap_sprite != 0)                                                   // asm 0x550678-0x550681 (test ebp,ebp; jz)
         new_sprite(swap_sprite);                       // asm 0x550683-0x550688 slot 44 (+0xB0)
@@ -5215,10 +5215,10 @@ double RGE_Static_Object::teleport(
     if (master->radius_z > 0.0f)                                            // asm 0x54F9BD-0x54F9CB (fld [ecx+44h] @68; fcomp zero; test ah,41h; jnz skip - the literal > MATCH row)
     {
         if (master != 0 && master->movement_type == 1)                      // asm 0x54F9CD-0x54F9D7 (test ecx,ecx; jz land; cmp byte [ecx+78h] @120,1; jnz land - the redundant test is REAL)
-            (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Air)->vfptr->UpdateObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this);
                                                                             // asm 0x54F9D9-0x54F9E2 (+0x28 = slot 10)
         else
-            (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this);
+            (*OBSystem_Land)->vfptr->UpdateObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this);
                                                                             // asm 0x54F9FE-0x54FA07
     }
     switch (new_tile->tile_type)                                            // asm 0x54FA0E-0x54FA26 (mov al,[ebx+4] @4; cmp 10h; ja default; jpt_54FA26)

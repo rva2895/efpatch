@@ -507,16 +507,16 @@ void __fastcall TRIBE_Combat_Object__new_sprite_new(TRIBE_Combat_Object* this_, 
 void __fastcall TRIBE_Combat_Object__enter_obj_new(TRIBE_Combat_Object* this_, DWORD dummy,
     RGE_Static_Object* target, unsigned __int8 force_entry)
 {
-    RGE_Static_Object_idb* target_idb = (RGE_Static_Object_idb*)target;   // the class->idb boundary cast (the sec-15.1 form: the idb-typed inside_obj field vs the class-typed param)
-    if (this_->inside_obj != target_idb)                                    // asm 0x55C928 (@+0x2C)
+
+    if (this_->inside_obj != target)                                    // asm 0x55C928 (@+0x2C)
     {
         RGE_Combat_Object__enter_obj((RGE_Combat_Object*)this_, target, force_entry);   // asm 0x55C933 (HOOKED -> routes)
-        if (this_->inside_obj == target_idb)                                // asm 0x55C938-0x55C93B (the re-test)
+        if (this_->inside_obj == target)                                // asm 0x55C938-0x55C93B (the re-test)
         {
             if (target->master_obj->master_type >= RGE_MASTER_TYPE_COMBAT)  // asm 0x55C940 cmp byte ptr,46h; jb skips
                 ((TRIBE_Combat_Object*)target)->inside_garrison_count +=    // asm 0x55C950 add [esi+190h], al (the BYTE add; @+0x190 = 400)
                     (unsigned __int8)this_->vfptr->garrisoned_count(this_); // asm 0x55C94A call [edx+288h] (slot 162)
-            if (this_->inside_obj == target_idb)                            // asm 0x55C956-0x55C959 (the re-test)
+            if (this_->inside_obj == target)                            // asm 0x55C956-0x55C959 (the re-test)
             {
                 if (target->master_obj->master_type == RGE_MASTER_TYPE_BUILDING)   // asm 0x55C95E cmp byte ptr,50h
                     ((TRIBE_Combat_Object*)target)->vfptr->explore_terrain(// asm 0x55C972 call [edx+160h] (slot 88)
@@ -601,7 +601,7 @@ void __fastcall TRIBE_Combat_Object__get_pierce_armor_new(TRIBE_Combat_Object* t
 double __fastcall TRIBE_Combat_Object__calc_attack_modifier_new(TRIBE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target)
 {
     float modifier = 1.0f;                                                  // asm 0x55BBCC (the m32 store)
-    if (this_->vfptr->higher_than_target(this_, (RGE_Static_Object_idb*)target))   // asm 0x55BBD4-0x55BBDC (slot 251; the class->idb arg cast)
+    if (this_->vfptr->higher_than_target(this_, (RGE_Static_Object*)target))   // asm 0x55BBD4-0x55BBDC (slot 251; the class->idb arg cast)
         modifier = 1.25f;                                                   // asm 0x55BBDE
     else if (X87_LT_NAN(this_->world_z, (double)target->world_z))           // asm 0x55BBE8-0x55BBF3 (fld/fcomp [edi+50h]; test ah,1)
         modifier = 0.75f;                                                   // asm 0x55BBF5
@@ -1325,7 +1325,7 @@ void __fastcall TRIBE_Combat_Object__do_convert_new(TRIBE_Combat_Object* this_, 
     {
         RGE_Action_List__delete_list(this_->actions);                       // asm 0x55E41B (:62)
         RGE_Action* action = this_->actions->vfptr->create_task_action(     // asm 0x55E438 (the list vtbl slot 2 = +0x8; the IR#3 form)
-            this_->actions, convert_task, (RGE_Static_Object_idb*)obj,      // asm 0x55E429-0x55E437 (the class->idb arg cast)
+            this_->actions, convert_task, (RGE_Static_Object*)obj,      // asm 0x55E429-0x55E437 (the class->idb arg cast)
             obj->world_x, obj->world_y, obj->world_z,
             0);                                                             // asm 0x55E429 (the gather_flag = 0)
         if (action != 0)                                                    // asm 0x55E43D-0x55E43F
@@ -1371,7 +1371,7 @@ void __fastcall TRIBE_Combat_Object__do_special_new(TRIBE_Combat_Object* this_, 
 {
     if (obj == (RGE_Static_Object*)this_)                                   // asm 0x55E4CB-0x55E4CD (the raw-pointer compare)
         return;
-    RGE_Task_List* tasks = this_->master_obj->tasks;                        // asm 0x55E4D3-0x55E4D8 (@+0x104 = 260)
+    RGE_Task_List* tasks = ((RGE_Master_Action_Object*)this_->master_obj)->tasks;                        // asm 0x55E4D3-0x55E4D8 (@+0x104 = 260)
     int count = tasks->list_num;                                            // asm 0x55E4DE (i16 @+8)
     if (count <= 0)                                                         // asm 0x55E4E2-0x55E4E8
         return;
@@ -1411,7 +1411,7 @@ void __fastcall TRIBE_Combat_Object__do_special_new(TRIBE_Combat_Object* this_, 
     else
     {
         RGE_Action* action = this_->actions->vfptr->create_task_action(     // asm 0x55E5B8 (the list vtbl slot 2 = +0x8; the IR#3 form)
-            this_->actions, capture_task, (RGE_Static_Object_idb*)obj,      // asm 0x55E5A9-0x55E5B7 (the class->idb arg cast)
+            this_->actions, capture_task, (RGE_Static_Object*)obj,      // asm 0x55E5A9-0x55E5B7 (the class->idb arg cast)
             obj->world_x, obj->world_y, obj->world_z,
             0);                                                             // asm 0x55E5A9 (the gather_flag = 0)
         if (action != 0)                                                    // asm 0x55E5BD-0x55E5BF
@@ -1459,7 +1459,7 @@ int __fastcall TRIBE_Combat_Object__convert_new(TRIBE_Combat_Object* this_, DWOR
                 && RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x55CBF5-0x55CBFC (:76; cmp al,1)
             {
                 RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CC04
-                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb*)target   // asm 0x55CC0D (slot 20 = +0x50; the class->idb compare cast)
+                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object*)target   // asm 0x55CC0D (slot 20 = +0x50; the class->idb compare cast)
                     && current->vfptr->type(current) == RGE_ACTION_TYPE_CONVERT)   // asm 0x55CC23-0x55CC2A (slot 6; cmp ax,68h)
                     matched = 1;
             }
@@ -1477,14 +1477,14 @@ int __fastcall TRIBE_Combat_Object__convert_new(TRIBE_Combat_Object* this_, DWOR
                 }
                 if (have_convert != 0)
                 {
-                    current->vfptr->work(current, (RGE_Static_Object_idb*)target,   // asm 0x55CC73 (slot 13 = +0x34)
+                    current->vfptr->work(current, (RGE_Static_Object*)target,   // asm 0x55CC73 (slot 13 = +0x34)
                         target->world_x, target->world_y, target->world_z); // asm 0x55CC62-0x55CC70 (@+0x48/4C/50)
                     result = 1;                                             // asm 0x55CC76 jmp loc_55CD10 (the common tail: result = 1)
                 }
                 else
                 {
                     RGE_Task* task = (RGE_Task*)this_->vfptr->getTask(this_,    // asm 0x55CC8E (slot 233 = +0x3A4)
-                        (RGE_Static_Object_idb*)target,                     // asm 0x55CC7B-0x55CC8C (the class->idb arg cast)
+                        (RGE_Static_Object*)target,                     // asm 0x55CC7B-0x55CC8C (the class->idb arg cast)
                         target->world_x, target->world_y, target->world_z, -1);   // asm 0x55CC83-0x55CC8B
                     if (task == 0)                                          // asm 0x55CC96-0x55CC98
                         result = 0;                                         // asm 0x55CCAB
@@ -1535,7 +1535,7 @@ int __fastcall TRIBE_Combat_Object__build_new(TRIBE_Combat_Object* this_, DWORD 
                 && RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x55D0E5-0x55D0EC
             {
                 RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55D0F4
-                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb*)target   // asm 0x55D0FD (slot 20)
+                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object*)target   // asm 0x55D0FD (slot 20)
                     && current->vfptr->type(current) == RGE_ACTION_TYPE_BUILD)   // asm 0x55D116-0x55D11A (cmp ax,65h = 101)
                     matched = 1;
             }
@@ -1553,14 +1553,14 @@ int __fastcall TRIBE_Combat_Object__build_new(TRIBE_Combat_Object* this_, DWORD 
                 }
                 if (have_build != 0)
                 {
-                    current->vfptr->work(current, (RGE_Static_Object_idb*)target,   // asm 0x55D163 (slot 13)
+                    current->vfptr->work(current, (RGE_Static_Object*)target,   // asm 0x55D163 (slot 13)
                         target->world_x, target->world_y, target->world_z); // asm 0x55D152-0x55D160
                     result = 1;                                             // asm 0x55D166 jmp loc_55D200 (the common tail: result = 1)
                 }
                 else
                 {
                     RGE_Task* task = (RGE_Task*)this_->vfptr->getTask(this_,    // asm 0x55D17E (slot 233)
-                        (RGE_Static_Object_idb*)target,
+                        (RGE_Static_Object*)target,
                         target->world_x, target->world_y, target->world_z, -1);   // asm 0x55D173-0x55D17B
                     if (task == 0)                                          // asm 0x55D186-0x55D188
                         result = 0;                                         // asm 0x55D19B
@@ -1611,7 +1611,7 @@ int __fastcall TRIBE_Combat_Object__trade_new(TRIBE_Combat_Object* this_, DWORD 
                 && RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x55D275-0x55D27C
             {
                 RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55D284
-                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb*)target   // asm 0x55D28D (slot 20)
+                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object*)target   // asm 0x55D28D (slot 20)
                     && current->vfptr->type(current) == RGE_ACTION_TYPE_TRADE)   // asm 0x55D2A3-0x55D2AA (cmp ax,6Fh = 111)
                     matched = 1;
             }
@@ -1629,14 +1629,14 @@ int __fastcall TRIBE_Combat_Object__trade_new(TRIBE_Combat_Object* this_, DWORD 
                 }
                 if (have_trade != 0)
                 {
-                    current->vfptr->work(current, (RGE_Static_Object_idb*)target,   // asm 0x55D2F3 (slot 13)
+                    current->vfptr->work(current, (RGE_Static_Object*)target,   // asm 0x55D2F3 (slot 13)
                         target->world_x, target->world_y, target->world_z); // asm 0x55D2E2-0x55D2F0
                     result = 1;                                             // asm 0x55D2F6 jmp loc_55D390 (the common tail: result = 1)
                 }
                 else
                 {
                     RGE_Task* task = (RGE_Task*)this_->vfptr->getTask(this_,    // asm 0x55D30E (slot 233)
-                        (RGE_Static_Object_idb*)target,
+                        (RGE_Static_Object*)target,
                         target->world_x, target->world_y, target->world_z, -1);   // asm 0x55D303-0x55D30B
                     if (task == 0)                                          // asm 0x55D316-0x55D318
                         result = 0;                                         // asm 0x55D32B
@@ -1688,7 +1688,7 @@ int __fastcall TRIBE_Combat_Object__shepherd_new(TRIBE_Combat_Object* this_, DWO
                 && RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x55F500-0x55F507
             {
                 RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55F50F
-                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb*)target   // asm 0x55F518 (slot 20)
+                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object*)target   // asm 0x55F518 (slot 20)
                     && current->vfptr->type(current) == RGE_ACTION_TYPE_SHEPHERD)   // asm 0x55F52E-0x55F535 (cmp ax,95h = 149)
                     matched = 1;
             }
@@ -1706,14 +1706,14 @@ int __fastcall TRIBE_Combat_Object__shepherd_new(TRIBE_Combat_Object* this_, DWO
                 }
                 if (have_shepherd != 0)
                 {
-                    current->vfptr->work(current, (RGE_Static_Object_idb*)target,   // asm 0x55F593 (slot 13)
+                    current->vfptr->work(current, (RGE_Static_Object*)target,   // asm 0x55F593 (slot 13)
                         target->world_x, target->world_y, target->world_z); // asm 0x55F582-0x55F590
                     result = 1;                                             // asm 0x55F596-0x55F5AC
                 }
                 else
                 {
                     RGE_Task* task = (RGE_Task*)this_->vfptr->getTask(this_,    // asm 0x55F5C2 (slot 233)
-                        (RGE_Static_Object_idb*)target,
+                        (RGE_Static_Object*)target,
                         target->world_x, target->world_y, target->world_z, -1);   // asm 0x55F5B7-0x55F5C0
                     if (task == 0)                                          // asm 0x55F5CA-0x55F5CC
                         result = 0;                                         // asm loc_55F633
@@ -1764,7 +1764,7 @@ int __fastcall TRIBE_Combat_Object__hunt_new(TRIBE_Combat_Object* this_, DWORD d
                 && RGE_Action_List__have_action(this_->actions) == 1)       // asm 0x55CA4A-0x55CA57
             {
                 RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CA5F
-                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb*)target   // asm 0x55CA68 (slot 20 = +0x50)
+                if (current->vfptr->get_target_obj(current) == (RGE_Static_Object*)target   // asm 0x55CA68 (slot 20 = +0x50)
                     && current->vfptr->type(current) == RGE_ACTION_TYPE_HUNT)   // asm 0x55CA7E-0x55CA85 (slot 6; cmp ax,6Eh = 110)
                     matched = 1;
             }
@@ -1782,14 +1782,14 @@ int __fastcall TRIBE_Combat_Object__hunt_new(TRIBE_Combat_Object* this_, DWORD d
                 }
                 if (have_hunt != 0)
                 {
-                    current->vfptr->work(current, (RGE_Static_Object_idb*)target,   // asm 0x55CAE3 (slot 13 = +0x34)
+                    current->vfptr->work(current, (RGE_Static_Object*)target,   // asm 0x55CAE3 (slot 13 = +0x34)
                         target->world_x, target->world_y, target->world_z); // asm 0x55CAD2-0x55CAE0
                     result = 1;                                             // asm 0x55CAE6-0x55CAFC
                 }
                 else
                 {
                     RGE_Task* task = (RGE_Task*)this_->vfptr->getTask(this_,    // asm 0x55CB12 (slot 233 = +0x3A4)
-                        (RGE_Static_Object_idb*)target,
+                        (RGE_Static_Object*)target,
                         target->world_x, target->world_y, target->world_z, -1);   // asm 0x55CB07-0x55CB10
                     if (task == 0)                                          // asm 0x55CB1A-0x55CB1C
                         result = 0;                                         // asm loc_55CB83
@@ -1842,7 +1842,7 @@ void __fastcall TRIBE_Combat_Object__alarm_resume_work_new(TRIBE_Combat_Object* 
             (RGE_Game_World*)this_->owner->world, target_id);
     if (target != 0)                                                        // asm 0x55F995-0x55F997
     {
-        this_->vfptr->work2(this_, (RGE_Static_Object_idb*)target,          // asm 0x55F9B4 (slot 227 = +0x38C)
+        this_->vfptr->work2(this_, (RGE_Static_Object*)target,          // asm 0x55F9B4 (slot 227 = +0x38C)
             this_->town_bell_target_x, this_->town_bell_target_y,           // asm 0x55F9A9-0x55F9B0 (@+0x1A4/@+0x1A8)
             0.0f, 1, 0, -1);                                                // asm 0x55F9A1-0x55F9A7 (the 7-arg form)
         return;                                                             // asm 0x55F9BF
@@ -1856,7 +1856,7 @@ void __fastcall TRIBE_Combat_Object__alarm_resume_work_new(TRIBE_Combat_Object* 
         if (this_->town_bell_target_type > -1                               // asm 0x55F9E7-0x55F9F2 (cmp -1; jle -> the plain work2)
             && this_->town_bell_action > -1)                                // asm 0x55F9F4-0x55F9FA (the SIGNED compares)
         {
-            this_->vfptr->work2(this_, (RGE_Static_Object_idb*)target2,     // asm 0x55FA16
+            this_->vfptr->work2(this_, (RGE_Static_Object*)target2,     // asm 0x55FA16
                 this_->town_bell_target_x, this_->town_bell_target_y,
                 0.0f, 1, 0, -1);                                            // asm 0x55FA04-0x55FA14
             UnitAIModule* ai = RGE_Static_Object__unitAI((RGE_Static_Object*)this_);   // asm 0x55FA25
@@ -1866,7 +1866,7 @@ void __fastcall TRIBE_Combat_Object__alarm_resume_work_new(TRIBE_Combat_Object* 
                 this_->town_bell_target_type, target2->id);                 // asm 0x55FA31-0x55FA3A (target2->id @+0x10)
             return;                                                         // asm 0x55FA5A
         }
-        this_->vfptr->work2(this_, (RGE_Static_Object_idb*)target2,         // asm 0x55FA75 (both gate-skip paths)
+        this_->vfptr->work2(this_, (RGE_Static_Object*)target2,         // asm 0x55FA75 (both gate-skip paths)
             this_->town_bell_target_x, this_->town_bell_target_y,
             0.0f, 1, 0, -1);                                                // asm 0x55FA63-0x55FA73
         return;                                                             // asm 0x55FA80
@@ -1982,7 +1982,7 @@ void __fastcall TRIBE_Combat_Object__do_repair_new(TRIBE_Combat_Object* this_, D
     else if (repair_task != 0)                                              // asm 0x55E2D4-0x55E2D6
     {
         RGE_Action* action = this_->actions->vfptr->create_task_action(     // asm 0x55E2F0 (the list vtbl slot 2 = +0x8; the IR#3 form)
-            this_->actions, repair_task, (RGE_Static_Object_idb*)obj,       // asm 0x55E2E1-0x55E2EF (the class->idb arg cast)
+            this_->actions, repair_task, (RGE_Static_Object*)obj,       // asm 0x55E2E1-0x55E2EF (the class->idb arg cast)
             obj->world_x, obj->world_y, obj->world_z,
             0);                                                             // asm 0x55E2E1 (the gather_flag = 0)
         if (action != 0)                                                    // asm 0x55E2F5-0x55E2F7
@@ -2058,13 +2058,13 @@ unsigned __int8 __fastcall TRIBE_Combat_Object__do_attack_new(TRIBE_Combat_Objec
     else
     {
         this_->vfptr->area_attack(this_, x, y, z,                           // asm 0x55C364 (slot 237 = +0x3B4; the raw-dword pushes - the stale "slot 253" arithmetic corrected 2026-12-01)
-            (RGE_Combat_Object_idb*)attacker, (RGE_Static_Object_idb*)target, 0);   // asm 0x55C35A-0x55C362 (the class->idb arg casts)
+            (RGE_Combat_Object*)attacker, (RGE_Static_Object*)target, 0);   // asm 0x55C35A-0x55C362 (the class->idb arg casts)
         this_->vfptr->notify(this_, this_->id, this_->id, 512,              // asm 0x55C383 (slot 120)
             RGE_UNITAI_ACTION_ATTACK, target->id, 0);                       // asm 0x55C375-0x55C37F (600 = 258h)
         if ((rand_internal() * 100) / RAND_MAX_INTERNAL                     // asm 0x55C389-0x55C3AD (the 80010003h imul + sar 0Eh = /32768; the shl x2 + lea x2 = *20 pre-scale)
             <= this_->master_obj->base_hit_chance)                          // asm 0x55C3AD-0x55C3B6 (movsx [ecx+156h] = 342; cmp; jg skips - the literal <= MATCH row)
         {
-            float modifier = (float)((double)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object_idb*)target)   // asm 0x55C3BD (slot 95 = +0x17C; the double return; the class->idb arg cast)
+            float modifier = (float)((double)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object*)target)   // asm 0x55C3BD (slot 95 = +0x17C; the double return; the class->idb arg cast)
                 * (double)damage_mod);                                      // asm 0x55C3C9 fmul; fstp m32 @0x55C3D3 (the store-round, rule (e))
             target->damage(                                                 // asm 0x55C3ED (slot 58 = +0xE8; the named virtual on the converted class)
                 this_->master_obj->weapon_num,                              // asm 0x55C3E2 (movsx @+0x138 = 312)
@@ -2286,7 +2286,7 @@ int __fastcall TRIBE_Combat_Object__attack_new(TRIBE_Combat_Object* this_, DWORD
                 }
                 else if (grp == 36)                                         // asm 0x55FB7A-0x55FB7F (the Cannon work2 arm)
                 {
-                    this_->vfptr->work2(this_, (RGE_Static_Object_idb*)target,   // asm 0x55FB98 (slot 227 = +0x38C)
+                    this_->vfptr->work2(this_, (RGE_Static_Object*)target,   // asm 0x55FB98 (slot 227 = +0x38C)
                         target->world_x, target->world_y, target->world_z,
                         1, 0, -1);                                          // asm 0x55FB81-0x55FB96 (the 7-arg form)
                     result = 1;                                             // asm 0x55FB9E-0x55FBB4
@@ -2294,7 +2294,7 @@ int __fastcall TRIBE_Combat_Object__attack_new(TRIBE_Combat_Object* this_, DWORD
                 else if (this_->owner->vfptr->computerPlayer(this_->owner) != 0)   // asm 0x55FBBC (slot 7 = +0x1C)
                 {
                     int in_range = 0;                                       // asm 0x55FBD1 ([esp+oID] = 0 pre-set)
-                    if (this_->vfptr->inAttackRange2(this_, (RGE_Static_Object_idb*)target, &in_range))   // asm 0x55FBD9 (slot 245 = +0x3D4; the class->idb arg cast)
+                    if (this_->vfptr->inAttackRange2(this_, (RGE_Static_Object*)target, &in_range))   // asm 0x55FBD9 (slot 245 = +0x3D4; the class->idb arg cast)
                     {
                         if (grp == 34)                                      // asm 0x55FBE6-0x55FBEB (the Undeployed Cannon unpack)
                         {
@@ -2385,7 +2385,7 @@ int __fastcall TRIBE_Combat_Object__repair_new(TRIBE_Combat_Object* this_, DWORD
             && RGE_Action_List__have_action(this_->actions) == 1)                 // asm 0x55CF0F-0x55CF1C (cmp al,1)
         {
             RGE_Action* current = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CF24 (:78)
-            if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target   // asm 0x55CF2D (slot 20 = +0x50)
+            if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target   // asm 0x55CF2D (slot 20 = +0x50)
                 && current->vfptr->type(current) == RGE_ACTION_TYPE_REPAIR)       // asm 0x55CF43-0x55CF4A (slot 6 = +0x18; cmp ax,6Ah)
                 return 1;                                                         // asm jz loc_55D06E
         }
@@ -2395,7 +2395,7 @@ int __fastcall TRIBE_Combat_Object__repair_new(TRIBE_Combat_Object* this_, DWORD
             if (current->vfptr->type(current) == RGE_ACTION_TYPE_REPAIR)          // asm 0x55CF6E-0x55CF75
             {
                 RGE_Action* in_progress = (RGE_Action*)RGE_Action_List__get_action(this_->actions);   // asm 0x55CF7D
-                in_progress->vfptr->work(in_progress, (RGE_Static_Object_idb *)target,   // asm 0x55CF93 (slot 13 = +0x34)
+                in_progress->vfptr->work(in_progress, (RGE_Static_Object *)target,   // asm 0x55CF93 (slot 13 = +0x34)
                     target->world_x, target->world_y, target->world_z);           // asm 0x55CF82-0x55CF90 (@+72/76/80)
                 return 1;                                                         // asm 0x55CF96 jmp loc_55D06E
             }
@@ -2408,7 +2408,7 @@ int __fastcall TRIBE_Combat_Object__repair_new(TRIBE_Combat_Object* this_, DWORD
             transform_target = this_->owner->master_objects[222];                 // asm 0x55CFC4 ([ecx+378h] = [222]; the registry candidate)
         if (transform_target != 0)                                                // asm 0x55CFB5-0x55CFCC
             this_->vfptr->transform(this_, transform_target);                     // asm 0x55CFD3 (slot 51 = +0xCC; the fall-through - NOT a return)
-        RGE_Task* task = this_->vfptr->getTask((TRIBE_Combat_Object*)this_, (RGE_Static_Object_idb *)target,   // asm 0x55CFEC (slot 233 = +0x3A4)
+        RGE_Task* task = this_->vfptr->getTask((TRIBE_Combat_Object*)this_, (RGE_Static_Object *)target,   // asm 0x55CFEC (slot 233 = +0x3A4)
             target->world_x, target->world_y, target->world_z,                    // asm 0x55CFD9-0x55CFE8
             RGE_ACTION_TYPE_REPAIR);                                              // asm 0x55CFE1 (push 6Ah; the __int16 arg)
         if (task == 0)                                                            // asm 0x55CFF4-0x55CFF6
@@ -2823,7 +2823,7 @@ void __fastcall TRIBE_Combat_Object__notify_of_relation_new(TRIBE_Combat_Object*
             count = list->Number_of_objects;                               // asm 0x55E7AC (@+4)
         for (int i = count - 1; i >= 0; --i)                               // asm 0x55E7AF-0x55E7B4 (the DOWNWARD walk)
         {
-            RGE_Static_Object_idb* obj = this_->objects->List[i];          // asm 0x55E7BF ([edx+ebx*4])
+            RGE_Static_Object* obj = this_->objects->List[i];          // asm 0x55E7BF ([edx+ebx*4])
             if (obj->owner->id != player_id)                               // asm 0x55E7C5-0x55E7CB (@+160)
                 continue;
             float drop_x = 0.0f;
@@ -2835,8 +2835,8 @@ void __fastcall TRIBE_Combat_Object__notify_of_relation_new(TRIBE_Combat_Object*
             {
                 RGE_Static_Object__set_location((RGE_Static_Object *)obj, this_->world_x,   // asm 0x55E80E (:2216)
                     this_->world_y, this_->world_z);                       // asm 0x55E800-0x55E80C
-                obj->vfptr->exit_obj(obj);                                 // asm 0x55E817 (slot 85)
-                obj->vfptr->teleport(obj, drop_x, drop_y,                  // asm 0x55E82F (slot 42; the .c's player_id/relation render = the out-buffer slot labels)
+                obj->exit_obj();                                 // asm 0x55E817 (slot 85)
+                obj->teleport( drop_x, drop_y,                  // asm 0x55E82F (slot 42; the .c's player_id/relation render = the out-buffer slot labels)
                     this_->world_z);                                       // asm 0x55E81D-0x55E82C (@+80)
                 if (RGE_Static_Object__unitAI((RGE_Static_Object *)obj))     // asm 0x55E839-0x55E840
                 {
@@ -2848,8 +2848,8 @@ void __fastcall TRIBE_Combat_Object__notify_of_relation_new(TRIBE_Combat_Object*
             }
             else                                                           // asm 0x55E879
             {
-                obj->vfptr->exit_obj(obj);                                 // asm 0x55E87D (slot 85)
-                obj->vfptr->destroy_obj(obj);                              // asm 0x55E887 (slot 56)
+                obj->exit_obj();                                 // asm 0x55E87D (slot 85)
+                obj->destroy_obj();                              // asm 0x55E887 (slot 56)
             }
         }
     }
@@ -3075,18 +3075,18 @@ int __fastcall TRIBE_Combat_Object__heal_new(TRIBE_Combat_Object* this_, DWORD d
         return 0;                                                                // asm 0x55CD74 (the eax passthrough = 0)
     if (unconditional == 0                                                       // asm 0x55CD7B-0x55CD7D
         && RGE_Action_List__have_action(this_->actions) == 1                      // asm 0x55CD7F-0x55CD8C (actions @+0x13C)
-        && RGE_Action_List__get_action(this_->actions)->vfptr->get_target_obj(RGE_Action_List__get_action(this_->actions)) == (RGE_Static_Object_idb*)target   // asm 0x55CD8E-0x55CDA2 (slot 20 = +0x50; the get_action re-read; the class->idb compare cast - the shipped builder-family form)
+        && RGE_Action_List__get_action(this_->actions)->vfptr->get_target_obj(RGE_Action_List__get_action(this_->actions)) == (RGE_Static_Object*)target   // asm 0x55CD8E-0x55CDA2 (slot 20 = +0x50; the get_action re-read; the class->idb compare cast - the shipped builder-family form)
         && RGE_Action_List__get_action(this_->actions)->vfptr->type(RGE_Action_List__get_action(this_->actions)) == RGE_ACTION_TYPE_HEAL)   // asm 0x55CDA4-0x55CDBA (slot 6 = +0x18; 105)
         return 1;                                                                // asm loc_55CEA0 (the accepted no-op - nothing done)
     if (RGE_Action_List__have_action(this_->actions) == 1                         // asm 0x55CDC3-0x55CDCD (the FRESH re-read)
         && RGE_Action_List__get_action(this_->actions)->vfptr->type(RGE_Action_List__get_action(this_->actions)) == RGE_ACTION_TYPE_HEAL)   // asm 0x55CDCF-0x55CDE5 (the fresh re-read)
     {
         RGE_Action* action = RGE_Action_List__get_action(this_->actions);          // asm 0x55CDED-0x55CDF5 (the third re-read)
-        action->vfptr->work(action, (RGE_Static_Object_idb*)target,                // asm 0x55CDF7-0x55CE03 (slot 13 = +0x34; the class->idb arg cast)
+        action->vfptr->work(action, (RGE_Static_Object*)target,                // asm 0x55CDF7-0x55CE03 (slot 13 = +0x34; the class->idb arg cast)
             target->world_x, target->world_y, target->world_z);                    // (@+72/76/80)
         return 1;                                                                // asm 0x55CE06 -> loc_55CEA0
     }
-    RGE_Task* task = this_->vfptr->getTask(this_, (RGE_Static_Object_idb*)target, // asm 0x55CE0B-0x55CE1E (slot 233 = +0x3A4; the class->idb arg cast)
+    RGE_Task* task = this_->vfptr->getTask(this_, (RGE_Static_Object*)target, // asm 0x55CE0B-0x55CE1E (slot 233 = +0x3A4; the class->idb arg cast)
         target->world_x, target->world_y, target->world_z, -1);
     if (task == 0)                                                               // asm 0x55CE26-0x55CE28
         return 0;                                                                // asm 0x55CE3B (the eax passthrough = 0)
@@ -3416,13 +3416,13 @@ int __fastcall TRIBE_Combat_Object__higher_than_target_new(TRIBE_Combat_Object* 
             {
                 last_x = cx;                            // asm 0x55DBFA/0x55DBFE (the stores ride the probe staging)
                 last_y = cy;
-                if (this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object_idb*)target, cx, cy,   // asm 0x55DBCE-0x55DC08 (slot 250 = +0x3E8; the pushes: target,cx,cy,this_x,this_y,target_x,target_y,map,0,&out_dist,&result)
+                if (this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object*)target, cx, cy,   // asm 0x55DBCE-0x55DC08 (slot 250 = +0x3E8; the pushes: target,cx,cy,this_x,this_y,target_x,target_y,map,0,&out_dist,&result)
                         this_x, this_y, target_x, target_y, map, 0, &out_dist, &result) != 0)
                     continue;                           // asm 0x55DC08-0x55DC0A (test eax; jnz loc_55DC92 - the loop tail)
-                if (this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object_idb*)target, cx + probe2_dx, cy + probe2_dy,   // asm 0x55DC10-0x55DC52 (p2 = cx+var_10, cy+var_14)
+                if (this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object*)target, cx + probe2_dx, cy + probe2_dy,   // asm 0x55DC10-0x55DC52 (p2 = cx+var_10, cy+var_14)
                         this_x, this_y, target_x, target_y, map, 0, &out_dist, &result) != 0)
                     continue;                           // asm 0x55DC50-0x55DC52
-                this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object_idb*)target, cx + probe3_dx, cy + probe3_dy,   // asm 0x55DC54-0x55DC8C (p3 = cx+var_8, cy+var_C; the result DISCARDED)
+                this_->vfptr->higher_check_for_cliff(this_, (RGE_Static_Object*)target, cx + probe3_dx, cy + probe3_dy,   // asm 0x55DC54-0x55DC8C (p3 = cx+var_8, cy+var_C; the result DISCARDED)
                     this_x, this_y, target_x, target_y, map, 0, &out_dist, &result);
             }
         }
@@ -3520,7 +3520,7 @@ unsigned __int8 __fastcall TRIBE_Combat_Object__area_attack_new(TRIBE_Combat_Obj
                     continue;
                 if ((rand_internal() * 100) / RAND_MAX_INTERNAL > (short)this_->master_obj->base_hit_chance)   // asm 0x55DF1B-0x55DF46 (call _rand; lea x2 = *100; the 80010003h imul + sar 0Eh = /32767 scripted-exact; cmp dx,[ecx+156h] @342 i16; jg skips)
                     continue;
-                float modifier = (float)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object_idb*)obj);   // asm 0x55DF48-0x55DF4D (slot 95 = +0x17C; the double return) + 0x55DF5A (fstp var_4 - the rule-(e) m32 store)
+                float modifier = (float)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object*)obj);   // asm 0x55DF48-0x55DF4D (slot 95 = +0x17C; the double return) + 0x55DF5A (fstp var_4 - the rule-(e) m32 store)
                 obj->damage(                                // asm 0x55DF7D (slot 58 = +0xE8; the named virtual on the converted class)
                     this_->master_obj->weapon_num,          // asm 0x55DF72 (movsx word [eax+138h] @312)
                     this_->master_obj->weapon,              // asm 0x55DF6C ([eax+13Ch] @316)
@@ -3578,7 +3578,7 @@ void __fastcall TRIBE_Combat_Object__work2_new(TRIBE_Combat_Object* this_, DWORD
         {
             int probe = 0;
             int probe_out = 0;                          // the target_in slot's out-write stand-in (0x44602D pre-sets 0, 0x446063 sets 1 = inside-minimum)
-            probe = this_->vfptr->inAttackRange2(this_, (RGE_Static_Object_idb*)target_obj, &probe_out);   // asm 0x55EF4B-0x55EF5B (slot 245 = +0x3D4; the original passes &target_in - the slot the notify arm re-reads)
+            probe = this_->vfptr->inAttackRange2(this_, (RGE_Static_Object*)target_obj, &probe_out);   // asm 0x55EF4B-0x55EF5B (slot 245 = +0x3D4; the original passes &target_in - the slot the notify arm re-reads)
             group = this_->master_obj->object_group;    // asm 0x55EF5B-0x55EF5E (the re-read: mov edx,[esi+14h]; mov cx,[edx+1Eh])
             if (group == 36 && probe == 0)              // asm 0x55EF62-0x55EF6A (cmp 24h; test eax; the Cannon out-of-range arm)
             {
@@ -3885,9 +3885,9 @@ void __fastcall TRIBE_Combat_Object__change_ownership_new(TRIBE_Combat_Object* t
         if ((this_->selected & 1) != 0)                    // asm 0x55B867-0x55B872 (al = [esi+46h] @70; test bl,al, bl = 1)
             RGE_Player__unselect_one_object((RGE_Player*)this_->owner, (RGE_Static_Object*)this_);   // asm 0x55B874-0x55B878 (the :2619 constant)
         RGE_Static_Object__take_attribute_from_owner((RGE_Static_Object*)this_);   // asm 0x55B87D-0x55B87F (the :3809 constant)
-        this_->owner->vfptr->removeObject(this_->owner, (RGE_Static_Object_idb*)this_,   // asm 0x55B884-0x55B89A (the PLAYER vtbl slot 73 = +0x124, line-subtraction verified)
+        this_->owner->vfptr->removeObject(this_->owner, (RGE_Static_Object*)this_,   // asm 0x55B884-0x55B89A (the PLAYER vtbl slot 73 = +0x124, line-subtraction verified)
             this_->sleep_flag, this_->dopple_flag, this_->player_object_node);   // asm (the flags @89/90; the node @+0x68)
-        this_->player_object_node = new_player->vfptr->addObject(new_player, (RGE_Static_Object_idb*)this_,   // asm 0x55B8A0-0x55B8B8 (slot 72 = +0x120)
+        this_->player_object_node = new_player->vfptr->addObject(new_player, (RGE_Static_Object*)this_,   // asm 0x55B8A0-0x55B8B8 (slot 72 = +0x120)
             this_->sleep_flag, this_->dopple_flag);        // asm ([esi+68h] = eax - the node return)
         if (this_->object_state == 2)                      // asm 0x55B8BB-0x55B8C0 ([esi+58h] @88)
             this_->vfptr->unexplore_terrain(this_, (RGE_Player*)this_->owner, 0, -1, 0);   // asm 0x55B8C2-0x55B8D0 (slot 89 = +0x164, line-arith verified)
@@ -4034,7 +4034,7 @@ unsigned __int8 __fastcall TRIBE_Combat_Object__update_new(TRIBE_Combat_Object* 
             : this_->master_obj->id == 1239u))
     {
         this_->vfptr->area_attack(this_, this_->world_x, this_->world_y,   // asm 0x55A889-0x55A89E (slot 237 = +0x3B4; the pushes: x,y,z,this,0,0 - the self-attacker, no ignore/target; the class->idb arg cast)
-            this_->world_z, (RGE_Combat_Object_idb*)this_, 0, 0);
+            this_->world_z, (RGE_Combat_Object*)this_, 0, 0);
     }
     unsigned __int8 result = RGE_Combat_Object__update((RGE_Combat_Object*)this_);   // asm 0x55A8A4-0x55A8AA (the CONSTANT -> routes; bl = al)
     if (this_->master_obj->hero_flag)                       // asm 0x55A8AB-0x55A8B8 (al = [ecx+1C1h] @449)
@@ -4607,7 +4607,7 @@ void __fastcall TRIBE_Combat_Object__damage_new(TRIBE_Combat_Object* this_, DWOR
             if (angle > -1.2                               // asm 0x55B382-0x55B38D (fcom dbl_6639C0; test ah,41h; jnz -> the pop+skip; the literal > MATCH row)
                 && X87_LT_NAN(angle, 1.2))                 // asm 0x55B393-0x55B39E (fcomp dbl_6639B8; test ah,1 = C0-ONLY; jz -> skip)
             {
-                float counter_mod = (float)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object_idb*)attackingObject);   // asm 0x55B3A0-0x55B3AE (slot 95 = +0x17C; the double return; fstp the first_call param slot REUSED as the float local - the typed form of the .c's first_calla pun)
+                float counter_mod = (float)this_->vfptr->calc_attack_modifier(this_, (RGE_Static_Object*)attackingObject);   // asm 0x55B3A0-0x55B3AE (slot 95 = +0x17C; the double return; fstp the first_call param slot REUSED as the float local - the typed form of the .c's first_calla pun)
                 if (attackingObject->master_obj->master_type == 70   // asm 0x55B3B2-0x55B3B6 (cmp byte [eax+4], 46h - Combat)
                     && RGE_Action_List__have_action2(((RGE_Combat_Object*)attackingObject)->actions, 133))   // asm 0x55B3B8-0x55B3C8 (the attacker's actions @+316 = the .c's attackingObject[1].mGroupID base-pointer render; the type-133 action - the registry candidate)
                 {

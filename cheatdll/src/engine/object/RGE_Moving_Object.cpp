@@ -299,7 +299,7 @@ void RGE_Moving_Object::new_sprite(RGE_Sprite* nsprite)
 
     RGE_Sprite* target = nsprite;
     if (target == 0)                                     // .c:173432
-        target = this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this);   // .c:173433
+        target = this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this);   // .c:173433
     if (this->sprite != target)                         // .c:173435
     {
         this->old_sprite = this->sprite;               // .c:173437 (@+0x20)
@@ -1528,9 +1528,9 @@ int RGE_Moving_Object::setRunSprite()
 {
 
     RGE_Master_Moving_Object* master = (RGE_Master_Moving_Object*)this->master_obj;   // asm 0x4A69B4 ([esi+14h]); see the cast note above
-    if (master->vfptr->get_run_sprite(master, (RGE_Static_Object_idb*)this) == 0)   // asm 0x4A69B9 (slot +0x7C) - the master refuses (no run sprite for this tier/unit): stay as-is
+    if (master->vfptr->get_run_sprite(master, (RGE_Static_Object*)this) == 0)   // asm 0x4A69B9 (slot +0x7C) - the master refuses (no run sprite for this tier/unit): stay as-is
         return 0;                                            // asm 0x4A69DD-0x4A69E0
-    new_sprite(master->vfptr->get_run_sprite(master, (RGE_Static_Object_idb*)this));   // asm 0x4A69C9-0x4A69CF - the SECOND getter call is real: its result goes straight into the sprite registration (never stored on the unit)
+    new_sprite(master->vfptr->get_run_sprite(master, (RGE_Static_Object*)this));   // asm 0x4A69C9-0x4A69CF - the SECOND getter call is real: its result goes straight into the sprite registration (never stored on the unit)
     return 1;                                                // asm 0x4A69D6
 }
 
@@ -1548,12 +1548,12 @@ int RGE_Moving_Object::setMoveSprite()
     RGE_Master_Moving_Object* master = (RGE_Master_Moving_Object*)this->master_obj;   // asm 0x4A69F4
 
     // the master refuses (no move sprite for this tier/unit): stay as-is
-    if (master->vfptr->get_move_sprite(master, (RGE_Static_Object_idb*)this) == 0)   // asm 0x4A69F9 (slot +0x78)
+    if (master->vfptr->get_move_sprite(master, (RGE_Static_Object*)this) == 0)   // asm 0x4A69F9 (slot +0x78)
         return 0;                                            // asm 0x4A6A1D-0x4A6A20
 
     // the SECOND getter call is real: its result goes straight into the
     // sprite registration (never stored on the unit)
-    new_sprite(master->vfptr->get_move_sprite(master, (RGE_Static_Object_idb*)this));   // asm 0x4A6A09-0x4A6A0F (slot +0x78 -> new_sprite +0xB0)
+    new_sprite(master->vfptr->get_move_sprite(master, (RGE_Static_Object*)this));   // asm 0x4A6A09-0x4A6A0F (slot +0x78 -> new_sprite +0xB0)
     return 1;                                                // asm 0x4A6A16
 }
 
@@ -1568,12 +1568,12 @@ int RGE_Moving_Object::setFidgetSprite()
 {
 
     // the plain sprite getter is IN the Static master vtbl (slot 1) - no cast
-    if (this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this) == 0)   // asm 0x4A6A39 (slot +0x04)
+    if (this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this) == 0)   // asm 0x4A6A39 (slot +0x04)
         return 0;                                            // asm 0x4A6A5D
 
     // the SECOND getter call is real: its result goes straight into the
     // sprite registration (never stored on the unit)
-    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object_idb*)this));   // asm 0x4A6A49-0x4A6A4F (slot +0x04 -> new_sprite +0xB0)
+    new_sprite(this->master_obj->vfptr->get_sprite(this->master_obj, (RGE_Static_Object*)this));   // asm 0x4A6A49-0x4A6A4F (slot +0x04 -> new_sprite +0xB0)
     return 1;                                                // asm 0x4A6A4F-region epilogue
 }
 
@@ -2075,7 +2075,7 @@ unsigned __int8 RGE_Moving_Object::try_evac_tile(int x, int y)
             this->master_obj,
             (RGE_Player*)this->owner, xa, goal,             // dual-naming cast: the runtime field is TRIBE_Player*, the vtbl slot declares RGE_Player* (the M1/Combat(70) precedent)
             0, 0, 0, 0, 0, 0,
-            1, (RGE_Static_Object_idb*)this, 1))
+            1, (RGE_Static_Object*)this, 1))
     {
         return 0;                                            // asm 0x4A6F91-0x4A6F97 - blocked: not an evacuation destination
     }
@@ -5190,15 +5190,15 @@ void RGE_Moving_Object::copy_obj(RGE_Master_Static_Object *source2)
 {
 
     RGE_Master_Moving_Object *master = (RGE_Master_Moving_Object *)this->master_obj;  // asm 0x4A2EF5 mov ecx,[esi+14h]
-    RGE_Sprite *sprite = master->vfptr->get_move_sprite(master, (RGE_Static_Object_idb*)this);  // asm 0x4A2EF8 mov eax,[ecx] / 0x4A2EFA call [eax+78h]
+    RGE_Sprite *sprite = master->vfptr->get_move_sprite(master, (RGE_Static_Object*)this);  // asm 0x4A2EF8 mov eax,[ecx] / 0x4A2EFA call [eax+78h]
     RGE_Sprite *newSprite = 0;
     if (this->sprite == sprite) {                          // asm 0x4A2EFD mov ecx,[esi+1Ch] / 0x4A2F04 cmp ecx,eax / 0x4A2F06 jnz short loc_4A2F12
-        newSprite = ((RGE_Master_Moving_Object *)source2)->vfptr->get_move_sprite((RGE_Master_Moving_Object *)source2, (RGE_Static_Object_idb*)this);  // asm 0x4A2F08-0x4A2F0D call [edx+78h] / 0x4A2F10 jmp loc_4A2F28
+        newSprite = ((RGE_Master_Moving_Object *)source2)->vfptr->get_move_sprite((RGE_Master_Moving_Object *)source2, (RGE_Static_Object*)this);  // asm 0x4A2F08-0x4A2F0D call [edx+78h] / 0x4A2F10 jmp loc_4A2F28
     }
     else {
-        sprite = master->vfptr->get_run_sprite(master, (RGE_Static_Object_idb*)this);  // asm 0x4A2F12-0x4A2F18 call [eax+7Ch]
+        sprite = master->vfptr->get_run_sprite(master, (RGE_Static_Object*)this);  // asm 0x4A2F12-0x4A2F18 call [eax+7Ch]
         if (this->sprite == sprite)                        // asm 0x4A2F1B cmp [esi+1Ch],eax / 0x4A2F1E jnz short loc_4A2F37
-            newSprite = ((RGE_Master_Moving_Object *)source2)->vfptr->get_run_sprite((RGE_Master_Moving_Object *)source2, (RGE_Static_Object_idb*)this);  // asm 0x4A2F20-0x4A2F25 call [edx+7Ch]
+            newSprite = ((RGE_Master_Moving_Object *)source2)->vfptr->get_run_sprite((RGE_Master_Moving_Object *)source2, (RGE_Static_Object*)this);  // asm 0x4A2F20-0x4A2F25 call [edx+7Ch]
     }
     if (newSprite != 0) {                                   // asm 0x4A2F28 test eax,eax / 0x4A2F2A jz short loc_4A2F37
         new_sprite(newSprite);         // asm 0x4A2F2C mov edx,[esi] / 0x4A2F2E push eax / 0x4A2F31 call [edx+0B0h]
@@ -5227,17 +5227,17 @@ void RGE_Moving_Object::updateEnd()
 
     if (isMoving() == 1) {               // asm 0x4A1AC3 mov eax,[esi] / 0x4A1AC5 call [eax+300h] / 0x4A1ACB mov ecx,1 / 0x4A1AD0 cmp / 0x4A1AD2 jnz loc_4A1AFC
         if (this->master_obj->movement_type == 1) {        // asm 0x4A1AD4 mov edx,[esi+14h] / 0x4A1AD7 cmp [edx+78h],cl / 0x4A1ADA jnz loc_4A1AEC
-            (*OBSystem_Air)->vfptr->ModifyObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this, 16);   // asm 0x4A1ADC mov ecx,OBSystem_Air / 0x4A1AE2 push 10h / 0x4A1AE7 call [eax+30h]
+            (*OBSystem_Air)->vfptr->ModifyObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this, 16);   // asm 0x4A1ADC mov ecx,OBSystem_Air / 0x4A1AE2 push 10h / 0x4A1AE7 call [eax+30h]
         }
         else {
-            (*OBSystem_Land)->vfptr->ModifyObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this, 16); // asm 0x4A1AEC mov ecx,OBSystem_Land / 0x4A1AF2 push 10h / 0x4A1AF7 call [edx+30h]
+            (*OBSystem_Land)->vfptr->ModifyObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this, 16); // asm 0x4A1AEC mov ecx,OBSystem_Land / 0x4A1AF2 push 10h / 0x4A1AF7 call [edx+30h]
         }
     }
     else if (this->master_obj->movement_type == 1) {       // asm 0x4A1AFC mov eax,[esi+14h] / 0x4A1AFF cmp [eax+78h],cl / 0x4A1B02 jnz loc_4A1B14
-        (*OBSystem_Air)->vfptr->ModifyObjectObstruction(*OBSystem_Air, (RGE_Static_Object_idb*)this, 0);    // asm 0x4A1B04 mov ecx,OBSystem_Air / 0x4A1B0A push 0 / 0x4A1B0F call [edx+30h]
+        (*OBSystem_Air)->vfptr->ModifyObjectObstruction(*OBSystem_Air, (RGE_Static_Object*)this, 0);    // asm 0x4A1B04 mov ecx,OBSystem_Air / 0x4A1B0A push 0 / 0x4A1B0F call [edx+30h]
     }
     else {
-        (*OBSystem_Land)->vfptr->ModifyObjectObstruction(*OBSystem_Land, (RGE_Static_Object_idb*)this, 0);  // asm 0x4A1B14 mov ecx,OBSystem_Land / 0x4A1B1A push 0 / 0x4A1B1F call [eax+30h]
+        (*OBSystem_Land)->vfptr->ModifyObjectObstruction(*OBSystem_Land, (RGE_Static_Object*)this, 0);  // asm 0x4A1B14 mov ecx,OBSystem_Land / 0x4A1B1A push 0 / 0x4A1B1F call [eax+30h]
     }
 }
 

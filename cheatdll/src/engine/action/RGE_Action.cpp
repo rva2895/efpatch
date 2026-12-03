@@ -81,7 +81,7 @@ RGE_Action* __fastcall RGE_Action__RGE_Action_new(
     if (do_setup)                                                // asm 0x40A89E
     {
         this_->action_type = 0;                                  // asm 0x40A8A4 (mov word @+4, bx)
-        this_->obj = (RGE_Action_Object_idb*)obj_in;                                     // asm 0x40A8A9 (@+8)
+        this_->obj = (RGE_Action_Object*)obj_in;                                     // asm 0x40A8A9 (@+8)
         this_->state = 0;                                        // asm 0x40A8AC (@+0xC)
         this_->target_obj = 0;                                   // asm 0x40A8AF (@+0x10)
         this_->target_obj2 = 0;                                  // asm 0x40A8B2 (@+0x14)
@@ -131,7 +131,7 @@ void __fastcall RGE_Action__destructor_new(RGE_Action* this_, DWORD dummy)
 // @+0x10 / target_obj2 @+0x14, targetID @+0x18 (4), target2ID @+0x1C,
 // target_x/y/z @+0x20/24/28 (4 x3), timer @+0x2C (4),
 // mTargetMovedState @+0x3D (1), the task-id staging (2) with == -1 ->
-// task = 0 else task = obj->master_obj->tasks->list[id] (the Action
+// task = 0 else task = ((RGE_Master_Action_Object*)obj->master_obj)->tasks->list[id] (the Action
 // master tasks @260, warm), subActionValue @+0x3C (1),
 // RGE_Action_List__load(sub_actions, infile) (:59), the sprite-id
 // staging (2) -> sprite = get_sprite_pointer(obj, id) (:3829); the
@@ -140,14 +140,14 @@ int __fastcall RGE_Action__setup2_new(
     RGE_Action* this_, DWORD dummy, int infile, RGE_Action_Object* obj_in)
 {
     this_->action_type = 0;                                      // asm 0x40A91F (mov word @+4, bx)
-    this_->obj = (RGE_Action_Object_idb*)obj_in;                                         // asm 0x40A923 (@+8)
-    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object_idb*)obj_in);   // asm 0x40A926 (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs - the named-dispatch fidelity; the explicit-this form)
+    this_->obj = (RGE_Action_Object*)obj_in;                                         // asm 0x40A923 (@+8)
+    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object*)obj_in);   // asm 0x40A926 (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs - the named-dispatch fidelity; the explicit-this form)
     rge_read(infile, &this_->state, sizeof(this_->state));       // asm 0x40A937 (@+0xC, 1)
     int id = 0;
     rge_read(infile, &id, sizeof(id));                           // asm 0x40A944 (the staging slot, 4)
-    this_->target_obj = (id == -1) ? 0 : (RGE_Static_Object_idb*)id;   // asm 0x40A94D-0x40A957 (the id-fixup form, faithful)   // asm 0x40A94D-0x40A957 (the id-fixup form, faithful)
+    this_->target_obj = (id == -1) ? 0 : (RGE_Static_Object*)id;   // asm 0x40A94D-0x40A957 (the id-fixup form, faithful)   // asm 0x40A94D-0x40A957 (the id-fixup form, faithful)
     rge_read(infile, &id, sizeof(id));                           // asm 0x40A962
-    this_->target_obj2 = (id == -1) ? 0 : (RGE_Static_Object_idb*)id;   // asm 0x40A96B-0x40A975 (@+0x14)   // asm 0x40A96B-0x40A975 (@+0x14)
+    this_->target_obj2 = (id == -1) ? 0 : (RGE_Static_Object*)id;   // asm 0x40A96B-0x40A975 (@+0x14)   // asm 0x40A96B-0x40A975 (@+0x14)
     rge_read(infile, &this_->targetID, sizeof(this_->targetID));   // asm 0x40A97F (@+0x18, 4)
     rge_read(infile, &this_->target2ID, sizeof(this_->target2ID));   // asm 0x40A984 (@+0x1C, 4)
     rge_read(infile, &this_->target_x, sizeof(this_->target_x));   // asm 0x40A990 (@+0x20, 4)
@@ -160,7 +160,7 @@ int __fastcall RGE_Action__setup2_new(
     if (sprite_id == -1)                                         // asm (cmp -1)
         this_->task = 0;                                         // asm (@+0x30)
     else
-        this_->task = this_->obj->master_obj->tasks->list[sprite_id];   // asm (the Action master tasks @260 -> the Task_List list[id]; the warm ledger walk)
+        this_->task = ((RGE_Master_Action_Object*)this_->obj->master_obj)->tasks->list[sprite_id];   // asm (the Action master tasks @260 -> the Task_List list[id]; the warm ledger walk)
     rge_read(infile, &this_->subActionValue, sizeof(this_->subActionValue));   // asm (@+0x3C, 1)
     RGE_Action_List__load(this_->sub_actions, infile);           // asm (:59)
     rge_read(infile, &sprite_id, sizeof(sprite_id));             // asm (the sprite-id staging, 2)
@@ -184,7 +184,7 @@ int __fastcall RGE_Action__setup_new(
     RGE_Action* this_, DWORD dummy, RGE_Action_Object* obj_in)
 {
     this_->action_type = 0;                                      // asm 0x40AA4D (mov word @+4, bx)
-    this_->obj = (RGE_Action_Object_idb*)obj_in;                                         // asm 0x40AA51 (@+8)
+    this_->obj = (RGE_Action_Object*)obj_in;                                         // asm 0x40AA51 (@+8)
     this_->state = 0;                                            // asm 0x40AA54 (@+0xC)
     this_->target_obj = 0;                                       // asm 0x40AA57 (@+0x10)
     this_->target_obj2 = 0;                                      // asm 0x40AA5A (@+0x14)
@@ -193,7 +193,7 @@ int __fastcall RGE_Action__setup_new(
     this_->target_z = 0.0f;                                      // asm 0x40AA63 (@+0x28)
     this_->timer = 0.0f;                                         // asm 0x40AA66 (@+0x2C)
     this_->task = 0;                                             // asm 0x40AA69 (@+0x30)
-    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object_idb*)obj_in);   // asm 0x40AA6C (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs; the explicit-this form)
+    this_->sub_actions = this_->vfptr->create_action_list(this_, (RGE_Action_Object*)obj_in);   // asm 0x40AA6C (call [edx+0Ch] - the base vtbl slot 3 = +0xC; the DERIVED override runs; the explicit-this form)
     this_->sprite = 0;                                           // asm 0x40AA72 (@+0x38)
     this_->subActionValue = 0;                                   // asm 0x40AA75 (@+0x3C)
     this_->mTargetMovedState = 0;                                // asm 0x40AA78 (@+0x3D)
@@ -241,13 +241,13 @@ void __fastcall RGE_Action__rehook_new(RGE_Action* this_, DWORD dummy)
 {
     if (this_->target_obj)                                       // asm 0x40AB06-0x40AB08 (@+0x10)
     {
-        this_->target_obj = (RGE_Static_Object_idb*)RGE_Static_Object__get_object_pointer((RGE_Static_Object*)this_->obj, (int)this_->target_obj);   // asm 0x40AB0E (:3828; the id-fixup: the pointer slot holds the raw id)
+        this_->target_obj = (RGE_Static_Object*)RGE_Static_Object__get_object_pointer((RGE_Static_Object*)this_->obj, (int)this_->target_obj);   // asm 0x40AB0E (:3828; the id-fixup: the pointer slot holds the raw id)
         if (this_->target_obj)                                   // asm 0x40AB18
             this_->targetID = this_->target_obj->id;             // asm 0x40AB1A-0x40AB1D (@+0x18; id @+0x10)
     }
     if (this_->target_obj2)                                      // asm 0x40AB23 (@+0x14)
     {
-        this_->target_obj2 = (RGE_Static_Object_idb*)RGE_Static_Object__get_object_pointer((RGE_Static_Object*)this_->obj, (int)this_->target_obj2);   // asm 0x40AB2B
+        this_->target_obj2 = (RGE_Static_Object*)RGE_Static_Object__get_object_pointer((RGE_Static_Object*)this_->obj, (int)this_->target_obj2);   // asm 0x40AB2B
         if (this_->target_obj2)                                  // asm 0x40AB35
             this_->target2ID = this_->target_obj2->id;           // asm 0x40AB37-0x40AB3A (@+0x1C)
     }
@@ -365,15 +365,15 @@ unsigned __int8 __fastcall RGE_Action__update_new(
 void __fastcall RGE_Action__set_target_obj_new(
     RGE_Action* this_, DWORD dummy, RGE_Static_Object* new_obj)
 {
-    if (this_->target_obj && this_->target_obj != (RGE_Static_Object_idb*)new_obj)       // asm 0x40AD48-0x40AD51
+    if (this_->target_obj && this_->target_obj != (RGE_Static_Object*)new_obj)       // asm 0x40AD48-0x40AD51
     {
         RGE_Static_Object* resolved = RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, this_->targetID);   // asm 0x40AD63 (the dual-naming cast - the update_new precedent)
         if (resolved)                                            // asm 0x40AD68
             resolved->release_being_worked_on((RGE_Static_Object*)this_->obj);   // asm 0x40AD74 (the Static vtbl slot 80 = +0x140; the explicit-this form)
     }
-    if (this_->target_obj != (RGE_Static_Object_idb*)new_obj)                            // asm 0x40AD7A-0x40AD7D
+    if (this_->target_obj != (RGE_Static_Object*)new_obj)                            // asm 0x40AD7A-0x40AD7D
     {
-        this_->target_obj = (RGE_Static_Object_idb*)new_obj;                             // asm 0x40AD81
+        this_->target_obj = (RGE_Static_Object*)new_obj;                             // asm 0x40AD81
         if (new_obj)                                             // asm 0x40AD84
         {
             this_->targetID = new_obj->id;                       // asm 0x40AD86-0x40AD8D (id @+0x10 -> @+0x18)
@@ -393,15 +393,15 @@ void __fastcall RGE_Action__set_target_obj_new(
 void __fastcall RGE_Action__set_target_obj2_new(
     RGE_Action* this_, DWORD dummy, RGE_Static_Object* new_obj)
 {
-    if (this_->target_obj2 && this_->target_obj2 != (RGE_Static_Object_idb*)new_obj)     // asm 0x40ADC8-region
+    if (this_->target_obj2 && this_->target_obj2 != (RGE_Static_Object*)new_obj)     // asm 0x40ADC8-region
     {
         RGE_Static_Object* resolved = RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, this_->target2ID);
         if (resolved)
             resolved->release_being_worked_on((RGE_Static_Object*)this_->obj);   // the Static vtbl slot 80 = +0x140
     }
-    if (this_->target_obj2 != (RGE_Static_Object_idb*)new_obj)
+    if (this_->target_obj2 != (RGE_Static_Object*)new_obj)
     {
-        this_->target_obj2 = (RGE_Static_Object_idb*)new_obj;
+        this_->target_obj2 = (RGE_Static_Object*)new_obj;
         if (new_obj)
         {
             this_->target2ID = new_obj->id;
@@ -455,7 +455,7 @@ void __fastcall RGE_Action__copy_obj_new(
         else if (this_->obj->sprite == matched->carry_sprite)    // asm (@+64)
             match = matched->carry_sprite;
         if (match)                                               // asm 0x40AEBF (test ebx; the null matched-sprite skips)
-            this_->obj->vfptr->new_sprite(this_->obj, match);    // asm 0x40AEC3+ (the obj new_sprite virtual - slot 44 = +0xB0)
+            this_->obj->new_sprite( match);    // asm 0x40AEC3+ (the obj new_sprite virtual - slot 44 = +0xB0)
         this_->vfptr->copy_obj_sprites(this_, source, this_->task, matched);   // asm (the base vtbl slot 18 = +0x48; the explicit-this form)
         this_->sub_actions->vfptr->copy_obj_sprites(this_->sub_actions, source, this_->task, matched);   // asm (the List vtbl slot 7 = +0x1C)
         this_->task = matched;                                   // asm (the task re-bind)

@@ -316,7 +316,7 @@ int RGE_Combat_Object::pause()
 {
 
     RGE_Sprite* sprite = this->master_obj->vfptr->get_sprite(      // asm 0x445F3C (master slot +0x4)
-        this->master_obj, (RGE_Static_Object_idb*)this);
+        this->master_obj, (RGE_Static_Object*)this);
     new_sprite(sprite);                        // asm 0x445F42 (slot +0xB0)
     return 1;                                                       // asm 0x445F49
 }
@@ -455,10 +455,10 @@ void RGE_Combat_Object::copy_obj(RGE_Master_Static_Object* source2)
     RGE_Master_Combat_Object* combat_source =
         (RGE_Master_Combat_Object*)source2;                     // the Combat-tier master (the copy_obj slot only exists on the Combat-descended vftables)
     if (this->sprite == ((RGE_Master_Combat_Object*)this->master_obj)->vfptr->get_fight_sprite(
-            (RGE_Master_Combat_Object*)this->master_obj, (RGE_Static_Object_idb*)this))      // asm 0x4450C5-0x4450CA (slot +0x84)
+            (RGE_Master_Combat_Object*)this->master_obj, (RGE_Static_Object*)this))      // asm 0x4450C5-0x4450CA (slot +0x84)
     {
         RGE_Sprite* sprite = combat_source->vfptr->get_fight_sprite(
-            combat_source, (RGE_Static_Object_idb*)this);          // asm 0x4450E0 (slot +0x84)
+            combat_source, (RGE_Static_Object*)this);          // asm 0x4450E0 (slot +0x84)
         if (sprite)
             new_sprite(sprite);            // asm 0x4450EF (slot +0xB0)
     }
@@ -950,7 +950,7 @@ double RGE_Combat_Object::damageCapability(RGE_Static_Object* attackingUnit)
     {
         UnitAIModule* module = RGE_Static_Object__unitAI(           // asm 0x40945F77 (:261)
             (RGE_Static_Object*)this);
-        if (module->vfptr->canAttackUnit(module, (RGE_Static_Object_idb*)attackingUnit))    // asm 0x40945F81 (slot 19 = +0x4C)
+        if (module->vfptr->canAttackUnit(module, (RGE_Static_Object*)attackingUnit))    // asm 0x40945F81 (slot 19 = +0x4C)
         {
             double modifier = calc_attack_modifier(attackingUnit);   // asm 0x40945F8D (slot 95 = +0x17C; the named virtual dispatch)
             float modifier_f = (float)modifier;                     // asm 0x40945F99 (the fstp m32 store-round)
@@ -1036,7 +1036,7 @@ int RGE_Combat_Object::transport(float tX, float tY, float tZ, int unconditional
         return 0;                                                         // asm 0x445DA3-0x445DA5
     RGE_Action_List__delete_list(this->actions);                         // asm 0x445DA7-0x445DAD
     set_only_action(fresh);                          // asm 0x445DB2-0x445DB7 (slot 231 @+0x39C)
-    fresh->vfptr->work(fresh, (RGE_Static_Object_idb*)this, tX, tY, tZ);     // asm 0x445DC9 (pushes z,y,x,this @0x445DBD-0x445DC6)
+    fresh->vfptr->work(fresh, (RGE_Static_Object*)this, tX, tY, tZ);     // asm 0x445DC9 (pushes z,y,x,this @0x445DBD-0x445DC6)
     return 1;                                                             // asm 0x445DCC
 }
 
@@ -1065,7 +1065,7 @@ int RGE_Combat_Object::unload(int unconditional, float x, float y, float z)
         if (current->vfptr->type(current) == RGE_ACTION_TYPE_TRANSPORT)           // asm 0x445E24-0x445E2B (slot 6 @+0x18; cmp ax,0Ch)
         {
             RGE_Action* existing = RGE_Action_List__get_action(this->actions);   // asm 0x445E31-0x445E37 (second fetch - faithful)
-            existing->vfptr->work(existing, (RGE_Static_Object_idb*)this,    // asm 0x445ED3 (slot 13 join; pushes world_z,world_y,world_x,this @0x445E3C-0x445E4A)
+            existing->vfptr->work(existing, (RGE_Static_Object*)this,    // asm 0x445ED3 (slot 13 join; pushes world_z,world_y,world_x,this @0x445E3C-0x445E4A)
                 this->world_x, this->world_y, this->world_z);
             return 1;                                                     // asm 0x445EDB-0x445EE8
         }
@@ -1087,7 +1087,7 @@ int RGE_Combat_Object::unload(int unconditional, float x, float y, float z)
         return 0;                                                         // asm 0x445E94-0x445EA6 (inline epilogue)
     RGE_Action_List__delete_list(this->actions);                         // asm 0x445EA9-0x445EAF
     set_only_action(fresh);                          // asm 0x445EB4-0x445EB9 (slot 231 @+0x39C)
-    fresh->vfptr->work(fresh, (RGE_Static_Object_idb*)this, x, y, z);        // asm 0x445ED3 (pushes z,y,x,this @0x445EBF-0x445ED0 - the PARAMETERS)
+    fresh->vfptr->work(fresh, (RGE_Static_Object*)this, x, y, z);        // asm 0x445ED3 (pushes z,y,x,this @0x445EBF-0x445ED0 - the PARAMETERS)
     return 1;                                                             // asm 0x445EDB-0x445EE8
 }
 
@@ -1109,7 +1109,7 @@ int RGE_Combat_Object::stopAction()
     if (this->object_state == 2)                                   // asm 0x445EF8-0x445F02 (byte @+0x58, cmp 2)
     {
         RGE_Sprite* sprite = this->master_obj->vfptr->get_sprite(  // asm 0x445F0B-0x445F0D (slot 1 @+4; pushes (RGE_Static_Object*)this)
-            this->master_obj, (RGE_Static_Object_idb*)this);
+            this->master_obj, (RGE_Static_Object*)this);
         new_sprite(sprite);                    // asm 0x445F10-0x445F13 (slot 44 @+0xB0; pushes the sprite)
     }
     return 1;                                                       // asm 0x445F1A+0x445F20 / 0x445F21-0x445F27 (both exit sites)
@@ -1592,18 +1592,18 @@ int RGE_Combat_Object::moveTo2(int oID, float range_in, int unconditional)
         && RGE_Action_List__have_action(this->actions) == 1)       // asm 0x44557F-0x44558C (cmp al,1)
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x44558E-0x445594
-        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target       // asm 0x44559D-0x4455A2 (slot 20 @+0x50, RGE_ActionVtbl :15982)
+        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target       // asm 0x44559D-0x4455A2 (slot 20 @+0x50, RGE_ActionVtbl :15982)
             && current->vfptr->type(current) == RGE_ACTION_TYPE_MOVE_TO)     // asm 0x4455B3-0x4455BA (slot 6 @+0x18; cmp ax,1)
             return 1;                                               // asm loc_445647 (the already-moving return)
     }
     RGE_Sprite* move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_run_sprite(   // asm 0x4455C0-0x4455C6 (slot 31 @+0x7C, :11247 - the FIRST call)
-        (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+        (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
     if (move_sprite != 0)                                           // asm 0x4455CC-0x4455CE (test/jz)
         move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_run_sprite(     // asm 0x4455D0-0x4455D3 (the SECOND get_run_sprite - the source's f() ? f() : g() form, faithful)
-            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
     else
         move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_move_sprite(    // asm 0x4455D8-0x4455DB (slot 30 @+0x78, :11246)
-            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
     RGE_Action_Move_To* allocated =
         (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x4455DE-0x4455E2 (push 44h; sizeof walked 68 = 0x44 - the base 64 + float range @64)
     RGE_Action* fresh = 0;                                          // asm 0x44560D (xor edi,edi on the null path); EH state 0 @0x4455F0
@@ -1741,23 +1741,23 @@ int RGE_Combat_Object::moveTo(float x, float y, float z, float minRange, int unc
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x445720-0x445726
         if (current->vfptr->move_to(current,                        // asm 0x445737-0x44573D (slot 12 @+0x30, RGE_ActionVtbl :15974)
-                (RGE_Static_Object_idb*)this, x, y, z) == 1)           // asm 0x44572B-0x445733 (the pushes: z,y,x,this - obj_in = THIS)
+                (RGE_Static_Object*)this, x, y, z) == 1)           // asm 0x44572B-0x445733 (the pushes: z,y,x,this - obj_in = THIS)
             return 1;                                               // asm 0x44573A-0x44573D (cmp eax,1 -> loc_4457CE)
     }
     RGE_Sprite* move_sprite;                                        // asm 0x445743-0x44576E (the walk-flag sprite resolution)
     if (walk != 0)                                                  // asm 0x44574A-0x44574C (test/jz)
         move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_move_sprite(    // asm 0x44574E-0x445751 (slot 30 @+0x78, :11246)
-            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
     else
     {
         move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_run_sprite(     // asm 0x445759-0x445766 (slot 31 @+0x7C, :11247 - the FIRST call)
-            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+            (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
         if (move_sprite != 0)                                       // asm 0x44575F-0x445761
             move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_run_sprite( // asm 0x445765-0x445766 (the SECOND call - the f() ? f() : g() form, faithful)
-                (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+                (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
         else
             move_sprite = ((RGE_Master_Moving_Object*)this->master_obj)->vfptr->get_move_sprite(// asm 0x44576D (slot 30 @+0x78)
-                (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object_idb*)this);
+                (RGE_Master_Moving_Object*)this->master_obj, (RGE_Static_Object*)this);
     }
     RGE_Action_Move_To* allocated =
         (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x445771-0x44577D (push 44h; sizeof walked 68 = 0x44)
@@ -1815,7 +1815,7 @@ int RGE_Combat_Object::gather(int oID, int unconditional)
         && RGE_Action_List__have_action(this->actions) == 1)       // asm 0x44583F-0x44584C
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x44584E-0x445854
-        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target       // asm 0x44585D-0x445862 (slot 20 @+0x50)
+        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target       // asm 0x44585D-0x445862 (slot 20 @+0x50)
             && current->vfptr->type(current) == RGE_ACTION_TYPE_GATHER)      // asm 0x445873-0x44587A (slot 6 @+0x18; cmp ax,5)
             return 1;                                               // asm loc_445960 (the already-gathering return)
     }
@@ -1824,7 +1824,7 @@ int RGE_Combat_Object::gather(int oID, int unconditional)
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x44588F-0x445895
         if (current->vfptr->type(current) == RGE_ACTION_TYPE_GATHER)         // asm 0x44589E-0x4458A5 (slot 6; cmp ax,5)
         {
-            current->vfptr->work(current, (RGE_Static_Object_idb*)target,                   // asm 0x4458B7-0x4458C3 (slot 13 @+0x34; the pushes: world_z,world_y,world_x,target - obj_in = THE TARGET)
+            current->vfptr->work(current, (RGE_Static_Object*)target,                   // asm 0x4458B7-0x4458C3 (slot 13 @+0x34; the pushes: world_z,world_y,world_x,target - obj_in = THE TARGET)
                 this->world_x, this->world_y, this->world_z);    // asm 0x4458B2-0x4458BC (@+0x48/4C/50)
             return 1;                                               // asm 0x4458C6 (jmp loc_445960)
         }
@@ -1895,7 +1895,7 @@ int RGE_Combat_Object::attack2(int oID, int unconditional)
         && RGE_Action_List__have_action(this->actions) == 1)       // asm 0x4451DD-0x4451EA
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x4451EC-0x4451F2
-        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target)      // asm 0x4451FB-0x445200 (slot 20 @+0x50)
+        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target)      // asm 0x4451FB-0x445200 (slot 20 @+0x50)
         {
             RGE_Action* t9 = RGE_Action_List__get_action(this->actions);    // asm 0x445202-0x445208 (the second fetch - faithful)
             if (t9->vfptr->type(t9) == RGE_ACTION_TYPE_ATTACK2)     // asm 0x445211-0x445218 (cmp ax,9)
@@ -1908,13 +1908,13 @@ int RGE_Combat_Object::attack2(int oID, int unconditional)
     if (RGE_Action_List__have_action(this->actions) == 1)          // asm 0x44523A-0x445247
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x44524F-0x445254
-        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target)      // asm 0x44525B-0x44525D
+        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target)      // asm 0x44525B-0x44525D
         {
             RGE_Action* t9 = RGE_Action_List__get_action(this->actions);    // asm 0x445265-0x44526A
             if (t9->vfptr->type(t9) == RGE_ACTION_TYPE_ATTACK2)     // asm 0x44526E-0x445275 (cmp ax,9)
             {
                 RGE_Action* t11 = RGE_Action_List__get_action(this->actions);   // asm 0x445277-0x44527D (the third fetch - faithful)
-                t11->vfptr->work(t11, (RGE_Static_Object_idb*)target, target->world_x,      // asm 0x445287-0x445293 (slot 13 @+0x34; obj_in = THE TARGET; the coords = the target's @+0x48/4C/50)
+                t11->vfptr->work(t11, (RGE_Static_Object*)target, target->world_x,      // asm 0x445287-0x445293 (slot 13 @+0x34; obj_in = THE TARGET; the coords = the target's @+0x48/4C/50)
                     target->world_y, target->world_z);
                 return 1;                                           // asm 0x445296 (jmp loc_445362)
             }
@@ -2250,7 +2250,7 @@ int RGE_Combat_Object::enter(int oID, int unconditional)
         && RGE_Action_List__have_action(this->actions) == 1)       // asm 0x445B7C-0x445B89
     {
         RGE_Action* current = RGE_Action_List__get_action(this->actions);   // asm 0x445B8B-0x445B91
-        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object_idb *)target       // asm 0x445B9A-0x445B9F (slot 20 @+0x50)
+        if (current->vfptr->get_target_obj(current) == (RGE_Static_Object *)target       // asm 0x445B9A-0x445B9F (slot 20 @+0x50)
             && current->vfptr->type(current) == RGE_ACTION_TYPE_ENTER)       // asm 0x445BB0-0x445BB7 (slot 6 @+0x18; cmp ax,3)
             return 1;                                               // asm loc_445CE6
     }

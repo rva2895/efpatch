@@ -70,7 +70,7 @@ void __fastcall RGE_Action_Make__first_in_stack_new(
     if (attribute_type >= 0)                                      // asm 0x407011-0x407014 (test ax, ax; jl - the signed negative gate)
     {
         if (this_->obj->attribute_type_held != attribute_type)    // asm 0x407019 (cmp [ecx+5Ch], ax)
-            this_->obj->vfptr->set_attribute(this_->obj, attribute_type, 0.0f);   // asm 0x407024 (slot 62 = +0xF8 = 248 decimal; (type, 0.0))
+            this_->obj->set_attribute( attribute_type, 0.0f);   // asm 0x407024 (slot 62 = +0xF8 = 248 decimal; (type, 0.0))
     }
 }
 
@@ -93,7 +93,7 @@ void __fastcall RGE_Action_Make__set_state_new(
     if (new_state == RGE_ACTION_STATE_WORK)                       // asm 0x407015-region (cmp al, 6; jnz -> locret)
     {
         RGE_Task* task = this_->task;                             // asm 0x40703B ([ecx+30h])
-        RGE_Action_Object_idb* obj = this_->obj;                      // asm 0x40703E ([ecx+8])
+        RGE_Action_Object* obj = this_->obj;                      // asm 0x40703E ([ecx+8])
         float* attributes = obj->owner->attributes;               // asm 0x407046-0x407049 (owner @+0x18 -> attributes @+0xAC = 172)
         float make_time;
         if (task->attribute_type == 16)                           // asm 0x407041 (cmp word [eax+14h], 10h - BERRY STORAGE)
@@ -142,19 +142,19 @@ unsigned __int8 __fastcall RGE_Action_Make__update_new(
         // THE WORK BLOCK (loc_4070DD)
         float pre_amount = this_->obj->attribute_amount_held;     // asm 0x407102-0x407105 (mov edi, [eax+54h]; the snapshot -> var_4)
         float gain = (float)((double)this_->obj->owner->world->world_time_delta_seconds   // asm 0x4070F6 (fld [edi+0A8h] = 168)
-            * (double)this_->obj->master_obj->gbg_work_rate_2     // asm 0x4070FC (fmul [ebx+114h] = 276 - the master Action extension)
+* (double)((RGE_Master_Action_Object*)this_->obj->master_obj)->gbg_work_rate_2     // asm 0x4070FC (fmul [ebx+114h] = 276 - the master Action extension)
             * (double)this_->task->work_val1);                    // asm 0x407109 (fmul [edx+1Ch] = 28 - work_val1; fstp var_8 = the store-round)
         if (this_->task->work_flag)                               // asm 0x4070EB/0x407110 (cmp word [edx+30h], 0; jz - the flags persisting across the x87 block)
             this_->obj->owner->vfptr->add_attribute_num(this_->obj->owner, this_->task->attribute_type, gain, 0);   // asm 0x407120 (slot 32 = +0x80 = 128 decimal; (type, gain, 0))
         else
-            this_->obj->vfptr->set_attribute_amount(this_->obj, gain, 1, 1);   // asm 0x407135 (slot 63 = +0xFC = 252 decimal; (gain, 1, 1))
+            this_->obj->set_attribute_amount( gain, 1, 1);   // asm 0x407135 (slot 63 = +0xFC = 252 decimal; (gain, 1, 1))
         this_->timer = (float)((double)this_->timer - ((double)this_->obj->attribute_amount_held - (double)pre_amount));   // asm 0x40713B-0x40714A (fld the new amount; fsub pre; fsubr timer; fstp timer)
         return 0;                                                 // asm loc_40714D
     }
     // THE EMPTY-CARRY CHECK (the both-ordered-> else, loc_4070BB)
     if (this_->obj->attribute_amount_held > 0.0)                  // asm 0x4070BB-0x4070CC (fld @+0x54; fcomp const_d_zero; test ah,41h/jz - the ordered > -> return 0 = the literal MATCH row)
         return 0;                                                 // asm loc_40714D
-    this_->obj->vfptr->die_die_die(this_->obj);                   // asm 0x4070D0 (slot 57 = +0xE4 = 228 decimal - the die_die_die dispatch, the missile_move slot precedent)
+    this_->obj->die_die_die();                   // asm 0x4070D0 (slot 57 = +0xE4 = 228 decimal - the die_die_die dispatch, the missile_move slot precedent)
     return 0;                                                     // asm 0x4070D6
 }
 

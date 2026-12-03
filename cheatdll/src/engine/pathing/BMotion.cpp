@@ -548,7 +548,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                         int findLowResult;
                         if (unitGroup != 0)
                         {
-                            RGE_Master_Moving_Object* currentMaster = this_->mPathUnit->master_obj;
+                            RGE_Master_Moving_Object* currentMaster = (RGE_Master_Moving_Object*)this_->mPathUnit->master_obj;
                             RGE_Obstruction_Manager* obstructionManagerToUse =
                                 (currentMaster->movement_type == 1)
                                 ? (RGE_Obstruction_Manager*)*OBSystem_Air : *OBSystem_Land;
@@ -576,7 +576,7 @@ int __fastcall BMotion__updateMovement_new(BMotion* this_, DWORD dummy, int doAv
                         }
                         else
                         {
-                            RGE_Master_Moving_Object* currentMaster = this_->mPathUnit->master_obj;
+                            RGE_Master_Moving_Object* currentMaster = (RGE_Master_Moving_Object*)this_->mPathUnit->master_obj;
                             RGE_Obstruction_Manager* obstructionManagerToUse =
                                 (currentMaster->movement_type == 1)
                                 ? (RGE_Obstruction_Manager*)*OBSystem_Air : *OBSystem_Land;

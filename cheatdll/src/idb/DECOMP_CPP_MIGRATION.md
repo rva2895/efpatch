@@ -80,23 +80,68 @@ decompiled replacement (name-mapped via the idb constant) or a
 redirector thunk jumping to the original address. Slot count, order,
 and the redirector targets must match exactly.
 
-### 3b. The conversion mechanics (measured 2026-11-28)
+### 3b. The conversion mechanics (measured 2026-11-28; AMENDED 2026-12-04 -
+### the CONVERSION GUARDS replacing the macro-order rename, owner-approved)
 
-THE NAME SWAP - the stdafx macro-order form (regen-proof: idb_types.h
-is IDA-regenerated, so nothing project-owned lives inside it, and the
-struct STAYS in the IDB - every future .c decode of the unconverted
-classes dereferences Static-inherited members and needs the
-rendering):
-    // stdafx.h - the include order is the mechanism
-    #include "engine/object/RGE_Static_Object.h"      // 1. the class, its real name
-    #define RGE_Static_Object RGE_Static_Object_idb    // 2. retire the generated struct
-    #include "idb/idb_types.h"                         // 3. the regen output lands renamed
-    #undef RGE_Static_Object                           // 4. project code sees the class
-Token-safe: RGE_Static_ObjectVtbl / RGE_Static_Object__method /
-RGE_Static_Object_RGE_Static_Object are distinct preprocessor tokens.
-The idb struct survives as RGE_Static_Object_idb (alive in the decode
-references, dead in the build). THE LAYOUT GATE IN-TYPE:
-static_assert(sizeof(RGE_Static_Object) == 180) plus the offsetof
+THE CONVERSION GUARDS - the idb_types.h guard+twin form (owner-directed
+2026-12-04; supersedes the stdafx macro-order rename, which deleted):
+    // idb_types.h (the IDA-regenerated file; the wrapper re-applied per
+    // regen by src/tools/inject_conversion_guards.ps1 - REGEN RITUAL):
+    #ifdef RGE_Static_Object_CONVERTED
+    struct RGE_Static_Object_idb
+    #else
+    struct RGE_Static_Object
+    #endif
+    { ... };
+    // stdafx.h (the include order is the mechanism):
+    class RGE_Static_Object;                       // forward declarations,
+    ...                                            // one per converted tier
+    #define RGE_Static_Object_CONVERTED            // the guard macros,
+    ...                                            // one per converted tier
+    #include "idb/idb_types.h"                     // converted structs land
+                                                   // as the _idb twins
+    #include "engine/object/RGE_Static_Object.h"   // the classes (the 15.7
+                                                   // asserts see the twins)
+    #include "idb/idb_functions.h"                 // constants type-check
+                                                   // against the CLASSES
+Mechanics: the twin X_idb exists ONLY under the guard macro (the stdafx
+path) and serves ONLY the 15.7 type-identity asserts; without the macro (a
+decode TU including idb_types.h alone) the struct keeps its real name - the
+decode-side rendering survives. EVERYTHING ELSE resolves to the class: the
+idb_functions.h constants, the Vtbl params, the unconverted siblings'
+pointer fields - ZERO boundary casts, in both directions. No keyword
+mixing: under CONVERTED the twin's tag name differs, so struct-vs-class
+never collides on one name. The forward declarations make the class names
+legal before their headers parse (pointer-only referencing; verified: ZERO
+by-value embeds of the runtime classes in the idb structs).
+THE LAYOUT GATE IN-TYPE: static_assert(sizeof(X) == N) plus the offsetof
+asserts on the census anchors compile into every TU; the 15.7
+type-identity asserts keep the _idb twin as their comparand (unchanged).
+REGEN RITUAL: the guards are project text inside a regenerated file -
+re-apply via src/tools/inject_conversion_guards.ps1 (idempotent) after
+every IDB regen; a regen without guards = C2011 duplicate definition = the
+compile gate hard-stops (loud, never silent).
+BY-VALUE-EMBED GATE: before adding a tier to the guard list, grep
+idb_types.h for the class embedded by value in another struct (none of the
+current eight; the class's deleted copies / user ctors would propagate to
+the embedder - handled case-by-case if it ever fires).
+THE FALLOUT SWEEP (the per-batch gates): the guards re-type the flattened
+structs' fields that point at converted classes - the derived re-typings
+(e.g. RGE_Action_Gather.obj = RGE_Action_Object*) now resolve to the
+CLASSES whose inherited members are base-typed: the derived-master member
+accesses take the established downcasts ((RGE_Master_Action_Object*) etc.),
+the .vfptr sites on converted classes become the named virtual calls (the
+sec-5 internal-call fidelity; the MASTER-tier dispatches through unconverted
+master structs STAY vtbl-form per 15.2), and the boundary casts die. The
+compiler enumerates the set (C2039/C2440/C2664); each fix removes a cast.
+THE INCIDENT PROTOCOL (owner-directed 2026-12-04, the 232-file null-line
+near-loss): sweep scripts are compile-then-run ([regex]::new() before any
+file is touched - a bad pattern aborts at construction), two-phase
+all-then-nothing (transform ALL in memory, validate ALL - null guards,
+line-count invariants - write ONLY on a fully clean pass), per-file backup
+before overwrite. A .NET exception inside the per-file loop does NOT
+terminate under $ErrorActionPreference='Stop' - the abort must be explicit.
+THE LAYOUT GATE IN-TYPE: static_assert(sizeof(RGE_Static_Object) == 180) plus the offsetof
 asserts on the census anchors (master_obj 0x14, world_x 0x48,
 object_state 0x58, worker_num 0x5F, mGroupID 0x88, damaged_lately_
 timer 0x84 - the full set per the S2a census) compile into every TU.

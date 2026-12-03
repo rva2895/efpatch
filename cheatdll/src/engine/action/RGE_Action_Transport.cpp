@@ -107,8 +107,8 @@ void __fastcall RGE_Action_Transport__set_state_new(
     this_->state = new_state;                                     // asm 0x409FE8 ([esi+0Ch])
     if (new_state == RGE_ACTION_STATE_WAIT)                       // asm 0x409FF0-0x409FF3 (sub eax, 2; jz -> loc_40A190)
     {
-        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x40A19B (slot 1)
-        this_->obj->vfptr->new_sprite(this_->obj, base_sprite);   // asm 0x40A1A2 (slot 44 = +0xB0)
+        RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object*)this_->obj);   // asm 0x40A19B (slot 1)
+        this_->obj->new_sprite( base_sprite);   // asm 0x40A1A2 (slot 44 = +0xB0)
         return;                                                   // asm loc_40A1A8
     }
     if (new_state == RGE_ACTION_STATE_GOTO                        // asm 0x409FF9 (sub eax, 2; jz)
@@ -132,13 +132,13 @@ void __fastcall RGE_Action_Transport__set_state_new(
             if (created)                                          // asm 0x40A08A
                 RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, this_->task->move_sprite);   // asm 0x40A0B6 (the range = flt_6552F0 = 0.3f BINARY-VERIFIED)
         }
-        else if (((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj))   // asm 0x40A0C9 (slot 30 = +0x78 = 120 decimal; the member this_ = RGE_Master_Action_Object* - the IDB's inherited-slot typing; the layout-safe Action-master cast)
+        else if (((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object*)this_->obj))   // asm 0x40A0C9 (slot 30 = +0x78 = 120 decimal; the member this_ = RGE_Master_Action_Object* - the IDB's inherited-slot typing; the layout-safe Action-master cast)
         {
             sprite_case = 1;                                      // asm 0x40A0E0 (var_4 = 1)
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x40A0D2
             if (created)                                          // asm 0x40A0E0
             {
-                RGE_Sprite* sprite = ((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x40A0F5 (the SECOND call = the fetch)
+                RGE_Sprite* sprite = ((RGE_Master_Action_Object*)this_->obj->master_obj)->vfptr->get_move_sprite((RGE_Master_Action_Object*)this_->obj->master_obj, (RGE_Static_Object*)this_->obj);   // asm 0x40A0F5 (the SECOND call = the fetch)
                 RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110
             }
         }
@@ -148,7 +148,7 @@ void __fastcall RGE_Action_Transport__set_state_new(
             created = (RGE_Action_Move_To*)operator_new_internal(sizeof(RGE_Action_Move_To));   // asm 0x40A117
             if (created)                                          // asm 0x40A125
             {
-                RGE_Sprite* sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x40A13A (slot 1 = +0x4)
+                RGE_Sprite* sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object*)this_->obj);   // asm 0x40A13A (slot 1 = +0x4)
                 RGE_Action_Move_To__RGE_Action_Move_To(created, (RGE_Action_Object*)this_->obj, this_->target_x, this_->target_y, this_->target_z, 0.3f, sprite);   // asm 0x40A110 (the shared ctor tail)
             }
         }
@@ -280,7 +280,7 @@ unsigned __int8 __fastcall RGE_Action_Transport__update_new(
         return 0;                                                 // asm def_40A1D9
     }
     case RGE_ACTION_STATE_FAILED:                                 // 13 -> loc_40A415
-        this_->obj->vfptr->notify(this_->obj, this_->obj->id, this_->obj->id, 505, RGE_UNITAI_ACTION_TRANSPORT, 0, 0);   // asm 0x40A42D (slot 120 = +0x1E0; 0x1F9 = 505, 0x266 = 614)
+        this_->obj->notify( this_->obj->id, this_->obj->id, 505, RGE_UNITAI_ACTION_TRANSPORT, 0, 0);   // asm 0x40A42D (slot 120 = +0x1E0; 0x1F9 = 505, 0x266 = 614)
         this_->vfptr->set_state(this_, RGE_ACTION_STATE_WAIT);    // asm 0x40A439 (2 = Wait)
         return 3;                                                 // asm 0x40A43C (mov al, 3)
     default:

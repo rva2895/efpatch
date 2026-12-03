@@ -20,9 +20,9 @@ bool __stdcall check_meditation_and_purge(TRIBE_Action_Convert* act)
         {
             unsigned char state = act->state;
             if ((state == 7 || state == 6 || state == 4) && act->obj->owner->attributes[193] <= 0.0f)
-                act->obj->vfptr->set_attribute(act->obj, 34, 0);
+                act->obj->set_attribute( 34, 0);
             act->vfptr->set_state(act, 1);
-            act->obj->vfptr->notify(act->obj, act->obj->id, act->obj->id, 507, 604, 0, 0);
+            act->obj->notify( act->obj->id, act->obj->id, 507, 604, 0, 0);
             return true;
         }
         else
@@ -32,9 +32,9 @@ bool __stdcall check_meditation_and_purge(TRIBE_Action_Convert* act)
     {
         unsigned char state = act->state;
         if ((state == 7 || state == 6 || state == 4) && act->target_obj->owner->attributes[193] <= 0.0f)
-            act->obj->vfptr->set_attribute(act->obj, 34, 0);
+            act->obj->set_attribute( 34, 0);
         act->vfptr->set_state(act, 1);
-        act->obj->vfptr->notify(act->obj, act->obj->id, act->obj->id, 507, 604, 0, 0);
+        act->obj->notify( act->obj->id, act->obj->id, 507, 604, 0, 0);
         return true;
     }
     else

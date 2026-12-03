@@ -39,33 +39,39 @@
 #include "registry.h"
 #include "utf8.h"
 
-// THE CONVERSION SWAP (DECOMP_CPP_MIGRATION.md sec 3b, THE INVERTED ORDER,
-// owner-approved 2026-11-28): the by-value member ei (LOS_ExploreInfo, 36 B
-// @+0x90) requires the idb definitions FIRST, so the rename wraps
-// idb_types.h and the class header follows with the clean name. The idb
-// struct survives as RGE_Static_Object_idb (alive in the decode references,
-// dead in the build); token-safe: RGE_Static_ObjectVtbl /
-// RGE_Static_Object__method / RGE_Static_Object_RGE_Static_Object are
-// distinct preprocessor tokens. With idb_functions.h included AFTER the
-// class, the idb constants' RGE_Static_Object* positions type-check
-// against the class.
-#define RGE_Static_Object RGE_Static_Object_idb
-#define TRIBE_Tree_Object TRIBE_Tree_Object_idb
-#define RGE_Animated_Object RGE_Animated_Object_idb
-#define RGE_Doppleganger_Object RGE_Doppleganger_Object_idb
-#define RGE_Moving_Object RGE_Moving_Object_idb
-#define RGE_Action_Object RGE_Action_Object_idb
-#define RGE_Combat_Object RGE_Combat_Object_idb
-#define RGE_Missile_Object RGE_Missile_Object_idb
+// THE CONVERSION GUARDS (DECOMP_CPP_MIGRATION.md sec 3b as amended,
+// owner-approved 2026-12-04): idb_types.h wraps each converted struct's
+// definition in #ifdef X_CONVERTED (the twin X) - the guard macros below
+// select the TWIN branch for the 15.7 type-identity asserts; everything else
+// (the idb_functions.h constants, the Vtbl params, the unconverted siblings'
+// pointer fields) resolves to the CLASS - zero boundary casts. The forward
+// declarations make the class names legal before their headers parse.
+// The by-value member ei (LOS_ExploreInfo, 36 B @+0x90) still requires the
+// idb definitions FIRST (the class headers follow idb_types.h).
+// REGEN RITUAL: the guards are project text inside a regenerated file -
+// re-apply via src/tools/inject_conversion_guards.ps1 after every IDB
+// regen; a regen without guards = C2011 duplicate definition = the compile
+// gate hard-stops (loud, never silent). BY-VALUE-EMBED GATE: before adding
+// a tier below, grep idb_types.h for the class embedded by value in another
+// struct (none of the current eight; the class's deleted copies / user
+// ctors would propagate to the embedder).
+class RGE_Static_Object;
+class TRIBE_Tree_Object;
+class RGE_Animated_Object;
+class RGE_Doppleganger_Object;
+class RGE_Moving_Object;
+class RGE_Action_Object;
+class RGE_Combat_Object;
+class RGE_Missile_Object;
+#define RGE_Static_Object_CONVERTED
+#define TRIBE_Tree_Object_CONVERTED
+#define RGE_Animated_Object_CONVERTED
+#define RGE_Doppleganger_Object_CONVERTED
+#define RGE_Moving_Object_CONVERTED
+#define RGE_Action_Object_CONVERTED
+#define RGE_Combat_Object_CONVERTED
+#define RGE_Missile_Object_CONVERTED
 #include "src\idb\idb_types.h"
-#undef RGE_Static_Object
-#undef TRIBE_Tree_Object
-#undef RGE_Animated_Object
-#undef RGE_Doppleganger_Object
-#undef RGE_Moving_Object
-#undef RGE_Action_Object
-#undef RGE_Combat_Object
-#undef RGE_Missile_Object
 #include "src\engine\object\RGE_Static_Object.h"
 #include "src\engine\object\RGE_Animated_Object.h"
 #include "src\engine\object\RGE_Doppleganger_Object.h"

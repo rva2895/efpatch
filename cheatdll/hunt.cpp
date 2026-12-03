@@ -129,7 +129,7 @@ int __stdcall hunt_process_idle_new(TribeHuntedAnimalUnitAIModule* unit_ai)
     {
         reset_hunt_idle_timer((RGE_Static_Object*)unit_ai->objectValue);
 
-        float speed_value = unit_ai->objectValue->vfptr->maximumSpeed(unit_ai->objectValue) * 3.0f;
+        float speed_value = unit_ai->objectValue->maximumSpeed() * 3.0f;
         float x_diff = closest_obj->world_x - unit_ai->objectValue->world_x;
         float y_diff = closest_obj->world_y - unit_ai->objectValue->world_y;
         float dist = sqrt(x_diff * x_diff + y_diff * y_diff);

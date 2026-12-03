@@ -50,7 +50,7 @@ RGE_Animated_Object::RGE_Animated_Object(RGE_Master_Animated_Object* tobj, TRIBE
         {
             sprite_list = create_sprite_list();                            // slot 170 (asm 0x422A0B-region)
             sprite = 0;                                                    // asm 0x422A15
-            RGE_Sprite* fetched = master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object_idb*)this);   // asm 0x422A1D (the MASTER vtbl slot +4; the result passes to new_sprite, NEVER stored)
+            RGE_Sprite* fetched = master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object*)this);   // asm 0x422A1D (the MASTER vtbl slot +4; the result passes to new_sprite, NEVER stored)
             new_sprite(fetched);                                           // asm 0x422A23 (slot +0xB0)
         }
     }
@@ -100,7 +100,7 @@ unsigned __int8 RGE_Animated_Object::update()
     unsigned __int8 result = RGE_Static_Object::update();              // .c:74002
     if (object_state == 3)                                             // .c:74003
     {
-        if (master_obj->vfptr->get_death_sprite(master_obj, (RGE_Static_Object_idb*)this) != 0)   // .c:74005 (the MASTER vtbl slot +0xC)
+        if (master_obj->vfptr->get_death_sprite(master_obj, (RGE_Static_Object*)this) != 0)   // .c:74005 (the MASTER vtbl slot +0xC)
             set_object_state(4);                                       // .c:74006 (slot 53)
         else
             set_object_state(5);                                       // .c:74008
@@ -114,17 +114,17 @@ unsigned __int8 RGE_Animated_Object::update()
     sprite_list->vfptr->update(sprite_list,
         owner->world->world_time_delta_seconds,                        // .c:74017 (TRIBE_World :988)
         speed);                                                        // .c:74015
-    if (master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object_idb*)this) != 0)   // .c:74019 (the MASTER vtbl slot +0x84)
+    if (master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object*)this) != 0)   // .c:74019 (the MASTER vtbl slot +0x84)
     {
-        if (sprite == master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object_idb*)this))   // .c:74022
+        if (sprite == master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object*)this))   // .c:74022
         {
             if (sprite_list->vfptr->looped(sprite_list, sprite) && rand_internal() > 0x3FFF)   // .c:74024
-                new_sprite(master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object_idb*)this));   // .c:74027 (slot 44)
+                new_sprite(master_obj->vfptr->get_sprite2(master_obj, (RGE_Static_Object*)this));   // .c:74027 (slot 44)
         }
-        else if (sprite == master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object_idb*)this))   // .c:74035
+        else if (sprite == master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object*)this))   // .c:74035
         {
             if (sprite_list->vfptr->looped(sprite_list, sprite) && rand_internal() > 0x3FFF)   // .c:74037
-                new_sprite(master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object_idb*)this));   // .c:74041 (slot 44)
+                new_sprite(master_obj->vfptr->get_sprite(master_obj, (RGE_Static_Object*)this));   // .c:74041 (slot 44)
         }
     }
     return result;
@@ -220,7 +220,7 @@ int RGE_Animated_Object::setup(RGE_Master_Animated_Object* tobj, RGE_Player* obj
         sprite_list = create_sprite_list();                            // slot 170 (.c:73971)
         RGE_Master_Animated_Object* master = (RGE_Master_Animated_Object*)master_obj;   // .c:73972 (the family downcast - the Animated master for the Animated unit)
         sprite = 0;                                                    // .c:73974
-        RGE_Sprite* fetched = master->vfptr->get_sprite(master, (RGE_Static_Object_idb*)this);   // .c:73976 (the MASTER vtbl slot +4)
+        RGE_Sprite* fetched = master->vfptr->get_sprite(master, (RGE_Static_Object*)this);   // .c:73976 (the MASTER vtbl slot +4)
         new_sprite(fetched);                                           // slot 44 (.c:73977)
     }
     return 1;

@@ -12,13 +12,29 @@
 struct RGE_Master_Animated_Object;
 struct RGE_Player;
 struct TRIBE_Player;
+#ifdef RGE_Static_Object_CONVERTED
+class RGE_Static_Object;
+#else
 struct RGE_Static_Object;
+#endif
 struct RGE_Master_Static_Object;
+#ifdef RGE_Moving_Object_CONVERTED
+class RGE_Moving_Object;
+#else
 struct RGE_Moving_Object;
+#endif
 struct RGE_Master_Moving_Object;
+#ifdef RGE_Action_Object_CONVERTED
+class RGE_Action_Object;
+#else
 struct RGE_Action_Object;
+#endif
 struct RGE_Master_Action_Object;
+#ifdef RGE_Combat_Object_CONVERTED
+class RGE_Combat_Object;
+#else
 struct RGE_Combat_Object;
+#endif
 struct RGE_Master_Combat_Object;
 struct TRIBE_Master_Combat_Object;
 struct TRIBE_Building_Object;
@@ -1444,7 +1460,11 @@ struct LOS_ExploreInfo
 
 /* 60 */
 #pragma pack(push, 8)
+#ifdef RGE_Static_Object_CONVERTED
+struct RGE_Static_Object_idb
+#else
 struct RGE_Static_Object
+#endif
 {
   RGE_Static_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -6725,7 +6745,11 @@ struct BPathData
 
 /* 62 */
 #pragma pack(push, 8)
+#ifdef RGE_Moving_Object_CONVERTED
+struct RGE_Moving_Object_idb
+#else
 struct RGE_Moving_Object
+#endif
 {
   RGE_Moving_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -7355,7 +7379,11 @@ struct RGE_Command
 
 /* 66 */
 #pragma pack(push, 8)
+#ifdef RGE_Combat_Object_CONVERTED
+struct RGE_Combat_Object_idb
+#else
 struct RGE_Combat_Object
+#endif
 {
   RGE_Combat_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -7464,7 +7492,11 @@ struct RGE_Armor_Weapon_Info
 
 /* 64 */
 #pragma pack(push, 8)
+#ifdef RGE_Action_Object_CONVERTED
+struct RGE_Action_Object_idb
+#else
 struct RGE_Action_Object
+#endif
 {
   RGE_Action_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -16090,7 +16122,11 @@ struct TRIBE_Master_Combat_ObjectVtbl
 
 /* 56 */
 #pragma pack(push, 8)
+#ifdef RGE_Animated_Object_CONVERTED
+struct RGE_Animated_Object_idb
+#else
 struct RGE_Animated_Object
+#endif
 {
   RGE_Animated_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -20992,7 +21028,11 @@ struct RGE_Action_AttackVtbl
 
 /* 213 */
 #pragma pack(push, 8)
+#ifdef RGE_Missile_Object_CONVERTED
+struct RGE_Missile_Object_idb
+#else
 struct RGE_Missile_Object
+#endif
 {
   RGE_Missile_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -21531,7 +21571,11 @@ struct RGE_Master_Missile_ObjectVtbl
 
 /* 215 */
 #pragma pack(push, 8)
+#ifdef RGE_Doppleganger_Object_CONVERTED
+struct RGE_Doppleganger_Object_idb
+#else
 struct RGE_Doppleganger_Object
+#endif
 {
   RGE_Doppleganger_ObjectVtbl *vfptr;
   int gbg_civ_override;
@@ -21956,7 +22000,11 @@ struct RGE_Master_Doppleganger_ObjectVtbl
 
 /* 218 */
 #pragma pack(push, 8)
+#ifdef TRIBE_Tree_Object_CONVERTED
+struct TRIBE_Tree_Object_idb
+#else
 struct TRIBE_Tree_Object
+#endif
 {
   TRIBE_Tree_ObjectVtbl *vfptr;
   int gbg_civ_override;

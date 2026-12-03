@@ -597,7 +597,7 @@ void RGE_Action_Object::play_command_sound()
 {
 
     this->master_obj->vfptr->play_command_sound(
-        this->master_obj, (RGE_Static_Object_idb*)this);           // asm 0x409613-0x409618 (slot +0x44)
+        this->master_obj, (RGE_Static_Object*)this);           // asm 0x409613-0x409618 (slot +0x44)
 }
 
 // Replacement for RGE_Action_Object::play_move_sound. Original:
@@ -611,7 +611,7 @@ void RGE_Action_Object::play_move_sound()
 {
 
     this->master_obj->vfptr->play_move_sound(
-        this->master_obj, (RGE_Static_Object_idb*)this);           // asm 0x409623-0x409628 (slot +0x48)
+        this->master_obj, (RGE_Static_Object*)this);           // asm 0x409623-0x409628 (slot +0x48)
 }
 
 // ============ RUNTIME METHODS (batch A3) ============
@@ -981,8 +981,8 @@ int RGE_Action_Object::actionTypeIfOrdered(RGE_Static_Object* obj, float x, floa
     if (obj == (RGE_Static_Object*)this)                           // asm 0x40901D-0x409026
         return -1;
     RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x40904D (slot +0x4)
-        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
-        (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)this->master_obj,
+        (RGE_Static_Object*)obj, x, y, z, -1, 0);
     if (!task)
     {
         if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group != 0)                  // asm 0x40905D-0x409065 (@+0x11C)
@@ -1001,8 +1001,8 @@ int RGE_Action_Object::actionTypeIfOrdered(RGE_Static_Object* obj, float x, floa
                     || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x4090CF
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x4090C6 (slot +0x4; tasks @+0x104)
-                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
-                    (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
+                    candidate->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)candidate,
+                    (RGE_Static_Object*)obj, x, y, z, -1, 0);
                 if (task)
                     break;
             }
@@ -1114,8 +1114,8 @@ RGE_Master_Static_Object* RGE_Action_Object::get_command_master(RGE_Static_Objec
         if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group != 0)                  // asm 0x409645-0x40964D
         {
             RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x409671 (slot +0x4)
-                ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
-                (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
+                ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)this->master_obj,
+                (RGE_Static_Object*)obj, x, y, z, -1, 0);
             if (task)
                 return (RGE_Master_Static_Object*)this->master_obj;   // asm 0x409703
             TRIBE_Player* owner = this->owner;
@@ -1131,8 +1131,8 @@ RGE_Master_Static_Object* RGE_Action_Object::get_command_master(RGE_Static_Objec
                     || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x4096F3
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x4096E8 (slot +0x4)
-                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
-                    (RGE_Static_Object_idb*)obj, x, y, z, -1, 0);
+                    candidate->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)candidate,
+                    (RGE_Static_Object*)obj, x, y, z, -1, 0);
                 if (task)
                     return (RGE_Master_Static_Object*)candidate;    // asm 0x40970A
             }
@@ -1166,8 +1166,8 @@ RGE_Task* RGE_Action_Object::getTask(RGE_Static_Object* target, float targetX, f
 {
 
     RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x409A8E (slot +0x4)
-        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
-        (RGE_Static_Object_idb*)target, targetX, targetY, targetZ, certain_action, 0);
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)this->master_obj,
+        (RGE_Static_Object*)target, targetX, targetY, targetZ, certain_action, 0);
     if (task)
         return task;                                                // asm 0x409A95
     if (((RGE_Master_Action_Object*)this->master_obj)->task_by_group == 0)                      // asm 0x409A9E-0x409AA6
@@ -1185,8 +1185,8 @@ RGE_Task* RGE_Action_Object::getTask(RGE_Static_Object* target, float targetX, f
             || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
             continue;                                               // asm 0x409B14
         task = candidate->tasks->vfptr->get_target_task(            // asm 0x409B07 (slot +0x4)
-            candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
-            (RGE_Static_Object_idb*)target, targetX, targetY, targetZ, -1, 0);
+            candidate->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)candidate,
+            (RGE_Static_Object*)target, targetX, targetY, targetZ, -1, 0);
         if (task)
         {
             transform(// asm 0x409B2F (slot +0xCC)
@@ -1340,8 +1340,8 @@ void RGE_Action_Object::work2(RGE_Static_Object* obj, float x, float y, float z,
     if (obj == (RGE_Static_Object*)this)                           // asm 0x4092BB-0x4092BD
         return;
     RGE_Task* task = ((RGE_Master_Action_Object*)this->master_obj)->tasks->vfptr->get_target_task(   // asm 0x4092E7 (slot +0x4)
-        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)this->master_obj,
-        (RGE_Static_Object_idb*)obj, x, y, z, certain_action, 0);
+        ((RGE_Master_Action_Object*)this->master_obj)->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)this->master_obj,
+        (RGE_Static_Object*)obj, x, y, z, certain_action, 0);
     RGE_Task* own_task = 0;                                         // asm var_4 (the .c v29)
     if (!task || task->action_type == RGE_ACTION_TYPE_ATTACK)       // asm 0x4092EE-0x4092F5 (word @+6 cmp 7; ATTACK)
     {
@@ -1360,8 +1360,8 @@ void RGE_Action_Object::work2(RGE_Static_Object* obj, float x, float y, float z,
                     || candidate->task_by_group != ((RGE_Master_Action_Object*)this->master_obj)->task_by_group)
                     continue;                                       // asm 0x409391
                 task = candidate->tasks->vfptr->get_target_task(    // asm 0x409372 (slot +0x4)
-                    candidate->tasks, (RGE_Action_Object_idb*)this, (RGE_Master_Action_Object*)candidate,
-                    (RGE_Static_Object_idb*)obj, x, y, z, certain_action, 0);
+                    candidate->tasks, (RGE_Action_Object*)this, (RGE_Master_Action_Object*)candidate,
+                    (RGE_Static_Object*)obj, x, y, z, certain_action, 0);
                 if (task && (!own_task || own_task->action_type != task->action_type))
                 {                                                   // asm 0x409379-0x40938B
                     transform(// asm 0x4093A5 (slot +0xCC)
@@ -1388,11 +1388,11 @@ void RGE_Action_Object::work2(RGE_Static_Object* obj, float x, float y, float z,
     }
     if (RGE_Action_List__have_action(this->actions) == 1           // asm 0x409460-0x409467 (cmp al,1)
         && RGE_Action_List__get_action(this->actions)->vfptr->get_target_obj(
-               RGE_Action_List__get_action(this->actions)) == (RGE_Static_Object_idb *)obj  // asm 0x40947C (slot +0x50)
+               RGE_Action_List__get_action(this->actions)) == (RGE_Static_Object *)obj  // asm 0x40947C (slot +0x50)
         && RGE_Action_List__get_action(this->actions)->vfptr->type(
                RGE_Action_List__get_action(this->actions)) == RGE_ACTION_TYPE_ATTACK2   // asm 0x409492 (slot +0x18; cmp ax,9)
         && RGE_Action_List__get_action(this->actions)->vfptr->work(
-               RGE_Action_List__get_action(this->actions), (RGE_Static_Object_idb*)obj, x, y, z))   // asm 0x4094B6 (slot +0x34)
+               RGE_Action_List__get_action(this->actions), (RGE_Static_Object*)obj, x, y, z))   // asm 0x4094B6 (slot +0x34)
     {
         RGE_Action* action = RGE_Action_List__get_action(this->actions);   // asm 0x4094C3
         __int16 action_type = action->vfptr->type(action);          // asm 0x4094DA (slot +0x18)
@@ -1405,7 +1405,7 @@ void RGE_Action_Object::work2(RGE_Static_Object* obj, float x, float y, float z,
         if (task)                                                   // asm 0x40950B-0x40950D
         {
             RGE_Action* action = this->actions->vfptr->create_task_action(   // asm 0x40952D (slot +0x8; IR#3 form)
-                this->actions, task, (RGE_Static_Object_idb*)obj, x, y, z, gather_flag);
+                this->actions, task, (RGE_Static_Object*)obj, x, y, z, gather_flag);
             if (action)
             {
                 if (this->master_obj->object_group == 1            // asm 0x40953D (word @+0x1E; Herd Animal)

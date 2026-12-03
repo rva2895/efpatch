@@ -67,7 +67,7 @@ void __fastcall RGE_Action_Bird__first_in_stack_new(
 {
     if (first_time)                                               // asm 0x402B79
     {
-        this_->obj->vfptr->teleport(this_->obj, this_->obj->world_x, this_->obj->world_y, 9.0f);   // asm 0x402B7B-0x402B91 (slot 42 = +0xA8 = 168; push 9.0/y/x = the (x, y, z=9.0f) identity order; the double return discarded = the original's fstp st)
+        this_->obj->teleport( this_->obj->world_x, this_->obj->world_y, 9.0f);   // asm 0x402B7B-0x402B91 (slot 42 = +0xA8 = 168; push 9.0/y/x = the (x, y, z=9.0f) identity order; the double return discarded = the original's fstp st)
         this_->vfptr->set_state(this_, RGE_ACTION_STATE_SEARCH);  // asm 0x402B9B (3 = Search)
         return;                                                   // asm 0x402B9F
     }
@@ -99,7 +99,7 @@ void __fastcall RGE_Action_Bird__set_state_new(
         this_->timer = (float)(10 * rand_internal() / RAND_MAX_INTERNAL + 5);   // asm 0x402C1C-0x402C46 (call _rand; the magic-imul 80010003h/sar 0Eh; lea +5; fild/fstp timer @+0x2C - the int chain, the single float store)
         if (this_->task->move_sprite)                             // asm 0x402C49 ([edx+34h])
         {
-            this_->obj->vfptr->new_sprite(this_->obj, this_->task->move_sprite);   // asm 0x402C56 (slot 44 = +0xB0 = 176 decimal)
+            this_->obj->new_sprite( this_->task->move_sprite);   // asm 0x402C56 (slot 44 = +0xB0 = 176 decimal)
             return;                                               // asm 0x402C19
         }
     }
@@ -108,7 +108,7 @@ void __fastcall RGE_Action_Bird__set_state_new(
         this_->timer = (float)(10 * rand_internal() / RAND_MAX_INTERNAL + 5);   // asm 0x402BD7-0x402BFD
         if (this_->task->work_sprite)                             // asm 0x402C04 ([edx+38h])
         {
-            this_->obj->vfptr->new_sprite(this_->obj, this_->task->work_sprite);   // asm 0x402C11
+            this_->obj->new_sprite( this_->task->work_sprite);   // asm 0x402C11
             return;                                               // asm 0x402C5E
         }
     }
@@ -118,8 +118,8 @@ void __fastcall RGE_Action_Bird__set_state_new(
         return;                                                   // asm 0x402BD4
     }
     // THE SPRITE-LESS FALLBACK (both sprite-null arms join here)
-    RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object_idb*)this_->obj);   // asm 0x402C6C (slot 1 = +0x4)
-    this_->obj->vfptr->new_sprite(this_->obj, base_sprite);       // asm 0x402C73 (slot 44)
+    RGE_Sprite* base_sprite = this_->obj->master_obj->vfptr->get_sprite(this_->obj->master_obj, (RGE_Static_Object*)this_->obj);   // asm 0x402C6C (slot 1 = +0x4)
+    this_->obj->new_sprite( base_sprite);       // asm 0x402C73 (slot 44)
 }
 
 // Replacement for RGE_Action_Bird::update. Original: @ 0x00402C80.

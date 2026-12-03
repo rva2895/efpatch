@@ -24,19 +24,17 @@
 //   disqualified on the measured free routing; the = delete tripwire
 //   is measured inert; the private-undefined form fires C2248).
 //
-// THE INCLUDE POSITION (the name swap, sec. 3b - THE INVERTED ORDER,
-// owner-approved 2026-11-28): the by-value member ei (LOS_ExploreInfo,
+// THE INCLUDE POSITION (the CONVERSION GUARDS, sec. 3b as amended,
+// owner-approved 2026-12-04): the by-value member ei (LOS_ExploreInfo,
 // 36 B @+0x90) requires the idb definitions FIRST, so stdafx.h orders:
-//     #define RGE_Static_Object RGE_Static_Object_idb   // retire the struct
-//     #include "src\idb\idb_types.h"                    // regen output renamed
-//     #undef RGE_Static_Object
+//     class RGE_Static_Object;                          // forward declaration
+//     #define RGE_Static_Object_CONVERTED               // select the twin branch
+//     #include "src\idb\idb_types.h"                    // the struct lands as RGE_Static_Object
 //     #include "src\engine\object\RGE_Static_Object.h"  // this header
 //     #include "src\idb\idb_functions.h"                // prototypes see the class
-// The idb struct survives as RGE_Static_Object_idb (alive in the decode
-// references, dead in the build); token-safe: RGE_Static_ObjectVtbl /
-// RGE_Static_Object__method / RGE_Static_Object_RGE_Static_Object are
-// distinct preprocessor tokens. This header needs NO forward declarations
-// - every type it names resolves from idb_types.h (included above it).
+// The idb struct survives as RGE_Static_Object (alive ONLY in the
+// 15.7 type-identity asserts below); the idb_functions.h constants and the
+// Vtbl params resolve to the CLASS - zero boundary casts.
 // The static_asserts below are the layout gate compiled into every TU.
 // ============================================================================
 
@@ -564,16 +562,6 @@ public:
     void draw_frame_3d_cube_front(TDrawArea* render_area, __int16 x, __int16 y);
     void capture_frame_3d_square(TDrawArea* render_area, __int16 x, __int16 y);
     RGE_Static_Object* find_closest_resource(RGE_Static_Object *target_obj, int range);
-
-    // ---- THE MIXED-PHASE BRIDGE (owner-approved 2026-11-28): the idb vtbl
-    // structs compile under the RGE_Static_Object_idb rename, so their
-    // RGE_Static_Object positions take the renamed struct; this conversion
-    // lets the UNCONVERTED code keep passing this class at those positions
-    // without per-site casts. Layout-identical (the class mirrors the struct
-    // byte-for-byte - the layout gate below), so the conversion is a no-op
-    // reinterpretation. The reverse direction (an _idb-typed RESULT into a
-    // class-typed slot) stays an explicit cast at the site.
-    operator RGE_Static_Object_idb*(void) { return reinterpret_cast<RGE_Static_Object_idb*>(this); }
 
     // ---- the members (the IDB declaration order; ALL PUBLIC per the
     // mixed phase) ----
