@@ -1261,76 +1261,12 @@ __declspec(naked) void on_set_positioning()
 }
 */
 
-void __fastcall TRIBE_Building_Object__findUnitsUnderGate_new(TRIBE_Building_Object* obj, DWORD dummy, int* units, int* numberUnits, int maxNumberUnits, int* numberAlliedUnits)
-{
-    UNREFERENCED_PARAMETER(dummy);
-
-    int* const ignoreList_4 = (int* const)0x0077FBB0;
-
-    int collisions;
-    ObsRecord* ob_recs[20];
-
-    ignoreList_4[0] = obj->id;
-    ignoreList_4[1] = obj->linked_child[0]->id;
-    ignoreList_4[2] = obj->linked_child[1]->id;
-    (*OBSystem_Land)->vfptr->SetIgnoreList(*OBSystem_Land, 1, ignoreList_4, 3);
-    (*OBSystem_Land)->vfptr->SetBufferRadius(
-        *OBSystem_Land,
-        1,
-        0.4f);
-    (*OBSystem_Land)->vfptr->CheckForCollisions(
-        *OBSystem_Land,
-        (obj->linked_child[0]->world_x),
-        (obj->linked_child[0]->world_y),
-        (obj->linked_child[1]->world_x),
-        (obj->linked_child[1]->world_y),
-        16,
-        &collisions,
-        ob_recs,
-        20,
-        -2,
-        0,
-        0);
-    *numberUnits = 0;
-    *numberAlliedUnits = 0;
-    if (collisions > 0)
-    {
-        if (obj->id == 103138)
-        {
-            char s[0x100];
-            s[0] = '\0';
-            for (int i = 0; i < collisions; i++)
-            {
-                sprintf(s + strlen(s), "%d, ", ob_recs[i]->Object->id);
-            }
-
-            chat("Found %d units: %s", collisions, s);
-
-        }
-
-        for (int i = 0; i < collisions; i++)
-        {
-            if (*numberUnits >= maxNumberUnits)
-                break;
-            RGE_Static_Object* obj = (RGE_Static_Object *)ob_recs[i]->Object;
-            if (obj
-                && obj->master_obj->object_group != 6
-                && obj->master_obj->object_group != 18
-                && obj->master_obj->object_group != 8
-                && obj->master_obj->object_group != 10
-                && obj->master_obj->object_group != 9
-                && (obj->maximumSpeed() >= 0.0000001f || obj->owner->id))
-            {
-                units[*numberUnits] = obj->id;
-                ++*numberUnits;
-                if (obj->owner->vfptr->isAlly(obj->owner, obj->owner->id) == 1)
-                    ++*numberAlliedUnits;
-            }
-        }
-    }
-    (*OBSystem_Land)->vfptr->SetBufferRadius(*OBSystem_Land, 0, 0.0f);
-}
-
+// tombstoned 2026-12-03: the temp testing replacement SUPERSEDED by the
+// faithful transcription in src/engine/object/TRIBE_Building_Object.cpp
+// (TRIBE_Building_Object__findUnitsUnderGate_new - the asm-faithful
+// decode; the test version carried the different isAlly semantics and
+// the 20-entry results buffer vs the vanilla 10). The installer hook
+// was already retired.
 void __cdecl setTestHook_atexit()
 {
     free(log_int_s);

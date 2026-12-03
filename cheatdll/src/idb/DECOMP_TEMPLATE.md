@@ -377,6 +377,53 @@ COMPANION GATES (the same session's incidents, owner-directed):
    and diffed - a branch whose TARGET block differs from the original's
    = a control-flow transcription bug, fixed before the WRITTEN status,
    the in-game test, or any "static analysis exhausted" claim.
+   THE CONTROL-FLOW GATE ARTIFACT FORMAT (owner-directed 2026-12-03, the
+   build_new completion-boundary desync - THIS AMENDMENT SUPERSEDES THE
+   PROSE FORM ABOVE, which failed three times: the tables were ASSERTED
+   (a row count in a comment), the emission diff checked jump TARGETS
+   only, and the truth-table check stopped at the NaN row - the same
+   misreading survived every pass because each pass read the code with
+   the transcription's own mental model. THE GATE IS A MECHANICAL TABLE
+   THAT CANNOT BE SATISFIED BY NARRATIVE):
+   (1) THE ROW FORMAT - five columns per conditional branch in the asm
+       range, filled from the .lst ONLY: site | compared operands WITH
+       THE OPERAND SOURCE (the exact register/storage each operand
+       reads, and whether it is the PRE-STORE or POST-STORE value - the
+       fst-does-not-pop class: 0x5565B1's `fst [esi+230h]` stores the
+       sum without popping, so the fcompp at 0x5565C8 compares the
+       UNROUNDED st0; a compare against the field re-reads the ROUNDED
+       value) | sense (the jcc + the flag-test mask) | taken target |
+       fall-through target.
+   (2) THE COMPLETE TRUTH TABLE per branch - EVERY input row (the float
+       compares: less / EQUAL / greater / NaN - THE EQUALITY ROW IS
+       MANDATORY; the compounds: the 2^N rows), each row showing the
+       asm's taken/fall path AND the written predicate evaluated on the
+       same inputs. A row where they differ = the defect, fixed BEFORE
+       the write. The row-by-row evaluation is MECHANICAL - the
+       mismatch is a visible value, not a judgment call (the
+       self-verification blind spot: the reading that confirms the
+       transcription is the same reading that produced it).
+   (3) THE ACCOUNTING, stated numerically in the artifact: the
+       conditional-branch count in the asm range = the table row count
+       = the emitted conditional-jcc count in the /Fa. A mismatch = a
+       missed branch or an invented branch.
+   (4) THE POST-WRITE RE-DERIVATION keyed to the same table: each row
+       maps to the emitted jcc with the same partition (the jcc FORM
+       and the flag semantics - ja/jb/jae/jbe vs the x87 C0/C3 masks
+       - and the operand source: the emission must consume the same
+       pre-/post-store operand, e.g. the comisd BEFORE the cvtpd2ps
+       store = the unrounded operand). A target-only diff is NOT the
+       gate.
+   THE RECORDED CATCHES the table produces (the four classes, one per
+   column/row type): the inverted predicate (the setup_new build-pts
+   OR-chain - the sense column), the boundary row (the build_new `>`
+   vs `>=`: the equality row completes in the asm - sum == required ->
+   C0 clear -> the fall -> set_object_state(2) + 1; the shipped `>` on
+   the ROUNDED field returned 0 - the equality row + the operand-source
+   column), the swapped bodies (the target column), the condition on
+   the wrong base (the operand-source column). The tables + the truth
+   tables go IN the review artifact - assertions do not satisfy the
+   gate; the ARTIFACT FORMAT check is part of every post-write sweep.
 
 ## Hard constraints (do not violate)
 1. The function's external signature is FIXED: use the prototype given below

@@ -303600,7 +303600,7 @@ int __thiscall TRIBE_Building_Object::setup(TRIBE_Building_Object *this, TRIBE_M
   v31 = this->world_y;
   v20 = this->master_obj;
   this->last_garrison_time = 0;
-  this->gbg_building_unknown_4 = 0;
+  this->building_regen_accumulator = 0.0;
   TRIBE_World::check_destructables(v19->world, v19->id, v20->id, v18, v31, 0);
   tobja = tobj->linked_id;
   v21 = tobj->linked_x;
@@ -303784,7 +303784,7 @@ int __thiscall TRIBE_Building_Object::setup_read(TRIBE_Building_Object *this, in
     }
   }
   rge_read(v3, &this->snow_flag, 1u);
-  rge_read(v3, &this->gbg_building_unknown_4, 4u);
+  rge_read(v3, &this->building_regen_accumulator, 4u);
   return 1;
 }
 
@@ -304327,7 +304327,7 @@ void __thiscall TRIBE_Building_Object::rehook(TRIBE_Building_Object *this)
     {
       this->linked_owner = (TRIBE_Building_Object *)RGE_Static_Object::get_object_pointer(
                                                       (RGE_Static_Object *)this,
-                                                      (int)&v2[-1].gbg_building_unknown_4 + 3);
+                                                      (int)&v2[-1].building_regen_accumulator + 3);
       if ( this->master_obj->object_group != 8 )
         RGE_Doppleganger_Creator::remove_doppleganger_check(
           this->owner->doppleganger_creator,
@@ -304340,7 +304340,7 @@ void __thiscall TRIBE_Building_Object::rehook(TRIBE_Building_Object *this)
       if ( *v3 )
         *v3 = (TRIBE_Building_Object *)RGE_Static_Object::get_object_pointer(
                                          (RGE_Static_Object *)this,
-                                         (int)&(*v3)[-1].gbg_building_unknown_4 + 3);
+                                         (int)&(*v3)[-1].building_regen_accumulator + 3);
       ++v3;
       --v4;
     }
@@ -304402,20 +304402,20 @@ void __thiscall TRIBE_Building_Object::gbg_do_regenerate(TRIBE_Building_Object *
       v3 = this->master_obj;
       if ( (double)v3->hp > this->hp )
       {
-        v4 = v2->world->world_time_delta_seconds + *(float *)&this->gbg_building_unknown_4;
-        *(float *)&this->gbg_building_unknown_4 = v4;
+        v4 = v2->world->world_time_delta_seconds + this->building_regen_accumulator;
+        this->building_regen_accumulator = v4;
         v5 = v2->attributes + 47;
         if ( v4 >= *v5 )
         {
           while ( 1 )
           {
-            *(float *)&this->gbg_building_unknown_4 = *(float *)&this->gbg_building_unknown_4 - *v5;
+            this->building_regen_accumulator = this->building_regen_accumulator - *v5;
             v6 = this->hp + 1.0;
             this->hp = v6;
             if ( v6 >= (double)v3->hp )
               break;
             v5 = v2->attributes + 47;
-            if ( *(float *)&this->gbg_building_unknown_4 < (double)*v5 )
+            if ( this->building_regen_accumulator < (double)*v5 )
               return;
           }
           this->hp = (float)v3->hp;
@@ -304917,7 +304917,7 @@ void __thiscall TRIBE_Building_Object::save(TRIBE_Building_Object *this, int out
   rge_write(v2, &this->building_terrain_type, 1u);
   rge_write(v2, &this->semi_asleep, 1u);
   rge_write(v2, &this->snow_flag, 1u);
-  rge_write(v2, &this->gbg_building_unknown_4, 4u);
+  rge_write(v2, &this->building_regen_accumulator, 4u);
 }
 // 555B91: conditional instruction was optimized away because of 'bx.2>=1'
 

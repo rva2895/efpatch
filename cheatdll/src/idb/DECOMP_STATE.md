@@ -10288,6 +10288,122 @@ comment resolved (the IDB names fixed)."
   cvttsd2si in both explore/unexplore. GATES: the /Fa jump diff x11
   all-MATCH; the width diff x11 PASS; the scan 0 external; defs/refs
   2/2 x11. IN-GAME owed.
+- MID BAND WRITTEN + GATED (owner-approved; BD12, the installer 43 -> 54,
+  efpatch.dll 800,256): 11 hooks 125-277 B (heal2/heal_other/rehook/
+  gbg_is_regenerating_bldg/solidify/work_status/copy_obj/research_tech/
+  getTradeAmount/change_terrain/connect). THREE COLLISION DISPOSITIONS:
+  gbg_is_regenerating_bldg = VERBATIM ADOPTED from sleepingobjects.cpp
+  (the live version-gated reimplementation; the <9 switch = the vanilla
+  26-id chain 1:1 + HARBOR_ID_COMPLETE 7353 = the flagged delta; the
+  handler tombstoned, the hook retired); solidify = // MAP_SIZE
+  (mapsize.cpp:1789 retired); change_terrain = // FARM_DEAD (the {8,31}
+  skip set + 228, terrain_gen.cpp:269 retired). LOAD-BEARING: the
+  rehook = the ENCODED linked-id rebind (id-1 via get_object_pointer,
+  the setup_read counterpart); work_status = the __int16* out-params +
+  the 103/102 action types + the computerPlayer gate; copy_obj = THE
+  SOURCE MASTER param (:3941), rand/srand_internal, the snow swap at
+  order 0x4B; getTradeAmount = the trade formula (the dx half m32-
+  stored, the dy half 53-bit - the asymmetric squares per k-2; the
+  precise bracket - the rule-(j) scan caught the subss fold);
+  change_terrain = the prog_mode-7/Farm gate + the viewer-27 hiding +
+  the visibility/map-flag DEFER (building_terrain_type @612); connect =
+  the facet tree (1/0/3/4/default 2 - the asm authoritative), the
+  set_angle slot 222, the recursive others_connect; research_tech =
+  operator_new_internal(72 = the walked Make_Tech sizeof) + the M11
+  fold. GATES: the /Fa jump diff x11 all-MATCH; the width diff x11
+  critical=0; the scan 1 in-range per range = the own hooks; defs/refs
+  2/2 x11. IN-GAME owed. THE OWNER CORRECTION: the base RGE_Static_
+  Object family IS CONVERTED - the List element took the idb->class
+  boundary cast + the named virtuals (exit_obj/destroy_obj).
 - OWNER DIRECTIVE (2026-12-02): long double casts are NEVER used -
   useless (the BD11 radius sums folded identically; the precise bracket
   is the mechanism). Template rule (l) landed.
+- OWNER DIRECTIVE (2026-12-03, the build_new desync post-mortem): the
+  control-flow gate was ASSERTED, not built - the BD13 presentation
+  carried row-count one-liners, the emission diff checked targets, and
+  the truth-table check stopped at the NaN row; the equality row +
+  operand source (the unrounded st0 behind the non-popping fst) slipped
+  through, the desync the owner caught in-game. TEMPLATE AMENDED: the
+  control-flow gate is now a MECHANICAL ARTIFACT (the
+  ARTIFACT FORMAT block in DECOMP_TEMPLATE.md): the 5-column rows (site/
+  operands+operand-source/sense/target/fall-through) from the .lst, the
+  COMPLETE truth table per branch (the equality row mandatory), the
+  numeric accounting (the asm branches = the table rows = the emitted
+  jccs), and the post-write re-derivation keyed to the same rows (the
+  jcc form + the flag semantics + the operand source). Assertions do
+  not satisfy the gate. ALSO: the unapproved DIAG harness on build_new
+  REMOVED (the DIAG is owner-requested only - the protocol breach
+  acknowledged). build_new FIXED (the >= on the unrounded sum) and
+  re-gated (efpatch.dll 801,280).
+- The remainder (7): set_terrain (431 - the .c + the asm decoded, the
+  switch byte_557EB8/jpt_557DCE + dbl_656B88 = 0.001 pending the table
+  comparison), cancel_desolid_buildings_under_building (403 - decoded),
+  findUnitsUnderGate (387 - decoded: the ignoreList_4/unit globals, the
+  OBSystem slots 21/23/19, the isAlly gate, the group skip set {6,18,8,
+  10,9}), updateGate (389 - decoded: open_close_id, mFirstUpdate, the
+  position slot 171 endpoints, the openGate/closeGate player slots
+  86/85, mCloseTimer 0.5 init + the world_time_delta drain), set_object
+  _state (1956), update (2015), get_unload_position (5205).
+- SESSION CLOSE (2026-12-03): THE BUILDING RUNTIME 73/76 - the installer
+  73/73/0, efpatch.dll 803,328. SHIPPED THIS SESSION: setup_read (BD9),
+  the draw trio (BD10), the small band x11 (BD11), the mid band x11
+  (BD12), the regen/unload/build/death band x4 (BD13), the gate/terrain
+  quartet x4 (BD14) = 31 hooks. ALL IN-GAME CLEAN except:
+  cancel_desolid_buildings_under_building_new DESYNCS (the
+  owner-reported bisect - the top of the next session's queue). THE
+  SESSION'S PROTOCOL LANDINGS: (1) the control-flow gate AMENDED to the
+  mechanical artifact format (the 5-column rows, the complete truth
+  tables with the mandatory equality row, the numeric accounting, the
+  post-write re-derivation keyed to the rows - the assertions do not
+  satisfy the gate; the build_new completion-boundary desync = the
+  founding catch); (2) long double casts NEVER (the template rule (l));
+  (3) the stream_width_diff.ps1 amendments (the reg-alias + the
+  invalidate-first + the push-comment form; the controls 20/20 + 35/35);
+  (4) VSLANG=1033 + the quoted set for the English diagnostics (the
+  unquoted set's trailing space silently failed the override); (5) the
+  owned-storage ruling: ignoreList_4/units = the sole accessors, the
+  storage ours (the locals in the owned functions - NOT the
+  pointer-to-slot, NOT the game .data); (6) the test.cpp temp handler
+  for findUnitsUnderGate TOMBSTONED (the different isAlly semantics +
+  the 20-entry buffer vs the vanilla 10 - do not bake).
+- NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the
+  Building runtime tier 73/76 (TRIBE_Building_Object.cpp; the installer
+  73/73/0, efpatch.dll 803,328). IMMEDIATE WORK:
+  TRIBE_Building_Object__cancel_desolid_buildings_under_building_new
+  DESYNCS (the owner-reported bisect - the strict instruction-level
+  re-verification of cancel_desolid_new alone against
+  [0x558100,0x558293), lst :574396/:574566, treating every prior pass
+  as suspect per the desync report semantics). THE SUSPECTS TO CHECK
+  (the decode banked in the BD14 entry; the strict re-walk decides):
+  the RGE_Tile.Object_List member type (the .c derefs [tile+20] as the
+  ARRAY BASE directly - verify the idb member type at write time; if
+  the idb types it as a struct pointer, the walk differs); the +-5
+  margins and the ftol order on the four corners; the dx/dy asymmetry
+  (dx = the unrounded st0, dy = the m32-stored var_18 - the rule-(e)
+  split applied); the SQUARE-RADIUS overlap (the same rx_sum both axes
+  - the .c's v21 reuse - verify the asm's second fcomp operand is
+  var_C and NOT a ry_sum slot); the X87_LT_NAN macro rows vs the asm's
+  test ah,1/jz forms; the loop bounds (the row_ptr walk += 4, the tile
+  stride += 32, the count decrements). ALSO IN THE QUEUE:
+  set_object_state (1956), update (2015, the expl2 bake retired),
+  get_unload_position (5205 - the .c + the asm read, the decode state
+  banked in the BD14 entry). PROTOCOL: the approval gate before every
+  write; the control-flow gate = the MECHANICAL ARTIFACT (the amended
+  ARTIFACT FORMAT block - the tables + the truth tables + the
+  accounting IN the artifact, the assertions do not satisfy); the
+  width diffs + the /Fa censuses + the LINK gate per batch; VSLANG=1033
+  + the quoted set for the English diagnostics; the owned-storage
+  ruling (ignoreList_4/units = the locals); long double casts NEVER;
+  the DIAG harness owner-requested only. CARRIED: the store_read script
+  limitations (the minus/no-disp forms + the [reg+reg+disp] forms
+  invisible - the manual verification disposition); the fit_to_rect
+  ABI (the cpp-local constant @0x6067E0, the __fastcall 8-arg form -
+  the no-idb-proto adjudication complete, the .c's signature matches
+  the asm)."
+- The mid-band decode states BANKED (the asm + the .c read, the write
+  after the BD13 re-gate): the four BD14 candidates (set_terrain/
+  cancel_desolid/findUnitsUnderGate/updateGate) are decode-complete.
+  gbg_do_regenerate DECODE-COMPLETE (the building_regen_accumulator
+  float; the IR resolved by the owner's IDB correction).

@@ -9931,7 +9931,7 @@ struct TRIBE_Building_Object
   unsigned __int8 culture;
   unsigned __int8 built;
   int DoppleInstalled;
-  int gbg_building_unknown_4;
+  float building_regen_accumulator;
 };
 #pragma pack(pop)
 

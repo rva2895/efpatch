@@ -888,7 +888,14 @@ void setMiscBugfixHooks(int ver)
         setHook((void*)0x0041AAFE, targeting_classes_sort_buildings);
 
         //construction cancel obstruction error
-        setHook((void*)0x00556511, construction_cancel_desolid_fix);
+        // retired 2026-12-03: baked into the owned
+        // TRIBE_Building_Object__build_new (the
+        // // CONSTRUCTION_CANCEL_DESOLID_FIX block - the version-gated
+        // UNIT_EXTRA-guarded cancel_desolid with the shared
+        // cancel_exception_obj marker; after hooking the build entry this
+        // mid-function setHook is dead code, the target 0x00556511 inside
+        // its range).
+        //setHook((void*)0x00556511, construction_cancel_desolid_fix);
         setHookCall((void*)0x0055824D, TRIBE_Building_Object__cancel_build_exception);
     }
 
