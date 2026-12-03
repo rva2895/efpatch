@@ -896,7 +896,11 @@ void setMiscBugfixHooks(int ver)
         // mid-function setHook is dead code, the target 0x00556511 inside
         // its range).
         //setHook((void*)0x00556511, construction_cancel_desolid_fix);
-        setHookCall((void*)0x0055824D, TRIBE_Building_Object__cancel_build_exception);
+        // retired 2026-12-03: baked into TRIBE_Building_Object__cancel_desolid_
+        // buildings_under_building_new (the call-redirect folded - the owned
+        // body calls the :727 guard at the 0x55824D site; the marker armed by
+        // build_new's CONSTRUCTION_CANCEL_DESOLID_FIX block).
+        //setHookCall((void*)0x0055824D, TRIBE_Building_Object__cancel_build_exception);
     }
 
     //rec header fix

@@ -6,6 +6,7 @@
 
 extern int current_loaded_version;      // dataload.cpp:14 (the adopted handler's DAT-version gate)
 extern TRIBE_Building_Object *cancel_exception_obj;   // miscbugfix.cpp:693 (the CONSTRUCTION_CANCEL_DESOLID_FIX shared marker - the cancel_build_exception hook reads it)
+extern void __fastcall TRIBE_Building_Object__cancel_build_exception(TRIBE_Building_Object *obj);   // miscbugfix.cpp:727 (the 0x55824D call-redirect target - the cancel_build guard)
 
 // .rdata vftable of TRIBE_Building_Object (lst :994974)
 static TRIBE_Building_ObjectVtbl* const rge_tribe_building_object_vftable =
@@ -3365,29 +3366,49 @@ void __fastcall TRIBE_Building_Object__set_terrain_new(
 // retn 0. The construction-footprint cancel: the rect = the footprint
 // +-5 tiles clamped to the map (x1 = ftol(world_x - radius_x) - 5, y1 =
 // ftol(world_y - radius_y) - 5, x2 = ftol(radius_x + world_x) + 5, y2 =
-// ftol(radius_y + world_y) + 5); the tile walk: the tile count @+13 !=
-// 0 -> the Object_List @20 walk: the object's master_type == 80 && the
-// object's desolid_flag @565 != 0 -> the overlap test |dx| < rx_sum &&
-// |dy| < rx_sum (THE SAME SUM BOTH AXES - this.master.radius_x +
-// obj.master.radius_x, the .c's `v15 < v21 && v18 < (double)v21` - the
-// var_C reuse faithful) -> cancel_build(obj) (OWNED, routes; ecx = the
-// object). THE FLOAT COMPARES = the X87_LT_NAN class (the C0 = {<, NaN}
-// tests: the |dx|/|dy| negations skip on the NOT-less; the overlap
-// tests fall through on the {<, NaN} = the overlap continues - the
-// macros reproduce).
-// GATE TABLE: the 14 rows in the review artifact. JOIN-INBOUND:
-// loc_558174 x2, loc_55817A x1+fall, loc_558185 x1, loc_55818C x1+fall,
-// loc_5581A2 x2 (the row loop), loc_5581BE x2 (the col loop),
-// loc_5581D3 x2, loc_558252 x3, loc_558264 x1, loc_558272 x1+jnz - 1:1.
-// EXITS: 1 physical.
+// ftol(radius_y + world_y) + 5 - the 53-bit differences feed the ftols,
+// the precise bracket per rules (f)/(k)); the tile walk: the tile count
+// @+13 != 0 -> the Object_List @20 walk: the object's master_type == 80
+// && the object's desolid_flag @565 != 0 -> the overlap test |dx| <
+// rx_sum && |dy| < rx_sum (THE SAME SUM BOTH AXES - this.master.radius_x
+// + obj.master.radius_x, the asm's var_C reuse at 0x558233/0x558242,
+// radius_y never read) -> cancel_build(obj) (OWNED, routes; ecx = the
+// object). THE FLOAT COMPARES = the X87_LT_NAN class (test ah,1 = the
+// C0-only {<, NaN} mask at 0x558204/217/239/248; the |dx|/|dy|
+// negations skip on the NOT-less; the overlap tests proceed on
+// {<, NaN} - a NaN delta cancels).
+// DESYNC FIX 2026-12-03 (the strict re-walk vs [0x558100,0x558293)):
+// (1) D1 - the shipped body indexed map_row_offset[row] with a FIXED
+// row (the dead row_ptr/col_left locals were the transcription tell):
+// row y1 was re-scanned row_left times and rows y1+1..y2 NEVER scanned.
+// The fix advances the row index - the asm's var_14 += 4 walk
+// (0x558272-7E) and the .c's `v19 = &v8[v3]` + `++v19` agree.
+// (2) D2 - the corner ftols consumed subss/addss-rounded differences
+// (the rule-(f) class, the check_placement FIX #6 sibling); the bracket
+// + the explicit (double) operands restore the 53-bit feeds
+// (0x55810C-50).
+// (3) D3 - the 0x55824D CALL-REDIRECT baked (miscbugfix.cpp:899
+// setHookCall -> the cancel_build_exception guard, :727-731: skip when
+// obj == cancel_exception_obj, the marker armed by build_new's
+// CONSTRUCTION_CANCEL_DESOLID_FIX block) - the pre-fix body called the
+// plain cancel_build, silently reverting the live patch.
+// GATE TABLE: the 16 rows in the review artifact (16 asm conditional
+// branches = 16 rows = the emitted jcc count, the codegen folds
+// decoded per row). JOIN-INBOUND (jmp+fall): loc_558174 1+1,
+// loc_55817A 1+1, loc_558185 1+1, loc_55818C 1+1, loc_5581A2 1+1 (the
+// row loop), loc_5581BE 1+1 (the col loop), loc_5581D3 1+1 (the object
+// loop), loc_558252 4+1 (the type/desolid/dx/dy skips + the call
+// fall), loc_558264 1+1, loc_558272 1+1, loc_55828C 1+1 (the exit) -
+// 1:1. EXITS: 1 physical (loc_55828C).
+#pragma float_control(precise, on, push)
 void __fastcall TRIBE_Building_Object__cancel_desolid_buildings_under_building_new(
     TRIBE_Building_Object *this_, DWORD dummy)
 {
     TRIBE_Master_Building_Object *master = this_->master_obj;          // 0x558109 (@+0x14)
-    int x1 = (int)(this_->world_x - (double)master->radius_x) - 5;     // 0x55810C-22 (fld wx @+0x48; fsub radius_x @+0x3C; ftol; sub 5)
-    int y1 = (int)(this_->world_y - (double)master->radius_y) - 5;     // 0x558117-26 (fld wy @+0x4C; fsub radius_y @+0x40; ftol; sub 5)
-    int x2 = (int)((double)master->radius_x + this_->world_x) + 5;     // 0x55812B-36 (fld radius_x; fadd wx; ftol; add 5)
-    int y2 = (int)((double)master->radius_y + this_->world_y) + 5;     // 0x55813B-50 (fld ry; fadd wy; ftol; add 5)
+    int x1 = (int)((double)this_->world_x - (double)master->radius_x) - 5;     // 0x55810C-22 (fld wx @+0x48; fsub radius_x @+0x3C; ftol; sub 5 - the 53-bit feed)
+    int y1 = (int)((double)this_->world_y - (double)master->radius_y) - 5;     // 0x558117-26 (fld wy @+0x4C; fsub radius_y @+0x40; ftol; sub 5)
+    int x2 = (int)((double)master->radius_x + (double)this_->world_x) + 5;     // 0x55812B-36 (fld radius_x; fadd wx; ftol; add 5)
+    int y2 = (int)((double)master->radius_y + (double)this_->world_y) + 5;     // 0x55813B-50 (fld ry; fadd wy; ftol; add 5)
     RGE_Map *map = this_->owner->world->map;                           // 0x55814D-5B (owner @+0x18; world @+0x8C; map @+0x34)
     if (x1 < 0)                                                        // 0x558153-6C (test ebx; jge keeps)
         x1 = 0;                                                        // 0x55816C
@@ -3399,45 +3420,44 @@ void __fastcall TRIBE_Building_Object__cancel_desolid_buildings_under_building_n
         y2 = map->map_height - 1;                                      // 0x558189
     if (y2 < y1)                                                       // 0x55818C-8E (cmp edi, eax; jg -> the exit)
         return;
-    int row = y1;                                                      // 0x558194-99 (var_14 = &map_row_offset[y1]; the row count = y2 - y1 + 1)
-    RGE_Tile **row_ptr = &map->map_row_offset[row];
-    int row_left = y2 - y1 + 1;
+    int row = y1;                                                      // 0x558194-9A (var_14 = &map_row_offset[y1])
+    int row_left = y2 - y1 + 1;                                        // 0x558194-9E (var_4 = y2 - y1 + 1)
     do
     {
         if (x1 <= x2)                                                  // 0x5581A2-AC (cmp x1, x2; jg -> the row done)
         {
-            int col_left = x2 - x1 + 1;                                // 0x5581B4-B9 (sub; inc)
-            for (int col = x1; col <= x2; ++col)                       // 0x5581BE-6C (ebx = the running tile; += 32 per col)
+            for (int col = x1; col <= x2; ++col)                       // 0x5581BE-6C (the running tile += 32 per col)
             {
-                RGE_Tile *tile = (RGE_Tile *)&map->map_row_offset[row][col];   // 0x5581BE-C4 (esi = [edx] + ebx - the running tile; the stride 32)
+                RGE_Tile *tile = (RGE_Tile *)&map->map_row_offset[row][col];   // 0x5581BE-C4 (*var_14 + ebx - THE ADVANCED ROW; the stride 32)
                 if (tile->TileObject_Count != 0)                       // 0x5581C8-D1 (mov al, [esi+0Dh]; test; jbe -> the col done)
                 {
-                    for (int i = 0; i < tile->TileObject_Count; ++i)   // 0x5581D3-5A (edi vs the count; jl)
+                    for (int i = 0; i < tile->TileObject_Count; ++i)   // 0x5581D3-5A (edi vs the FRESH count 0x558255; jl)
                     {
-                        TRIBE_Building_Object *obj = (TRIBE_Building_Object *)tile->Object_List[i];   // 0x5581D6-92 (the Object_List @20; [eax+edi*4])
+                        TRIBE_Building_Object *obj = (TRIBE_Building_Object *)tile->Object_List[i];   // 0x5581D3-92 ([esi+14h] load + [eax+edi*4] - the RGE_Static_Object** array base, idb_types.h:4211)
                         TRIBE_Master_Building_Object *obj_master = obj->master_obj;   // 0x5581D9 (@+0x14)
                         if (obj_master->master_type == 80              // 0x5581DC-E0 (cmp byte [edx+4], 50h; jnz skips; 80 = BUILDING)
                             && obj->desolid_flag != 0)                 // 0x5581E2-EA (byte @+0x235 = 565; test; jz skips)
                         {
-                            double dx = (double)obj->world_x - (double)this_->world_x;   // 0x5581EC-EF (fld [ecx+48h]; fsub [ebp+48h] - st0, unrounded)
+                            double dx = (double)obj->world_x - (double)this_->world_x;   // 0x5581EC-F0 (fld [ecx+48h]; fsub [ebp+48h] - st0, unrounded)
                             float dy = (float)((double)obj->world_y - (double)this_->world_y);   // 0x5581F2-F8 (fld/fsub; fstp var_18 - the m32 store, rule (e))
                             if (X87_LT_NAN(dx, 0.0))                   // 0x5581FC-209 (fcom zero; test ah,1; jz keeps)
                                 dx = -dx;                              // 0x558209 (fchs)
-                            if (X87_LT_NAN(dy, 0.0f))                  // 0x55820B-22 (fld var_18; fcom zero; test ah,1; jz keeps; fld/fchs/fstp)
+                            if (X87_LT_NAN(dy, 0.0f))                  // 0x55820B-22 (fld var_18; fcomp zero; test ah,1; jz keeps; fld/fchs/fstp)
                                 dy = -dy;
-                            const float rx_sum = (float)((double)this_->master_obj->radius_x   // 0x558226-2F (fld [eax+3Ch]; fadd [edx+3Ch]; fstp var_C)
+                            const float rx_sum = (float)((double)this_->master_obj->radius_x   // 0x558226-2F (mov eax, [ebp+14h] - the PER-OBJECT re-read; fld [eax+3Ch]; fadd [edx+3Ch]; fstp var_C)
                                 + (double)obj_master->radius_x);
-                            if (X87_LT_NAN(dx, rx_sum) && X87_LT_NAN(dy, rx_sum))   // 0x558233-4B (fcomp var_C x2 - THE SAME SUM BOTH AXES per the .c; test ah,1; jz skips)
-                                TRIBE_Building_Object__cancel_build(obj);   // 0x55824D (OWNED, routes; ecx = the object)
+                            if (X87_LT_NAN(dx, rx_sum) && X87_LT_NAN(dy, rx_sum))   // 0x558233-4B (fcomp var_C x2 - THE SAME SLOT both axes; test ah,1; jz skips)
+                                TRIBE_Building_Object__cancel_build_exception(obj);   // 0x55824D - BAKED (miscbugfix.cpp:899 setHookCall redirects this original call site to the :727 guard: obj != cancel_exception_obj -> cancel_build; the marker armed by build_new's CONSTRUCTION_CANCEL_DESOLID_FIX block)
                         }
                     }
                 }
             }
         }
-        ++row_ptr;                                                     // 0x558272-7E (var_14 += 4)
+        ++row;                                                         // 0x558272-7E (var_14 += 4 - THE ROW ADVANCE, the D1 fix)
     }
-    while (--row_left != 0);                                           // 0x558272?? (var_4 -= 1; jnz)
+    while (--row_left != 0);                                           // 0x55827D-86 (var_4 -= 1; jnz)
 }
+#pragma float_control(pop)
 
 // ---------------------------------------------------------------------------
 // findUnitsUnderGate @0x00558520 [0x558520,0x5586A3) 387 B (lst
@@ -3665,7 +3685,7 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x00556F00, TRIBE_Building_Object__spawn_death_obj_new);
     // BD14 batch (2026-12-03): the gate/terrain quartet - 4 functions.
     setHook((void*)0x00557CF0, TRIBE_Building_Object__set_terrain_new);
-    //setHook((void*)0x00558100, TRIBE_Building_Object__cancel_desolid_buildings_under_building_new);
+    setHook((void*)0x00558100, TRIBE_Building_Object__cancel_desolid_buildings_under_building_new);
     setHook((void*)0x00558520, TRIBE_Building_Object__findUnitsUnderGate_new);
     setHook((void*)0x00558390, TRIBE_Building_Object__updateGate_new);
 }
