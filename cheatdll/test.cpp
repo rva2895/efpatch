@@ -1797,6 +1797,12 @@ void setTestHook()
 
 #ifdef EFPATCH_ENABLE_DETERMINISTIC_RANDOM
     setHook((void*)0x004243F5, on_random_game_seed);
+
+    int* const do_fixed_update = (int* const)0x006A35E8;
+    int* const fixed_update_time = (int* const)0x00689540;
+    *do_fixed_update = 1;
+    *fixed_update_time = 50;
+    writeDword(0x005ED43D, 50);
 #endif
 
     efpatch_atexit(setTestHook_atexit);

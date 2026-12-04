@@ -331,7 +331,7 @@ void setHooksCC()
 
     setLOSHooks();
 
-    //setWorldDumpHooks();
+    setWorldDumpHooks();
 
     setRGECommunicationsSpeedHooks();
     setTChatHooks();
