@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Master_Static_Object.h"   // the RGE_MASTER_TYPE registry (the produceWhenKilledBy gate)
 #include "RGE_Action_Types.h"           // the RGE_ACTION_TYPE registry (the work_status/moveTo2 gates)
 
@@ -3753,6 +3754,7 @@ void TRIBE_Combat_Object::work2(RGE_Static_Object* target_obj, float x, float y,
 // dead-store class, overwritten by the next probe when the scan
 // continues).
 // ----------------------------------------------------------------------------
+#pragma float_control(pop)
 void TRIBE_Combat_Object::reposition_artifact()
 {
 
@@ -5146,3 +5148,4 @@ void install_TRIBE_Combat_Object()
     setHook((void*)0x0055B240, TRIBE_Combat_Object_damage_trampoline);
     setHook((void*)0x0055BE20, TRIBE_Combat_Object_attack3_trampoline);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

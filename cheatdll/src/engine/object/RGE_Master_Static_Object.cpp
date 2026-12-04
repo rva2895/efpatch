@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Master_Static_Object.h"
 
 // Baked-in patch helpers (collision audit 2026-11-15):
@@ -1216,10 +1217,10 @@ unsigned __int8 __fastcall RGE_Master_Static_Object__check_placement_new(
     // scan rect = +-8 tiles around the raw position, clamped to the map
     // (asm 0x48E763-0x48E7E7 reuses the scan-rect slots; flt_657DC0 = 8.0f) -
     // not the placement box
-    scan_col0 = (int)(col - 8.0f);
-    scan_row0 = (int)(row - 8.0f);
-    scan_col1 = (int)(col + 8.0f);
-    scan_row1 = (int)(row + 8.0f);
+    scan_col0 = (int)((double)col - 8.0f);   // asm 0x48E763-77 (fld col; fsub flt_657DC0; ftol - the DIRECT 53-bit trunc, no intermediate m32 store)
+    scan_row0 = (int)((double)row - 8.0f);   // asm 0x48E768-72
+    scan_col1 = (int)((double)col + 8.0f);   // asm 0x48E76E-78
+    scan_row1 = (int)((double)row + 8.0f);   // asm 0x48E773-7D
     if (scan_col0 < 0) scan_col0 = 0;
     if (scan_row0 < 0) scan_row0 = 0;
     if (scan_col1 >= map->map_width) scan_col1 = map->map_width - 1;
@@ -1999,3 +2000,4 @@ void install_RGE_Master_Static_Object()
     setHook((void*)0x0048EF40, RGE_Master_Static_Object__get_help_page_new);
     setHook((void*)0x0048EF50, RGE_Master_Static_Object__calc_base_damage_ability_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

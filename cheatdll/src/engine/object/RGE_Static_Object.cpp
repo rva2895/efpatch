@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include <new>
 #include "harbor.h"                     // HARBOR_ID_COMPLETE (the HARBOR_POWER bake in is_powered)
 
@@ -7107,3 +7108,4 @@ void install_RGE_Static_Object()
     setHook((void*)0x0054CE80, RGE_Static_Object_capture_frame_3d_square_trampoline);
     setHook((void*)0x00550AF0, RGE_Static_Object_find_closest_resource_trampoline);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

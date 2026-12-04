@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Master_Static_Object.h"
 #include "RGE_Action_Types.h"
 
@@ -2116,10 +2117,10 @@ unsigned __int8 RGE_Combat_Object::area_attack(float x, float y, float z, RGE_Co
     if (X87_LE_NAN(range, 0.0f))                                    // asm 0x443EF8-0x443F0A (fcom const_f_zero; test ah,41h; jz -> the continue; the return set {<=0, NaN})
         return 0;                                                   // asm 0x443F0C-0x443F14 (xor al,al)
     float range_sq = range * range;                                 // asm 0x443F17-0x443F1E (fld st/fmul; fstp var_8)
-    int min_x = (int)(x - range) - 2;                               // asm 0x443F22-0x443F39 (__ftol; the -2 margin)
-    int max_x = (int)(range + x) + 2;                               // asm 0x443F2D-0x443F4B (__ftol; the +2)
-    int min_y = (int)(y - range) - 2;                               // asm 0x443F52-0x443F5E
-    int max_y = (int)(range + y) + 2;                               // asm 0x443F61-0x443F66
+    int min_x = (int)((double)x - (double)range) - 2;               // asm 0x443F22-0x443F39 (fld x; fsub st,st(1); __ftol - the DIRECT 53-bit trunc)
+    int max_x = (int)((double)range + (double)x) + 2;               // asm 0x443F2D-0x443F4B (fld st; fadd x; __ftol)
+    int min_y = (int)((double)y - (double)range) - 2;               // asm 0x443F52-0x443F5E (fld y; fsub)
+    int max_y = (int)((double)range + (double)y) + 2;               // asm 0x443F61-0x443F66 (fadd)
     if (min_x < 0)                                                  // asm 0x443F69-0x443F70 (test bp/jge -> keep; the clamp)
         min_x = 0;
     if (max_x > map->map_width)                                     // asm 0x443F7A-0x443F8F (cmp [edx+8]/jle -> keep)
@@ -2934,3 +2935,4 @@ void install_RGE_Combat_Object()
     setHook((void*)0x00445AB0, RGE_Combat_Object_enter_trampoline);
     setHook((void*)0x00444DA0, RGE_Combat_Object_update_trampoline);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

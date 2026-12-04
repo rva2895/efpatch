@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "../object/RGE_Master_Static_Object.h"
 
 // ============================================================================
@@ -302,3 +303,4 @@ void install_RGE_Zone_Map_List()
     setHook((void*)0x00625E80, RGE_Zone_Map_List__get_zone_map_new);
     setHook((void*)0x00625FD0, RGE_Zone_Map_List__get_zone_map2_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

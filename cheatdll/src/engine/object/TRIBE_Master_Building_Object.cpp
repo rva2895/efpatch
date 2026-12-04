@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "TRIBE_Master_Building_Object.h"
 
 // Save-format version gate (definition: casts.cpp:15) — the bldg_heal_rate
@@ -769,10 +770,10 @@ unsigned __int8 __fastcall TRIBE_Master_Building_Object__check_placement_new(
 
     // Scan rectangle +-8.0 tiles (flt_657DC0 = 8.0, lst :987837);
     // __ftol float->int32 + i16 truncation (asm 0x5C7BF5-0x5C7C44).
-    __int16 scan_col0 = (__int16)(int)(col - 8.0f);
-    __int16 scan_row0 = (__int16)(int)(row - 8.0f);
-    __int16 scan_col1 = (__int16)(int)(col + 8.0f);
-    __int16 scan_row1 = (__int16)(int)(row + 8.0f);
+    __int16 scan_col0 = (__int16)(int)((double)col - 8.0f);   // asm 0x5C7BF5-FF (fld col; fsub flt_657DC0; ftol - the DIRECT 53-bit trunc)
+    __int16 scan_row0 = (__int16)(int)((double)row - 8.0f);   // asm 0x5C7C00-0A
+    __int16 scan_col1 = (__int16)(int)((double)col + 8.0f);   // asm 0x5C7C0D-17
+    __int16 scan_row1 = (__int16)(int)((double)row + 8.0f);   // asm 0x5C7C1C-26
     if (scan_col0 < 0)                          // test bx,bx / jge idiom
         scan_col0 = 0;
     if (scan_col1 >= map->map_width)            // movsx di vs [map+8]
@@ -1227,3 +1228,4 @@ void install_TRIBE_Master_Building_Object()
     setHook((void*)0x005C7810, TRIBE_Master_Building_Object__make_new_master_new);
     setHook((void*)0x005C7880, TRIBE_Master_Building_Object__draw_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

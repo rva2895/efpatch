@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Action_Types.h"           // the RGE_ACTION_TYPE registry (the production-queue type gates)
 #include "RGE_Master_Static_Object.h"   // the RGE_MASTER_TYPE registry (the tier gates)
 #include "harbor.h"                     // HARBOR_ID_COMPLETE (the adopted gbg_is_regenerating_bldg body)
@@ -442,10 +443,10 @@ TRIBE_Building_Object::~TRIBE_Building_Object()
         TRIBE_Master_Building_Object* master = (TRIBE_Master_Building_Object *)this->master_obj;   // asm 0x5539F2
         RGE_Map__clear_map_area_reference(               // :1954
             this->owner->world->map,                    // asm 0x553A3F-0x553A47 (world @+0x8C, map @+0x34)
-            (int)(this->world_x - master->radius_x),    // asm 0x5539F6-0x5539FC (radius_x @+0x3C)
-            (int)(this->world_y - master->radius_y),    // asm 0x553A01-0x553A09 (radius_y @+0x40)
-            (int)(master->radius_x + this->world_x - 0.01f),   // asm 0x553A0E-0x553A1C (flt_654978 = float32 0.01)
-            (int)(master->radius_y + this->world_y - 0.01f));  // asm 0x553A21-0x553A31
+            (int)((double)this->world_x - (double)master->radius_x),    // asm 0x5539F6-0x5539FC (radius_x @+0x3C - the DIRECT 53-bit trunc)
+            (int)((double)this->world_y - (double)master->radius_y),    // asm 0x553A01-0x553A09 (radius_y @+0x40)
+            (int)((double)master->radius_x + (double)this->world_x - 0.01f),   // asm 0x553A0E-0x553A1C (flt_654978 = float32 0.01 - widened exactly)
+            (int)((double)master->radius_y + (double)this->world_y - 0.01f));  // asm 0x553A21-0x553A31
     }
     if (this->snow_flag == 1)                           // asm 0x553A50-0x553A57 (byte @+0x23C)
     {
@@ -5327,3 +5328,4 @@ void install_TRIBE_Building_Object()
     setHook((void*)0x00558390, TRIBE_Building_Object_updateGate_trampoline);
     setHook((void*)0x00558810, TRIBE_Building_Object_get_unload_position_trampoline);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

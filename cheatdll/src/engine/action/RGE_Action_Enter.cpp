@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "..\object\RGE_Action_Types.h"
 #include "..\object\RGE_Master_Static_Object.h"
 
@@ -744,3 +745,4 @@ void install_RGE_Action_Enter()
     setHook((void*)0x00403750, RGE_Action_Enter__enter_target_new);
     setHook((void*)0x00403A40, RGE_Action_Enter__calculateTargetPoint_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

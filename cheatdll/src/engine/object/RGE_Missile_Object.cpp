@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Master_Static_Object.h"
 // ============ THE CONVERSION-ERA A/B INFRASTRUCTURE (the Static pilot
 // model, owner rulings 2026-11-28): NO pre-made _orig forms. The coarse ORIG
@@ -607,3 +608,4 @@ void install_RGE_Missile_Object()
     setHook((void*)0x0049C1C0, RGE_Missile_Object_handle_teleport_z_correction_trampoline);
     setHook((void*)0x0049C1F0, RGE_Missile_Object_create_own_master_trampoline);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

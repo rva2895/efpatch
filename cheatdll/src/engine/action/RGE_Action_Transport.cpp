@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "..\object\RGE_Action_Types.h"
 #include "..\object\RGE_Master_Static_Object.h"
 
@@ -392,8 +393,8 @@ int __fastcall RGE_Action_Transport__next_to_drop_off_terrain_new(
         return 1;                                                 // asm loc_40A62B (mov eax, 1)
     RGE_Static_Object* obj = (RGE_Static_Object*)this_->obj;      // asm 0x40A638 (mov esi, [ebp+8]; the derived->ancestor cast)
     RGE_Master_Static_Object* master = obj->master_obj;           // asm 0x40A63B (mov edi, [esi+14h])
-    int col = (int)(obj->world_x - master->radius_x - 2.0);       // asm 0x40A63E-0x40A64F (fld/fsub/fsub flt_6552F4/__ftol - the 53-bit chain then the store)
-    int row = (int)(obj->world_y - master->radius_y - 2.0);       // asm 0x40A652-0x40A65F
+    int col = (int)((double)obj->world_x - (double)master->radius_x - 2.0);       // asm 0x40A63E-0x40A64F (fld/fsub/fsub flt_6552F4/__ftol - the DIRECT 53-bit chain)
+    int row = (int)((double)obj->world_y - (double)master->radius_y - 2.0);       // asm 0x40A652-0x40A65F
     int right = (int)(master->radius_x + obj->world_x + 2.0);     // asm 0x40A664-0x40A677
     int bottom = (int)(obj->world_y + master->radius_y + 2.0);    // asm 0x40A677-0x40A687
     RGE_Map* map = obj->owner->world->map;                        // asm 0x40A68E-0x40A6A4 (owner->world @+0x8C -> map @+0x34)
@@ -444,3 +445,4 @@ void install_RGE_Action_Transport()
     setHook((void*)0x0040A4A0, RGE_Action_Transport__work_new);
     setHook((void*)0x0040A610, RGE_Action_Transport__next_to_drop_off_terrain_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

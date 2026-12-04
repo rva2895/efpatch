@@ -27,6 +27,7 @@
 // the originals carrying stack args (the 2026-11-21 ruling).
 // ----------------------------------------------------------------------------
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 
 // ----------------------------------------------------------------------------
 // currentAction @0x005F4D70 [0x5F4D70,0x5F4D74) - the currentActionValue
@@ -193,3 +194,4 @@ void install_UnitAIModule()
     setHook((void*)0x00422080, UnitAIModule__hasPatrolInformation_new);
     setHook((void*)0x00419210, UnitAIModule__setCurrentAction_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

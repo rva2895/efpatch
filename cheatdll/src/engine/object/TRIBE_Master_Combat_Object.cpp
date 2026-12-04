@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "TRIBE_Master_Combat_Object.h"
 
 // .rdata vftable of TRIBE_Master_Combat_Object
@@ -1034,3 +1035,4 @@ void install_TRIBE_Master_Combat_Object()
     setHook((void*)0x005C9270, TRIBE_Master_Combat_Object__make_new_master_new);
     setHook((void*)0x005C92E0, TRIBE_Master_Combat_Object__check_placement_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end

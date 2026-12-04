@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 #include "RGE_Master_Missile_Object.h"
 
 // .rdata vftable of RGE_Master_Missile_Object
@@ -372,3 +373,4 @@ void install_RGE_Master_Missile_Object()
     setHook((void*)0x0048ABE0, RGE_Master_Missile_Object__small_save_new);
     setHook((void*)0x0048AC10, RGE_Master_Missile_Object__save_new);
 }
+#pragma float_control(pop)                     // the file-wide precise bracket end
