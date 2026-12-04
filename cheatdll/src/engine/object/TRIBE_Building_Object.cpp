@@ -1400,7 +1400,7 @@ int TRIBE_Building_Object::check(TRIBE_Building_Object** checks)
         switch (slot)                                                  // asm 0x555FEF (jmp ds:off_556134[ecx*4] - the 8-case jump table; the ja default = unreachable, slot < 8)
         {
         case 0: cx = x_tile; cy = y_tile - 1; break;                   // asm loc_555FF6
-        case 1: cx = x_tile; cy = y_tile; break;                       // asm loc_555FFD
+        case 1: cx = x_tile; cy = y_tile + 1; break;                   // asm loc_555FFD + loc_556027 (lea ebp,[eax+1] - the SHARED-LABEL +1: the .c's case-1 goto LABEL_12 merge; the shipped form dropped it - the desync fix)
         case 2: cx = x_tile - 1; cy = y_tile; break;                   // asm loc_556001
         case 3: cx = x_tile + 1; cy = y_tile; break;                   // asm loc_556008
         case 4: cx = x_tile - 1; cy = y_tile - 1; break;               // asm loc_55600F
