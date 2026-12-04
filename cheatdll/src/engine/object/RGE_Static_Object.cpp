@@ -5986,481 +5986,481 @@ RGE_Static_Object* RGE_Static_Object::find_closest_resource(RGE_Static_Object *t
 // tail-jmp; never naked, never empty - the nullsub retn widths vary) ============
 // slot 61 -> nullsub_27 @0x00408A30 (retn)
 unsigned __int8 RGE_Static_Object::can_attack()
-{ return rso_nullsub_27(this); }
+{ return 0; }
 
 // slot 64 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::heal(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 66 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::canRepair()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 67 -> nullsub_1 @0x00408FC0 (retn 8)
 void RGE_Static_Object::notify_of_relation(int a1, unsigned __int8 a2)
-{ rso_nullsub_1(this, a1, a2); }
+{ }
 
 // slot 71 -> nullsub_16 @0x00422A70 (retn 14h - FIVE stack dwords; the 5-param
 // amendment per the Action-conversion finding - the 4-param form popped 4 bytes
 // short on every dispatch)
 void RGE_Static_Object::work(RGE_Static_Object * a1, float a2, float a3, float a4, int a5)
-{ rso_nullsub_16(this, a1, a2, a3, a4, a5); }
+{ }
 
 // slot 72 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::stop()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 73 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::set_attack(RGE_Static_Object * a1)
-{ rso_nullsub_14_1(this, a1); }
+{ }
 
 // slot 74 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::play_command_sound()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 75 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::play_move_sound()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 76 -> nullsub_3 @0x0058A170 (retn 4)
 void RGE_Static_Object::new_angle(float a1)
-{ rso_nullsub_3(this, a1); }
+{ }
 
 // slot 81 -> nullsub_36 @0x00405D30 (retn)
 unsigned __int8 RGE_Static_Object::is_moving()
-{ return rso_nullsub_36(this); }
+{ return 0; }
 
 // slot 82 -> nullsub_24 @0x00408A40 (retn)
 RGE_Static_Object * RGE_Static_Object::get_target_obj()
-{ return rso_nullsub_24_2(this); }
+{ return 0; }
 
 // slot 92 -> nullsub_25 @0x00408A80 (retn 4)
 int RGE_Static_Object::inAttackRange(RGE_Static_Object * a1)
-{ return rso_nullsub_25_1(this, a1); }
+{ return 0; }
 
 // slot 96 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::getSpeed()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 97 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::getAngle()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 98 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::maximumSpeed()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 99 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::rateOfFire()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 100 -> nullsub_29 @0x00422AF0 (retn 4)
 double RGE_Static_Object::damageCapability(RGE_Static_Object * a1)
-{ return rso_nullsub_29_1(this, a1); }
+{ return 0.0; }
 
 // slot 101 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::weaponRange()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 102 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::minimumWeaponRange()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 103 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::passableTile(float a1, float a2, int * a3, int a4)
-{ return rso_nullsub_32_1(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 104 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::passableTile2(float a1, float a2)
-{ return rso_nullsub_23_2(this, a1, a2); }
+{ return 0; }
 
 // slot 105 -> nullsub_30 @0x00408AA0 (retn)
 int RGE_Static_Object::currentTargetID()
-{ return rso_nullsub_30(this); }
+{ return -1; }
 
 // slot 106 -> nullsub_30 @0x00408AA0 (retn)
 int RGE_Static_Object::currentTargetID2()
-{ return rso_nullsub_30(this); }
+{ return -1; }
 
 // slot 107 -> nullsub_31 @0x00408AB0 (retn)
 double RGE_Static_Object::currentTargetX()
-{ return rso_nullsub_31(this); }
+{ return -1.0; }
 
 // slot 108 -> nullsub_31 @0x00408AB0 (retn)
 double RGE_Static_Object::currentTargetY()
-{ return rso_nullsub_31(this); }
+{ return -1.0; }
 
 // slot 109 -> nullsub_31 @0x00408AB0 (retn)
 double RGE_Static_Object::currentTargetZ()
-{ return rso_nullsub_31(this); }
+{ return -1.0; }
 
 // slot 110 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setWaitingToMove(unsigned __int8 a1)
-{ rso_nullsub_14_2(this, a1); }
+{ }
 
 // slot 111 -> nullsub_27 @0x00408A30 (retn)
 unsigned __int8 RGE_Static_Object::waitingToMove()
-{ return rso_nullsub_27(this); }
+{ return 0; }
 
 // slot 112 -> nullsub_27 @0x00408A30 (retn)
 unsigned __int8 RGE_Static_Object::actionState()
-{ return rso_nullsub_27(this); }
+{ return 0; }
 
 // slot 113 -> nullsub_12 @0x00408AC0 (retn 4)
 unsigned __int8 RGE_Static_Object::keepGatheringWhenObjectIsOut(int a1)
-{ return rso_nullsub_12(this, a1); }
+{ return 0; }
 
 // slot 114 -> nullsub_5 @0x00408AD0 (retn 4)
 unsigned __int8 RGE_Static_Object::produceWhenKilledBy(int a1)
-{ return rso_nullsub_5(this, a1); }
+{ return 1; }
 
 // slot 115 -> nullsub_10 @0x00408AE0 (retn)
 unsigned __int8 RGE_Static_Object::useSameZoneDropsite()
-{ return rso_nullsub_10(this); }
+{ return 1; }
 
 // slot 117 -> nullsub_27 @0x00408A30 (retn)
 unsigned __int8 RGE_Static_Object::is_idle()
-{ return rso_nullsub_27(this); }
+{ return 0; }
 
 // slot 120 -> nullsub_13 @0x00408AF0 ()
 void RGE_Static_Object::notify(int a1, int a2, int a3, int a4, int a5, int a6)
-{ rso_nullsub_13(this, a1, a2, a3, a4, a5, a6); }
+{ }
 
 // slot 121 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::attack(float a1, float a2, float a3, int a4)
-{ return rso_nullsub_32_2(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 122 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::attack2(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 123 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::moveTo(float a1, float a2, float a3, float a4, int a5, int a6)
-{ return rso_nullsub_15_1(this, a1, a2, a3, a4, a5, a6); }
+{ return 0; }
 
 // slot 124 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::moveTo2(int a1, float a2, int a3)
-{ return rso_nullsub_33_1(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 125 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::moveTo3(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 126 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::moveAwayFrom(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 127 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::hunt(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 128 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::gather(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 129 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::convert(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 130 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::repair(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 131 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::build(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 132 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::trade(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 133 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::explore(int a1, int a2, int a3)
-{ return rso_nullsub_33_2(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 134 -> nullsub_23 @0x00408B00 (retn 8)
 int RGE_Static_Object::enter(int a1, int a2)
-{ return rso_nullsub_23_1(this, a1, a2); }
+{ return 0; }
 
 // slot 135 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::unload(int a1, float a2, float a3, float a4)
-{ return rso_nullsub_32_3(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 136 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::transport(float a1, float a2, float a3, int a4)
-{ return rso_nullsub_32_2(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 137 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::stopAction()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 138 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::pause()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 139 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::canPath(int a1, float a2, float * a3, int a4, int a5, bool a6)
-{ return rso_nullsub_15_2(this, a1, a2, a3, a4, a5, a6); }
+{ return 0; }
 
 // slot 140 -> nullsub_37 @0x00422A90 (retn 24h)
 int RGE_Static_Object::canPath2(XYZPoint a1, float a2, int a3, float * a4, int a5, int a6, bool a7)
-{ return rso_nullsub_37(this, a1, a2, a3, a4, a5, a6, a7); }
+{ return 0; }
 
 // slot 141 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::canQuickPath(int a1, float a2, float * a3)
-{ return rso_nullsub_33_3(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 142 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::canPathWithObstructions(int a1, float a2, float * a3, int a4, int a5, ManagedArray_int_ * a6)
-{ return rso_nullsub_15_3(this, a1, a2, a3, a4, a5, a6); }
+{ return 0; }
 
 // slot 143 -> nullsub_38 @0x00422AA0 (retn 38h)
 int RGE_Static_Object::canPathWithAdditionalPassability(XYZPoint a1, float a2, int a3, float * a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, BPath * a12)
-{ return rso_nullsub_38(this, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12); }
+{ return 0; }
 
 // slot 144 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::findFirstTerrainAlongExceptionPath(int a1, float * a2, float * a3, BPath * a4)
-{ return rso_nullsub_32_4(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 145 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::canLinePath(int a1, int a2, int a3, int a4, float a5, int a6)
-{ return rso_nullsub_15_4(this, a1, a2, a3, a4, a5, a6); }
+{ return 0; }
 
 // slot 146 -> nullsub_22 @0x00408B40 (retn 14h)
 int RGE_Static_Object::canLinePath2(const XYPoint * a1, const XYPoint * a2, float a3, XYPoint * a4, int a5)
-{ return rso_nullsub_22(this, a1, a2, a3, a4, a5); }
+{ return 0; }
 
 // slot 147 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::firstTileAlongLine(const XYPoint * a1, const XYPoint * a2, XYPoint * a3, int a4, int a5, int a6)
-{ return rso_nullsub_15_5(this, a1, a2, a3, a4, a5, a6); }
+{ return 0; }
 
 // slot 148 -> nullsub_27 @0x00408A30 (retn)
 unsigned __int8 RGE_Static_Object::have_action()
-{ return rso_nullsub_27(this); }
+{ return 0; }
 
 // slot 149 -> nullsub_30 @0x00408AA0 (retn)
 int RGE_Static_Object::gameActionType()
-{ return rso_nullsub_30(this); }
+{ return -1; }
 
 // slot 150 -> nullsub_25 @0x00408A80 (retn 4)
 BVector * RGE_Static_Object::userDefinedWaypoint(int a1)
-{ return rso_nullsub_25_2(this, a1); }
+{ return 0; }
 
 // slot 151 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::addUserDefinedWaypoint(float a1, float a2, float a3)
-{ return rso_nullsub_33_4(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 152 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::zeroUserDefinedWaypoints()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 153 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::removeAllUserDefinedWaypoints()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 154 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::numberUserDefinedWaypoints()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 155 -> nullsub_25 @0x00408A80 (retn 4)
 BPath * RGE_Static_Object::getPatrolInformation(int * a1)
-{ return rso_nullsub_25_3(this, a1); }
+{ return 0; }
 
 // slot 156 -> nullsub_39 @0x00422AB0 (retn 0Ch)
 double RGE_Static_Object::distanceToHighestLevelPath(BVector a1)
-{ return rso_nullsub_39(this, a1); }
+{ return 3.4028234663852886e+038; }
 
 // slot 157 -> nullsub_40 @0x00488590 (retn)
 double RGE_Static_Object::distanceToHighestLevelPath2()
-{ return rso_nullsub_40(this); }
+{ return 0.0; }
 
 // slot 158 -> nullsub_33 @0x00408B20 (retn 0Ch)
 BPath * RGE_Static_Object::findAvoidancePath(XYZPoint * a1, float a2, int a3)
-{ return rso_nullsub_33_5(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 159 -> nullsub_34 @0x0057AC00 (retn)
 int RGE_Static_Object::get_action_checksum()
-{ return rso_nullsub_34(this); }
+{ return 0; }
 
 // slot 160 -> nullsub_34 @0x0057AC00 (retn)
 int RGE_Static_Object::get_waypoint_checksum()
-{ return rso_nullsub_34(this); }
+{ return 0; }
 
 // slot 161 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setPatrolMode(unsigned __int8 a1)
-{ rso_nullsub_14_2(this, a1); }
+{ }
 
 // slot 163 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::lock_down()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 164 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::unlock_down()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 165 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::get_locked_down_count()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 172 -> nullsub_24 @0x00408A40 (retn)
 BPathData * RGE_Static_Object::getPathData()
-{ return rso_nullsub_24_3(this); }
+{ return 0; }
 
 // slot 173 -> nullsub_30 @0x00408AA0 (retn)
 int RGE_Static_Object::actionType()
-{ return rso_nullsub_30(this); }
+{ return -1; }
 
 // slot 174 -> nullsub_25 @0x00408A80 (retn 4)
 int RGE_Static_Object::hasActionOfType(int a1)
-{ return rso_nullsub_25_4(this, a1); }
+{ return 0; }
 
 // slot 175 -> nullsub_25 @0x00408A80 (retn 4)
 int RGE_Static_Object::hasSubActionOfType(int a1)
-{ return rso_nullsub_25_4(this, a1); }
+{ return 0; }
 
 // slot 176 -> nullsub_15 @0x00408B30 (retn 18h)
 int RGE_Static_Object::addMove_old(int a1, float a2, int a3, int a4, int a5)
-{ return rso_nullsub_15_6(this, a1, a2, a3, a4, a5); }
+{ return 0; }
 
 // slot 177 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::addCurrentPath(BPath * a1, int a2, float a3, int a4)
-{ return rso_nullsub_32_5(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 178 -> nullsub_32 @0x00408B10 (retn 10h)
 int RGE_Static_Object::addFuturePath(BPath * a1, int a2, float a3, int a4)
-{ return rso_nullsub_32_5(this, a1, a2, a3, a4); }
+{ return 0; }
 
 // slot 179 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::stopAllMovement()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 182 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setVelocity(BVector * a1)
-{ rso_nullsub_14_3(this, a1); }
+{ }
 
 // slot 184 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setAcceleration(BVector * a1)
-{ rso_nullsub_14_3(this, a1); }
+{ }
 
 // slot 185 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::forwardVelocity()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 186 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setForwardVelocity(float a1)
-{ rso_nullsub_14_4(this, a1); }
+{ }
 
 // slot 187 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::forwardAcceleration()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 188 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setForwardAcceleration(float a1)
-{ rso_nullsub_14_4(this, a1); }
+{ }
 
 // slot 189 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::moveForward(float a1)
-{ rso_nullsub_14_4(this, a1); }
+{ }
 
 // slot 190 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setPosition(BVector * a1)
-{ rso_nullsub_14_3(this, a1); }
+{ }
 
 // slot 191 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::yaw(float a1)
-{ rso_nullsub_14_4(this, a1); }
+{ }
 
 // slot 192 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::isMoving()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 193 -> nullsub_7 @0x004BF920 (retn)
 void RGE_Static_Object::stopMoving()
-{ rso_nullsub_7(this); }
+{ }
 
 // slot 195 -> nullsub_24 @0x00408A40 (retn)
 unsigned int RGE_Static_Object::lastMoveTime()
-{ return rso_nullsub_24_4(this); }
+{ return 0; }
 
 // slot 196 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::pauseMovement(float a1)
-{ rso_nullsub_14_4(this, a1); }
+{ }
 
 // slot 197 -> nullsub_41 @0x00422AE0 (retn)
 int RGE_Static_Object::movementPriority()
-{ return rso_nullsub_41(this); }
+{ return 0x7FFFFFFF; }
 
 // slot 198 -> nullsub_30 @0x00408AA0 (retn)
 int RGE_Static_Object::intelligentMovementUpdate()
-{ return rso_nullsub_30(this); }
+{ return -1; }
 
 // slot 199 -> nullsub_29 @0x00422AF0 (retn 4)
 double RGE_Static_Object::calculateMaximumSpeed(int a1)
-{ return rso_nullsub_29_2(this, a1); }
+{ return 0.0; }
 
 // slot 200 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::calculateForward(BVector * a1, BVector * a2, BVector * a3)
-{ return rso_nullsub_33_6(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 202 -> nullsub_42 @0x00422B00 (retn 0Ch)
 int RGE_Static_Object::calculateReachedPoint(BVector * a1, BVector * a2, BVector * a3)
-{ return rso_nullsub_42(this, a1, a2, a3); }
+{ return -1; }
 
 // slot 203 -> nullsub_28 @0x00422AC0 (retn)
 double RGE_Static_Object::calculateTurnRadius()
-{ return rso_nullsub_28(this); }
+{ return 0.0; }
 
 // slot 204 -> nullsub_33 @0x00408B20 (retn 0Ch)
 int RGE_Static_Object::checkAcceleration(BVector * a1, int a2, int a3)
-{ return rso_nullsub_33_7(this, a1, a2, a3); }
+{ return 0; }
 
 // slot 206 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::onPatrol()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 208 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::setRunSprite()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 209 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::setMoveSprite()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 210 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::setFidgetSprite()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 211 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::getGateLocked()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 212 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::setGateLocked(int a1)
-{ rso_nullsub_14_5(this, a1); }
+{ }
 
 // slot 213 -> nullsub_25 @0x00408A80 (retn 4)
 int RGE_Static_Object::isGateOpenable(int a1)
-{ return rso_nullsub_25_4(this, a1); }
+{ return 0; }
 
 // slot 214 -> nullsub_46 @0x00408B60 (retn 4)
 int RGE_Static_Object::getLinkedChild(int a1)
-{ return rso_nullsub_46(this, a1); }
+{ return -1; }
 
 // slot 215 -> nullsub_25 @0x00408A80 (retn 4)
 int RGE_Static_Object::get_next_selected_group(int a1)
-{ return rso_nullsub_25_4(this, a1); }
+{ return 0; }
 
 // slot 216 -> nullsub_35 @0x00422B50 (retn)
 __int16 RGE_Static_Object::get_Selected_Groups()
-{ return rso_nullsub_35(this); }
+{ return 0; }
 
 // slot 217 -> nullsub_14 @0x00408B50 (retn 4)
 void RGE_Static_Object::set_Selected_Groups(__int16 a1)
-{ rso_nullsub_14_6(this, a1); }
+{ }
 
 // slot 218 -> nullsub_24 @0x00408A40 (retn)
 int RGE_Static_Object::get_num_Selected_groups()
-{ return rso_nullsub_24_1(this); }
+{ return 0; }
 
 // slot 118 - the setHook target: the naked ABI-neutral passthrough to the
 // free cdecl impl (the body above); the varargs ride through untouched.
