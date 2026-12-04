@@ -10700,3 +10700,304 @@ comment resolved (the IDB names fixed)."
   -> the boundary sweeps -> the gates -> the vtable walk) - THE LADDER'S
   LAST TIER; after it, the masters' parallel ladder + the zero-trace
   sweep completion (the 15.1 terminal state).
+
+  (+40 accumulated); idb_functions.h 6,415 unchanged; the get_UMV
+  prototype :1957 = the corrected values form (bool, int x1, y1,
+  RefX1..RefY2) - the teleport rebind grounded. Runtime
+  TRIBE_Building_Object (:9774 line unchanged) re-walked: ZERO DRIFT,
+  all census anchors hold (burning@452, last_burn_time@456,
+  save_damage_percent@460, linked_owner@476, linked_child[4]@480,
+  production_queue@500, desolid_flag@565, building_terrain_type@612,
+  unique_build_id@616, DoppleInstalled@624, total 632 = 0x278). Master
+  TRIBE_Master_Building_Object (:14217 unchanged) re-walked: ZERO
+  DRIFT, the full mirror chain re-verified en route (id@24,
+  object_group@30, hp@50, los@52, radius@60/64/68, object_flags@172,
+  volley_missile_id@440, garrison_sprite@452), Building ext@456-551,
+  total 552 = 0x228. .lst anchors all hold at their addresses: master
+  ctors 0x5C6A50/AC0/B40 (:761992/:762058/:762128), master SEH chunks
+  0x6465E0/A0/C0 -> TRIBE_Master_Combat_Object__destructor, ctor2 base
+  call 0x5C6A81 -> TRIBE_Master_Combat_Object2; runtime ctors
+  0x5531A0/0x553410/0x553640, dtor 0x553830, recycle 0x553AA0, SEH
+  chunks 0x6448F0/10/30/50 all -> TRIBE_Combat_Object__destructor;
+  push 228h @0x55A401 (setup_read own-master alloc); master vftable
+  .rdata:00667280 label + ctor2+44/ctor3+49 XREFs.
+  VFTABLE CORRECTION (supersedes the 12-02 recon's "258"): the runtime
+  vftable .rdata:00663110 = 259 SLOTS - two mechanical checks agree
+  (offset-entry count 259; extent 0x663110 -> flt_66351C = 0x40C =
+  1036 B = 259 dwords); tail slots = take/give_building_attribute +
+  setup (appended last) = the banked conversion audit's 256+3. The
+  recon's "258" was the miscount.
+- UNLOAD_OBJECT DECODE OPENED (the ladder's first item; asm-first,
+  the .c companion only): @0x00556C30 [0x556C30,0x556E74) = 580 B
+  (lst :572084/:572320), retn 0Ch = 3 stack args (unit, x, y), this =
+  the building. THE JOIN-INBOUND RECONCILIATION DONE (7 labels, all
+  reconcile 1:1). DECODED SHAPE: get_unload_position fail -> 0;
+  the -1.0 SENTINEL LADDER on flt_6545C8 = -1.0f, test ah,40h = the
+  C3-only {==,NaN} set -> X87_EQ_NAN sites. THE GATHER-POINT BLOCK
+  reads gather_point_exists/target/x/y @+0x214/224/218/21C. Building
+  gate: byte [target->master_obj+4] == 80. GROUNDING PULLS RESOLVED
+  (all binary-verified): the runtime vtbl members +0x110 = do_command
+  (slot 68) and +0x1B8 = setWaitingToMove (slot 110, u8); the
+  RGE_Task_ListVtbl::get_target_task member declares this + 8 stack
+  args = the asm's 8 pushes arg-for-arg; get_unload_position (:3978,
+  u8, master/&ux/&uy); the .c statement census complete.
+- UNLOAD_OBJECT WRITTEN + GATED (BD4 batch, the installer 34 -> 35,
+  efpatch.dll 791,040) + UNLOAD_OBJECT DESYNC ROOT-CAUSED + FIXED
+  (THE ARGUMENT-IDENTITY CLASS: the task search read the tasks from
+  and passed THE TARGET BUILDING'S master where the asm uses THE
+  UNIT'S OWN master - asm 0x556D3F `mov eax,[esi+14h]`; the .C HAD IT
+  RIGHT - the draft applied the base-pointer rule to the WRONG BASE
+  OBJECT). TEMPLATE CANDIDATE: THE BASE-REGISTER IDENTITY CHECK.
+- DAMAGE WRITTEN + GATED (BD5, the installer 35 -> 36, 792,064);
+- SAVE WRITTEN + GATED (BD6, the installer 36 -> 37, 793,088) - the
+  37-extension-write stream, mEndpoint1 written TWICE (the faithful
+  quirk), the doubled queue guard collapsed;
+- CHANGE_OWNERSHIP WRITTEN + GATED (BD7, 37 -> 38, 793,600) + the
+  UNIFIED_MAP_OFFSETS 2D INDEXED FORM correction;
+- SETUP WRITTEN + GATED (BD8, 38 -> 39, 795,136) + SETUP DESYNC
+  ROOT-CAUSED + FIXED (THE BUILD-PTS BRANCH CONDITION INVERTED - the
+  OR-of-three vs the AND-of-negations; the cannons/Depleted-Farm
+  spawned as construction sites) -> THE CONTROL-FLOW VERIFICATION
+  GATE LANDED (the mandatory decode step + the mandatory post-write
+  gate).
+- SETUP_READ WRITTEN + GATED (BD9, 39 -> 40, 795,648) +
+  STREAM_WIDTH_DIFF.PS1 AMENDED (the three extraction fixes; the
+  controls 20/20 + 35/35);
+- DRAW TRIO (BD10, 40 -> 43, 796,160) + SMALL BAND (BD11, 43 -> 54,
+  797,696: 11 hooks 64-113 B; master_id 70 = the rotate facet gate;
+  the relic multipliers; the rule-(j) radius-sum) + MID BAND (BD12,
+  11 hooks 125-277 B: heal2/heal_other/rehook/gbg_is_regenerating_bldg
+  VERBATIM ADOPTED/solidify MAP_SIZE/work_status/copy_obj/research_tech/
+  getTradeAmount/change_terrain FARM_DEAD/connect) + long double casts
+  NEVER (the rule (l)) + the control-flow gate = the MECHANICAL
+  ARTIFACT (the build_new desync post-mortem) + build_new FIXED
+  (efpatch.dll 801,280).
+- SESSION CLOSE (2026-12-03): THE BUILDING RUNTIME 73/76 - the
+  installer 73/73/0, efpatch.dll 803,328. The cancel_desolid desync
+  FIXED (D1 the row advance; D2 the corner shrink; D3 the live patch
+  baked - miscbugfix.cpp:899); SET_TERRAIN DESYNC - THREE STACKED
+  CAUSES (the culture-2 switch transposed 45/47; the corner shrink;
+  the MISSED COLLISION SET - five sites: GUNGAN_FOUNDATION,
+  ON_CHANGE_TERRAIN_2, ON_FARM_TERRAIN, ON_FOUNDATION_TERRAIN - ALL
+  BAKED + 8 patch lines retired); THE COLLISION SCAN TOOL +
+  THE RETROACTIVE SWEEP (src/tools/collision_scan.ps1 - 812 ranges,
+  THREE real bugs: is_powered missing HARBOR_POWER + CHECK_POWER_RESOURCE;
+  capture_frame_3d_square int3; the BD7 MAP_SIZE claim) - THE TOOL
+  MANDATED PER BATCH; BUILDING UPDATE WRITTEN + GATED (BD16, the
+  installer 75, 807,424; HARBOR_GARRISON x2 + ANNEX_CRASH + RESGEN
+  bakes); FIND_UNLOAD_POSITION DESYNC FIXED (the 11th check_placement
+  stack arg = THIS BUILDING - the ignore_obj slot).
+- SESSION (2026-12-04): BD17 GET_UNLOAD_POSITION PASS 2 - THE
+  BUILDING RUNTIME TIER COMPLETE (76/76). PASS 2 desynced -> FOUR
+  STACKED ROOT CAUSES (the flattened skip DAG; the arm 1/3 bias
+  operand swap; arm 10 missing the reach precondition; the S16
+  stepped shadow). THE FINDING INSTRUMENT: the ROUTING EQUIVALENCE
+  CHECK (4608 grid points -> 2122 -> 184 -> 0 diffs; preserved at
+  temp\opencode\route_compare.ps1). LINK CLOSED (814,080). ALL TESTS
+  CLEAN. THE PASS-2 PROTOCOL LESSONS (the DECOMP_TEMPLATE candidates):
+  the SKIP-TARGET GRAPH first-class; the ROUTING EQUIVALENCE CHECK
+  mandatory; the do-while shadowing audit; the warnings surfaced per
+  batch. THE BUILDING RUNTIME TIER COMPLETE: 76/76. THE RUNTIME-METHODS
+  LADDER COMPLETE FOR ALL 10 OBJECT TIERS; the master side 22/22.
+
+## SESSION (2026-12-04, part 2): THE CONVERSION GUARDS AMENDMENT + THE ZERO-TRACE PILOT (TRIBE_Combat_Object)
+
+- THE CONVERSION GUARDS (owner-directed; replaces the sec-3b macro-order
+  rename): idb_types.h wraps each converted struct as #ifdef
+  X_CONVERTED / struct X_idb / #else / struct X / #endif - the twin exists
+  ONLY for the 15.7 asserts; everything else resolves to the CLASS - zero
+  boundary casts in both directions. stdafx gained the class
+  forward-declarations + the guard macros. Tools:
+  src/tools/inject_conversion_guards.ps1 (idempotent). REGEN RITUAL:
+  re-run the injector after every IDB regen - a regen without guards =
+  C2011 = the compile gate hard-stops. BY-VALUE-EMBED GATE per new tier.
+- THE FOUNDATION MIGRATION (bed3c3f): the 8 shipped tiers swept - 296
+  non-assert _idb references deleted; BUILD 0 errors; LINK CLOSED;
+  efpatch.dll 814,080; CRT/base_game/diag sweeps 0.
+- THE INCIDENT (owner-directed protocol): the first global member-cast
+  pass shipped a null-line corruption (the invalid regex threw
+  non-terminating under EAS=Stop; the null-unsafe change-guard wrote
+  null lines into 232 .cpp). RECOVERED IN FULL. THE SWEEP-SCRIPT
+  SAFETY TEMPLATE proposed.
+- THE ZERO-TRACE PILOT (ccfb059): TRIBE_Combat_Object converted (the
+  ladder's 9th tier; the surface COMPLETE at flip 79/79). THE HEADER:
+  256 virtuals in the binary DD order, the 51 overrides, the 9-append
+  block, the 20 extension members, the 15.7 asserts. THE CPP: 79
+  members + the ctor pair + the dtor + the 17 plain members + the
+  forwarder + the 79 trampolines + the installer. THE A/B BLOCK:
+  g_origTRIBECombat + the site->method table. THE FALLOUT: the
+  derived-master downcasts, the base heal alias, the base member
+  inAttackRange, work2/set_object_state aligned to the BASE types.
+  GATES: the TU 0 errors; the LINK gate CLOSED (efpatch.dll 817,664);
+  THE VTABLE WALK: the TRIBE table @ VA 0x100B3F84 = 256 slots; the
+  installer 79 addresses HEAD-identical; the sweeps 0.
+- THE DELETING-DESTRUCTOR NAME-MAPPING HAZARD - THE OWNER DEBUGGER CATCH
+  + THE CENSUS (2026-12-04): MSVC resolves the THIS->QUALIFIED call to
+  its synthesized ??_G (scalar, flags FORCED TO 0) - FIXED (7b1955f): all
+  7 slot-0 trampolines rewritten to the explicit verbatim thunk form.
+  THE SANCTIONED FORMS: (a) the UNQUALIFIED in-member virtual call;
+  (b) the BASE-qualified call.
+- THE DOUBLE BASE-DESTRUCTOR CALL (the owner debugger catch 2026-12-04):
+  the ported dtor bodies kept the original's explicit base call BUT as
+  real C++ destructors the compiler UNCONDITIONALLY appends the implicit
+  base destruction - every base dtor body ran TWICE up the chain. FIXED:
+  the explicit base-dtor calls removed from all 5 dtor bodies. VERIFIED:
+  exactly ONE base-dtor call per dtor body (5/5).
+- IN-GAME VALIDATION (owner-confirmed 2026-12-04, ALL TESTS CLEAN): the
+  conversion-guards foundation (bed3c3f), the zero-trace TRIBE_Combat
+  pilot (ccfb059), AND both debugger catches with their fixes. THE C++
+  CONVERSION LADDER: NINE TIERS CONVERTED AND SHIPPED. efpatch.dll
+  817,664.
+- NEXT: TRIBE_Building_Object conversion (259 slots = 256+3, 43 override
+  diffs - the audit banked; the same pipeline). CARRIED: the idb regen
+  items; the registry candidates; the store_read script limitations.
+
+## SESSION (2026-12-04, part 3): THE BUILDING CONVERSION + THE UNOWNED VIRTUALS COMPLETE
+
+- TRIBE_Building_Object CONVERTED (fd1b4ac, owner-approved): the ladder's
+  LAST runtime tier. 259 slots = 256+3 append, 43 diffs = 42 owned
+  overrides + slot 249 (j_nullsub_5 @0x00557260 - the FORWARDER), slot 0 =
+  the SCALAR thunk. Header: 46 ext fields @0x1C4..0x277 (all census
+  anchors hold + building_regen_accumulator @0x274; sizeof 632 = 0x278),
+  3 ctor overloads + dtor, 27 plain members, 46+46 asserts. Transform
+  catches: the balanced-paren params extraction (the safebuffers trailing
+  comments leaked comment fragments into the connect trampoline args),
+  the multi-line/comment-tolerant same-class pre-pass, 8
+  converted-receiver vfptr-> named virtuals, the ~170-site master
+  downcast pass + 5 pins, 4 edx-dummy drops, gbg_is_regenerating_bldg
+  (the obj param = the ecx this; bool -> u8 return). Tree fallout x4
+  (the work_rate downcasts; TC garrison_units; TC vfptr->more_room).
+- check DESYNC FIXED (a9724f0): the case-1 arm dropped the y+1 in the
+  .c's shared-label flattening (the goto LABEL_12 merge with case 7).
+  LESSON: the switch-table byte comparison = the partition only; the
+  per-arm BODY audit required for the shared-goto-label switches.
+- attack3 OWNED (badcdf6): the slot-238 RGE fire function (864B) decoded
+  asm-primary and written; the strict control-flow verification: 20
+  branches = 20 rows, the 10 joins 1:1, the 2 exits; the emission census:
+  18 jcc + 4 cmov clamps + 1 merge jmp, ss-ops 0; the width diff
+  critical=0. THE 527 notify p3 = the i16 master hp; the 512 p1 = 600.
+- movementPriority REIMPLEMENTED (the slot-197 ICF fold @0x4B76A0; NO
+  HOOK - the folded proc serves the TPanel dispatches; the emission
+  byte-matches the folded body).
+- THE UNOWNED-VIRTUALS CENSUS (all 10 runtime vftables, 2354 slots):
+  1673 hooked; the REAL unowned = 4 (all dispositioned) + the 33
+  nullsub procs. THE NULLSUB TIER IMPLEMENTED (e875f13; the owner
+  ruling: the folded family - NO HOOKS, the implementations only):
+  119 Static nullsub-slot members rewritten to the direct constant
+  returns per the pulled proc bodies (the nullsubs NOT uniformly null:
+  al=1/eax=-1/fld 0.0/-1.0/+FLT_MAX/7FFFFFFF + the retn widths 0..38h).
+  THE ABI AUDIT: 645/645 correct (the 32 false positives dissolved:
+  the XYZPoint/BVector by-value params = 12 bytes; the __cdecl varargs
+  = caller-cleans). THE BODIES ICF-MERGE exactly like the game's.
+- RGE_OBJECT_STATE ENUM LANDED + RETROFITTED (4d3faaa; the owner-named
+  set: 0 CONSTRUCTING / 2 ACTIVE / 3 KILLED / 4 DYING / 5 DECAYING /
+  6 UNDEAD / 7 DESTROYED / 8 CLEANUP; state 1 probably doesn't exist -
+  the owner ruling) in RGE_Static_Object.h; the retrofit = 79 enum refs
+  across 10 TUs; the codegen-identity proven 9419/9419 lines.
+- THE GAME FACTS: the object_state row CONFIRMED (the table + the tick
+  timeline + the three-level set_object_state chain + the state-1
+  residual + the enum reference).
+- THE GATES on the final build (821,760 @ 04:30): the TU compiles 0/0
+  (the retrofit TUs); the LINK gate CLOSED; the vtable walk CLEAN (all
+  10 tables on the final build); the dtor-thunk audit exit 0 (the stale
+  RMO_*.asm diag temp listings removed); the collision scan exit 0 (817
+  owned targets); the width diff critical=0 (attack3 vs the HEAD
+  baseline); the codegen-identity 9419/9419.
+
+## SESSION CLOSE (2026-12-04, late): THE UNOWNED VIRTUALS COMPLETE - THE OBJECT LADDER FULLY OWNED AND FULLY CONVERTED
+
+- THE UNOWNED-VIRTUALS CENSUS (all 10 runtime vftables, 2354 slots):
+  1673 hooked; the REAL unowned = 4 (all dispositioned this session) +
+  the 33 nullsub procs. THE TIER DIFF: the derived tables inherit the
+  Static nullsub slots 1:1 (the only deltas = the byte-identical twin
+  procs at slots 73/126); the implementation surface = the Static base
+  table alone.
+- movementPriority REIMPLEMENTED (the slot-197 ICF fold @0x4B76A0; NO
+  HOOK - the folded proc serves the TPanel dispatches; the emission
+  mov eax,[ecx+16] byte-matches the folded body; the forwarder constant
+  deleted).
+- check DESYNC FIXED (a9724f0): the case-1 arm dropped the y+1 in the
+  .c's goto LABEL_12 merge with case 7 - the arm tested the building's
+  own tile instead of the y+1 neighbor. LESSON: the switch-table byte
+  comparison = the partition only; the per-arm BODY audit required for
+  the shared-goto-label switches.
+- attack3 OWNED (badcdf6): the slot-238 RGE fire function (864B) decoded
+  asm-primary (the render form [esp+N+label] resolved as the two-part
+  operand disp+label_value; the strict control-flow verification: 20
+  branches = 20 rows, the 10 joins 1:1, the 2 exits; the truth tables
+  4/4 per float gate; the masks read from the listing bytes). The 527
+  notify p3 = the i16 master hp; the 512 p1 = 600. THE INDEXED
+  map_row_offset[y][x] form per the pointer-arithmetic rule (the owner
+  catch on the byte-stride draft). THE TU-GATE CATCH: the attack_count
+  base = THIS (the runtime field @368), not the master.
+- THE NULLSUB TIER IMPLEMENTED (e875f13; the owner ruling: the folded
+  family - NO HOOKS, the implementations only): 119 Static nullsub-slot
+  members rewritten to the direct constant returns per the pulled proc
+  bodies (the nullsubs NOT uniformly null: al=1/eax=-1/fld
+  0.0/-1.0/+FLT_MAX/7FFFFFFF + the retn widths 0..38h). THE ABI AUDIT:
+  645/645 correct (the 32 false positives dissolved: the XYZPoint/
+  BVector by-value params = 12 bytes; the __cdecl varargs =
+  caller-cleans). THE TIER DIFF: the Static surface alone. THE BODIES
+  ICF-MERGE exactly like the game's.
+- RGE_OBJECT_STATE ENUM LANDED + RETROFITTED (4d3faaa; the owner-named
+  set: 0 CONSTRUCTING / 2 ACTIVE / 3 KILLED / 4 DYING / 5 DECAYING /
+  6 UNDEAD / 7 DESTROYED / 8 CLEANUP; state 1 probably doesn't exist -
+  the owner ruling) in RGE_Static_Object.h (NOT the action types - the
+  owner correction); the retrofit = 79 enum refs across 10 TUs; the
+  codegen-identity proven 9419/9419 listing lines byte-identical.
+- THE GAME FACTS: the object_state row CONFIRMED (the table + the tick
+  timeline + the three-level set_object_state chain + the state-1
+  residual + the enum reference).
+- THE GATES on the final build (821,760 @ 04:30, linked after the game
+  unlocked): the TU compiles 0/0 (the retrofit TUs); the LINK gate
+  CLOSED; the vtable walk CLEAN (all 10 tables on the final build);
+  the dtor-thunk audit exit 0 (the stale RMO_*.asm diag temp listings
+  removed); the collision scan exit 0 (817 owned targets); the width
+  diff critical=0 (attack3 vs the HEAD baseline); the codegen-identity
+  9419/9419.
+- THE COMMITS: a9724f0 (check), badcdf6 (attack3), 4d3faaa (the enum +
+  the retrofit + movementPriority), e875f13 (the nullsub tier).
+
+NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: THE OBJECT
+LADDER IS COMPLETE - every slot of all 10 runtime vftables (2354 slots)
+resolves to our decoded, verified implementation: the 10 tiers converted
+(Static 139/139, Tree 2/2, Animated 12/12, Dopple 9/9, Moving 97/97,
+Action 46, Combat 54 incl. attack3, Missile 16/16, TRIBE_Combat 79/79,
+TRIBE_Building 76/76 incl. the nullsub/check surface), the enum
+RGE_OBJECT_STATE landed + retrofitted (the codegen-identity proven
+9419/9419), the nullsub tier implemented with NO hooks (the ICF-fold
+ruling: the folded procs stay the game's; the members implement), the
+ABI audit 645/645, the movementPriority reimplementation, the check
+case-1 fix, attack3 owned. efpatch.dll 821,760. NEW WORK PER THE OWNER:
+decode OTHER classes - not the masters for now. THE METHOD: extend the
+census approach (the .lst class-prefix proc census vs the setHook
+inventory per family, the sizes, the vftable discovery via the .rdata
+DD blocks), then the decode-then-convert route per DECOMP_CPP_MIGRATION.md
+4b (the free functions first under the per-function battery, the
+conversion at surface completion). THE CANDIDATE FAMILIES from the .lst
+scan: RGE_View (the draw system: Draw_GDI_Object @0x60F930,
+view_function_terrain, Update_Render_Pointers), the communications
+family (TCommunications_Handler2 - the legacy tree file exists),
+TPanel / TPanelSystem (the UI panels; getTop @0x4B76A0 classified),
+the AI family (AIExpert, AILog, BuildAIModule, SoldierAI),
+TribeTacticalAIModule + UnitAIModule methods (the tactical layer behind
+the notify/task dispatches), TribeTriggerSystem, RGE_Scenario /
+RGE_Campaign, Production_Queue_Record. FIRST TASK: the class inventory
+scan (the .lst class-prefix census vs the owned inventory per family,
+the sizes, the vftables) -> present the decode candidates ranked
+smallest-first -> the owner picks the family -> the decode per the
+template battery. PROTOCOL: everything per DECOMP_TEMPLATE.md (the
+rules a-l, the X87 macro mandate, the two-pass bar, the control-flow
+mechanical artifact, the strict desync minimum, the hardened sweep
+scripts, the DIAG owner-requested only, the approval gate before every
+write). CARRIED: the idb regen items owed (set_object_state char /
+Static Vtbl slot-71 work 5-param / is_powered u8 / the 4 missing
+idb_functions.h constants); the store_read script limitations (the
+minus/no-disp + [reg+reg+disp] forms invisible); the registry
+candidates (master ids 156/222/826/285/319/70/72/117/155/195/82,
+notify 523/510, action 133, attributes [212]/[98]/[164]/[165], the
+canAttackUnit id-ladder scan-set, SN 6, the attribute mode >= 4, the
+held-type 4, the history events 5/7, the terrain snow set
+{32,33,34,36,47}, the farm-placed terrain 29)."

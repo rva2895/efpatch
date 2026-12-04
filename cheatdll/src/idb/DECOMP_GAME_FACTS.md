@@ -432,24 +432,44 @@ conversion.cpp's check_meditation_and_purge tests {7 Work2, 6 Work,
   runtime destructor/recycle skip the revert for 8/31 and (FARM_DEAD
   patch) 228, and revert to 27 (change_terrain(0x1B)) otherwise. 228
   is patch-era (terrain_gen.cpp onFarmDead2/3, baked 2026-11-15).
-- **object_state** вЂ” RGE_Static_Object::object_state (u8 @+88). Machine decoded 2026-11-24
-  (RGE_Static_Object::update asm 0x54EF00-0x54F1BB):
-  the update-driven machine: 0/2 -> hp < 1.0 -> **3** (the death
-  sprite) -> **3/5** (the shared attribute-held decay body; the
-  NEGDECAY regen mod lives here) -> **6** (undead, master undead_flag)
-  or **7** -> **8** (spawn_death_obj); **8** = cleanup (update returns
-  (recyclable != 0) + 1 = 2 recycle / 1 remove - the caller consumption
-  unowned, inferred); the container mirroring (inside_obj state > 2
-  propagates); **1/4** no update work, set elsewhere (UNKNOWN).
-  Standing: 2 = ACTIVE (the shield tick, check_damage_sprites, full
-  notify pass, the placement "moving" case (state 2 + master
-  speed > 0, the Building own-unit gate), the doppleganger ceiling
-  < 3); 0 = passive (the mType-500-only notify); 7/8 = >= 7 = not
-  placement-scannable (all three check_placement scans gate on
-  state < 7); the corpses 3/5/6 remain scannable/blocking; sleep =
-  the sleep_flag/goto_sleep_flag pair + the list dormancy, not a
-  state. Death threshold hp < 1.0.
-- **movement_type == 1** вЂ” master movement_type (@+120). PARTIAL: the
+- **object_state** вЂ” RGE_Static_Object::object_state (u8 @+0x58/88). CONFIRMED 2026-12-04
+  (the full-ladder sweep after the runtime conversion completed - every
+  usage site owned and cited; the owner-named RGE_OBJECT_STATE enum lives
+  in RGE_Static_Object.h):
+  **0 CONSTRUCTING** (the Building setup stores 0; build_pts accumulate;
+  the draw trio skips; change_ownership explores; the notify filter passes
+  only mType 500) / **2 ACTIVE** (the unit ctor/recycle spawn at 2; the
+  full-simulation state: the shield tick, the check_damage_sprites, the
+  full notify pass, the hp-decay, the placement moving-case, the dopple
+  validate same-owner-destroy, the Building take/give/progress gates) /
+  **3 KILLED** (hp < 1.0 in update -> set + the death sprite via the
+  master slot 3 + the death sound with the srand reseed; TRANSIENT for
+  Animated+ - the slot-37 override advances 3 -> 4/5 in the same call) /
+  **4 DYING** (the death animation playing; the base update does no work -
+  the switch default; exits when is_animating() == 0) / **5 DECAYING**
+  (the carcass window: attribute_amount_held -= delta x attribute_rot
+  while holding an attribute - the dead-animal food mechanic, gatherable;
+  NEGDECAY regen mod at this gate; the empty corpses pass through in one
+  tick) / **6 UNDEAD** (the master undead_flag -> set + the undead sprite;
+  TERMINAL INERT - no case in the update switch, zero per-tick work;
+  placement-blocking persists) / **7 DESTROYED** (destroy_obj sets it;
+  >= 7 = non-scannable/non-drawable, the dopple binding release, the
+  Gather target-abort, the linked-child gates; one tick -> Cleanup) /
+  **8 CLEANUP** (update returns (recyclable != 0) + 1 = 2 recycle / 1
+  remove - consumed by the game's object-list loop, unowned).
+  **State 1 probably doesn't exist** (the owner ruling 2026-12-04: never
+  set by any owned site, no update work, the capture gates lump it with 0).
+  The three-level set_object_state chain (slot 53): the Building override
+  = the construction machine (old-0/new-2 completion, the refunds, the
+  nomad lock, solidify, the Monument task, the linked spawns) -> the
+  Combat override = the alive->dying transaction (new >= 3 && old <= 2:
+  the death visuals, hp = 0; new 3 && old 2: the build-cost refund
+  pipeline -> [98]/[164]/[165]; the artifact reposition arm) -> the
+  Static base = the store + the inside_obj mirror (the container death
+  propagates) + the per-state visuals. Death threshold hp < 1.0. Sleep =
+  the sleep_flag/goto_sleep_flag pair + the list dormancy, not a state.
+  Enum: RGE_OBJECT_STATE in RGE_Static_Object.h (retrofitted across the
+  owned ladder, the codegen-identity proven 9419/9419 lines).
   Combat(70) check_placement fly-over rule (both objects movement_type
   1 -> 2D-radius overlap test only, asm 0x5C95xx). Other values unknown.
 - **desolid_flag** вЂ” TRIBE_Building_Object::desolid_flag (u8 @+565).
