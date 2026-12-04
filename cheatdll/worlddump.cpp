@@ -569,7 +569,7 @@ __declspec(naked) void on_world_update() //0061E88E
     __asm
     {
         mov     eax, 007A22F4h
-        mov     dword ptr[eax], 0
+        mov     dword ptr [eax], 0
         call    on_world_update_dump_checksums
         mov     eax, 0061E898h
         jmp     eax

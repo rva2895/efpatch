@@ -1992,15 +1992,17 @@ int RGE_Combat_Object::attack2(int oID, int unconditional)
 // return - written X87_LE_NAN); then the owner's computerPlayer
 // (RGE_PlayerVtbl slot 7 @+0x1C, :7134) == 1 (the AI owner) gates the
 // TARGET's mType 527 notify: notify (the TARGET's slot 120) with
-// (caller = target->id, recipient = this->id, mType 527, p1 = this->
-// id, p2 = ftol(target->hp @+0x3C = 60), p3 = the target's master's
-// object_group @+0x32 = 50). Return 1.
+// (caller = this->id [THE ATTACKER], recipient = target->id [the notified
+// victim], mType 527, p1 = this->id, p2 = ftol(target->hp @+0x3C = 60),
+// p3 = the target's master's __int16 hp @+0x32 = 50 (idb_types.h:1250)).
+// Return 1.
 // PRECISION NOTE (flagged): the original's fsin/fcos compute at the
 // x87 80-bit microcode precision and the products ride the stack at
 // 53-bit+; our CRT sin/cos return 53-bit doubles - a <= 1 ulp
 // divergence in the muzzle position is possible (the multiplayer is
 // safe - all clients run our code; the vanilla-comparison traces may
 // show it).
+#pragma float_control(precise, on, push)
 unsigned __int8 RGE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Combat_Object* launcher)
 {
     if (target == 0)                                                // asm 0x44417D-0x44417F (test/jnz)
@@ -2014,29 +2016,32 @@ unsigned __int8 RGE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Combat
         return 1;                                                   // asm loc_4443A6 (al = 1)
     }
     RGE_Master_Combat_Object* master = (RGE_Master_Combat_Object*)this->master_obj;
-    float muzzle_x = (float)(-sin(this->angle)                     // asm 0x4441AD-0x4441D4 (fcos/fsin/fchs/fmul/fadd; the .c's v14 form)
-        * master->weapon_offset_x
-        + cos(this->angle) * master->weapon_offset_y
-        + this->world_x);
-    float muzzle_y = (float)(sin(this->angle)                      // asm 0x4441D8-0x4441EB (fmul/fxch/fmul/faddp/fadd; the .c's v13 form)
-        * master->weapon_offset_y
-        + cos(this->angle) * master->weapon_offset_x
-        + this->world_y);
-    float muzzle_z = (float)(master->weapon_offset_z                // asm 0x4441EF-0x4441F8 (@+0x164 = 356 + world_z)
-        + this->world_z);
-    float in_range = (float)(sqrt(                                  // asm 0x4441FC-0x444412 (fld/fmul/fld/fmul/faddp/fsqrt)
-        master->radius_x * master->radius_x
-        + master->radius_y * master->radius_y)
-        + master->weapon_range + 2.0f);                             // asm 0x444412-0x44441B (fadd weapon_range @+0x144 = 324; fadd flt_6552F4 = 2.0f)
+    double muzzle_angle = (double)this->angle;                      // asm 0x4441AD (fld [esi+0C8h]) - the exact float->double widening, the x87 model
+    double cos_a = cos(muzzle_angle);                               // fcos - the double CRT cos (the precise libm under the bracket)
+    double sin_a = sin(muzzle_angle);                               // fsin
+    float muzzle_x = (float)(-sin_a                                 // asm 0x4441AD-0x4441D4 (fcos/fsin/fchs/fmul/faddp/fadd - the 53-bit products, one m32 round at the fstp)
+        * (double)master->weapon_offset_x
+        + cos_a * (double)master->weapon_offset_y
+        + (double)this->world_x);
+    float muzzle_y = (float)(sin_a                                  // asm 0x4441D8-0x4441EB (fmul/fxch/fmul/faddp/fadd)
+        * (double)master->weapon_offset_y
+        + cos_a * (double)master->weapon_offset_x
+        + (double)this->world_y);
+    float muzzle_z = (float)((double)master->weapon_offset_z        // asm 0x4441EF-0x4441F8 (@+0x164 = 356 + world_z)
+        + (double)this->world_z);
+    float in_range = (float)(sqrt(                                  // asm 0x4441FC-0x44420C (fld/fmul/fld/fmul/faddp/fsqrt - the 53-bit norm)
+        (double)master->radius_x * (double)master->radius_x
+        + (double)master->radius_y * (double)master->radius_y)
+        + (double)master->weapon_range + 2.0f);                     // asm 0x444212-0x44421B (fadd weapon_range @+0x144 = 324; fadd flt_6552F4 - 2.0f widened = exactly 2.0)
     int missile_index = missile_id;                                 // asm 0x444418 (movsx)
     if (this->owner->master_objects[missile_index] == 0)           // asm 0x444421-0x44442F (master_objects @+0x74; cmp 0/jnz)
         return 0;                                                   // asm 0x444431-0x44443A (xor al,al)
     RGE_Master_Static_Object* projectile_master = 0;                // the three-way selection
-    bool target_is_aircraft = target->gbg_isAircraft();// asm 0x4452DD-form (the target's slot 5 @+0x14)
-    if (launcher->gbg_isGEAssaultMech()              // asm 0x4452C5-0x4452CF (slot 4 @+0x10)
+    bool target_is_aircraft = target->gbg_isAircraft();// asm 0x44424D-0x444256 / 0x444272-0x44427B / 0x4442DD-0x4442E6 (the target's slot 5 @+0x14, THREE asm sites - the pure-classifier CSE, value-identical)
+    if (launcher->gbg_isGEAssaultMech()              // asm 0x44423D-0x44424B (the launcher's slot 4 @+0x10)
         && target_is_aircraft)
         projectile_master = this->owner->master_objects[992];      // asm 0x44425E-0x444262 ([ecx+0F80h] = 992*4 - registry candidate)
-    else if (launcher->gbg_isAirCruiser()            // asm 0x44527D-0x445283 (slot 6 @+0x18)
+    else if (launcher->gbg_isAirCruiser()            // asm 0x444266-0x444270 (the launcher's slot 6 @+0x18)
         && target_is_aircraft)
         projectile_master = this->owner->master_objects[836];      // asm 0x444283-0x445289 ([ecx+0D10h] = 836*4 - registry candidate)
     else
@@ -2046,8 +2051,8 @@ unsigned __int8 RGE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Combat
             (RGE_Player*)this->owner, muzzle_x, muzzle_y, muzzle_z);   // asm 0x4442A4-0x4442AF (the owner cast: the RGE_Player* dual-naming)
     if (missile == 0)                                               // asm 0x4442B5-0x4442C2
         return 0;                                                   // asm 0x4442B9-0x4442C2 (xor al,al)
-    if ((launcher->gbg_isGEAssaultMech()             // asm 0x4452C5-0x4452CF (slot 4 @+0x10)
-            || launcher->gbg_isAirCruiser())         // asm 0x4452D0-0x4452D6 (slot 6 @+0x18)
+    if ((launcher->gbg_isGEAssaultMech()             // asm 0x4442C5-0x4442CD (the launcher's slot 4 @+0x10)
+            || launcher->gbg_isAirCruiser())         // asm 0x4442D1-0x4442D9 (the launcher's slot 6 @+0x18)
         && target->gbg_isAircraft())                   // asm 0x4442DD-0x4442E6 (the target's slot 5)
         RGE_Missile_Object__init_missile(missile, 0, target,        // asm 0x4442E8-0x444307 (the AA homing form: the launcher = 0)
             in_range, this->attack_count);
@@ -2062,12 +2067,13 @@ unsigned __int8 RGE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Combat
     {
         RGE_Master_Static_Object* tmaster = target->master_obj;     // asm 0x444350 ([edi+14h] - the target is base-typed: RGE_Static_Object::master_obj)
         int target_hp = (int)target->hp;                            // asm 0x444356-0x444360 (fld [edi+3Ch] = 60; __ftol)
-        int target_group = tmaster->object_group;                   // asm 0x444353 (movsx word @+0x32 = 50)
-        target->notify(target->id, this->id, 527,   // asm 0x44435D-0x444373 (slot 120 @+0x1E0; mType 527 - the 5xx registry; the pushes: group,ftol(hp),this_id,527,target_id,target_id)
-            this->id, target_hp, target_group);
+        int target_master_hp = tmaster->hp;                         // asm 0x444353 (movsx word ptr [ecx+32h] = +50 - the MASTER's __int16 hp, idb_types.h:1250)
+        target->notify(this->id, target->id, 527,   // asm 0x44435D-0x444373 (slot 120 @+0x1E0; mType 527 - the 5xx registry; the pushes: master_hp,ftol(hp),this_id(p1),527,target_id(recipient),this_id(caller) - the caller = the ATTACKER (this), the recipient = the notified TARGET)
+            this->id, target_hp, target_master_hp);
     }
     return 1;                                                       // asm 0x444379-0x444382 (al = 1)
 }
+#pragma float_control(pop)
 
 // Replacement for RGE_Combat_Object::area_attack. Original: @ 0x00443EE0
 // (idb_functions.h:1080). Range [0x443EE0, 0x444165) (lst :117999/:118264,

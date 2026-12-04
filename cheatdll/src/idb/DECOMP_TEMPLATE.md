@@ -1000,6 +1000,25 @@ no pseudocode restatements of the function body:
   ground: (*base_game)->world @0x420, world->map @0x34, world->tasks
   @0x18C. Post-write sweep: grep for base_game-> not preceded by *)
   (lookbehind `(?<!\*\))base_game->`) - any hit is a violation.
+- .C-GLOBAL TRANSCRIPTION = THE POINTER-LEVEL RE-DERIVATION (owner-directed
+   2026-12-05, the Update_Unit_Info corruption class): IDA renders .c
+   global accesses BY VALUE - `glob[idx]` in the .c means "load the slot,
+   then index the array it points at" (the two-load form). The project's
+   pointer-to-slot bindings (`T*** const glob = (T***)ADDR`) make the
+   SAME text compile to indexing the SLOT REGION (`[ADDR + idx*scale]`) -
+   a different address with the identical (offset,width) multiset,
+   invisible to the width diff (the base-blindness family). THE RULE:
+   every .c global access is re-derived against the binding's POINTER
+   LEVEL before transcription - count the loads in the .lst chain and
+   write the matching deref depth (`(*glob)[idx]`); a binding declared
+   one star short scales the deref wrong even with the deref written
+   (sizeof(T) vs 4). The /Fa census: the holder load must be followed by
+   the deref load(s) before any scaled index (the base-identity check
+   below). Origin: Update_Unit_Info's `VIS_UNIT_objects[Obj_Id]`
+   (battlegrounds_x2.c:448606) transcribed verbatim -> indexed the .data
+   globals block (id 0 = the array base, 1 = the manager slot, 2 =
+   unified_map_offsets) and back-patched through garbage - the
+   hook-alone memory corruption three static passes missed.
 - Numeric conversion verification: every hex-to-decimal (and reverse)
   conversion cited in output or ledger must be recomputed mechanically
   before use - an arithmetic slip here can manufacture phantom blockers
@@ -1438,6 +1457,21 @@ no pseudocode restatements of the function body:
       calls PASS; the synthesized push-1 signature → `MISMATCH at
       call 10: lst=4 fa=1` exit 1 — the exact shipped bug, caught
       at the exact call index.
+   - THE BASE-IDENTITY / LOAD-CHAIN CHECK (owner-directed 2026-12-05;
+     the second base-blind desync - unload_object's tasks source and
+     Update_Unit_Info's registry slot): the (offset,width) multiset is
+     keyed WITHOUT the base - a wrong BASE OBJECT or a missing pointer
+     DEREFERENCE reads the same keys. The census adds the load-chain
+     check per /Fa site: every access through a global-holder binding
+     or a re-loaded base must show the .lst's chain DEPTH (the holder
+     load -> the deref load(s) -> the scaled index). A scaled index
+     reached with one load fewer = the missing-deref class
+     (Update_Unit_Info's restored `mov eax,[eax]` between the holder
+     load and the [eax+ecx*4]); a base re-load present in the .lst and
+     absent in the /Fa = the wrong-base class (unload_object's
+     0x556D3F [esi+14h]-unit-master vs [edi+14h]-target-master).
+     Mechanically checked in the /Fa quote of every global-access and
+     two-base site; the scripted sweep rides the store_read backlog.
    - INTERLEAVED CALL-STORE-CALL ENUMERATION (owner-directed 2026-11-27;
      the set_sleep_flag_new crash - the store dropped between the
      removeObject/addObject re-registration pair, the object re-registered
@@ -1822,6 +1856,16 @@ Patches that do not overlap replaced functions stay untouched and active.
 ## Required output when the gate passes
 All of the following is delivered in the conversation for review - nothing
 is written to the repository without approval (constraint 9):
+
+THE PRESENTATION CHECKLIST (owner-directed 2026-12-05; the BN1 violation
+record): a batch presentation carries, COMPLETE, before any write -
+(1) the FULL code of every hook in the batch, (2) the pre-write
+collision scan output quoted, (3) the compile status of the presented
+code. A presentation missing any of the three is incomplete and must
+not be acted on; writing before all three exist is a gate violation
+(the BN1 class: the batch written before the presentation, the scan,
+and the compile).
+
 1. The cleaned function(s), ready to paste into the project, with the
    installer per the Deliverable section.
 2. "Collision audit": range checked, number of call sites scanned, every

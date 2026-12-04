@@ -656,6 +656,8 @@
     <ClCompile Include="src\engine\map\Visible_Unit_Manager.cpp" />
     <ClCompile Include="src\engine\object\install_object.cpp" />
     <ClCompile Include="src\engine\install_engine.cpp" />
+    <ClCompile Include="src\engine\ai\UnitAIModule.cpp" />
+    <ClCompile Include="src\engine\ai\install_ai.cpp" />
     <ClCompile Include="src\engine\map\RGE_Tile.cpp" />
     <ClCompile Include="src\engine\map\install_map.cpp" />
     <ClCompile Include="src\engine\map\RGE_Map.cpp" />

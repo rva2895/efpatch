@@ -3301,12 +3301,15 @@ RGE_Static_Object * TRIBE_Building_Object::spawn_death_obj()
 // 29->227}); the FOUNDATION_TERRAIN bake: terrain 27 -> culture 6
 // keeps 6 / culture 10 -> 11; the GUNGAN_FOUNDATION bake: the
 // selector-2 arm = 53 - the vanilla 4 rewritten by
-// writeByte(0x557DD6, 53)): terrain 27->48, 28->31, 47->53, 49->30,
-// else keep (INCL. terrain 45: byte_557EB8[18] = 4 = the default
-// selector - the DESYNC FIX 2026-12-03: the shipped form transposed
-// the 45/47 arms; the table verified lst :574100-:574111 - jpt =
-// {DD9,DE1,DD5,DDD,def}, byte[0]=0/[1]=1/[18]=4/[20]=2/[22]=3); the
-// emitted two-level table byte-matches the originals); the tile walk
+// writeByte(0x557DD6, 53)): THE SWITCH INDEX = terrain - 7 (add
+// eax,-7 @0x557DBE = 0xFFFFFFF9; the range [7,29], 23 cases): terrain
+// 7->48, 8->31, 27->53 (the GUNGAN bake over the vanilla 4), 29->30,
+// else keep - the DESYNC FIX 2026-12-05: the prior 2026-12-03 fix
+// mapped the byte table with a -27 index base and fired the wrong
+// terrain set {27,28,47,49}; byte_557EB8 raw-verified (0,1,4x17,2,4,3
+// - jpt = {DD9,DE1,DD5,DDD,def}, the listing :574100-:574110 + the
+// EXE bytes agreeing); the emitted two-level table byte-matches the
+// originals); the tile walk
 // sets the terrain byte @+5 (skip the same, skip the {1,23,22} tiles
 // unless the new == 28; the ON_CHANGE_TERRAIN_2 bake: the protected
 // tiles {4,59,142,235} skip unless the new ∈ {7,8,29,30,31,48,226,
@@ -3339,21 +3342,21 @@ void TRIBE_Building_Object::set_terrain(unsigned __int8 terrain_type)
         effective = 36;                                                // 0x557D9F-A1 (dl = 24h - the snow-covered look)
     if (owner->culture == 2)                                           // 0x557DA5-B3 (xor eax; mov al,[ecx+0A5h]; cmp 2; jnz -> the culture-6 arm)
     {
-        switch (effective)                                             // 0x557DB5-D7 (and eax, 0FFh; sub eax, 27; cmp eax, 16h; ja default; mov cl, byte_557EB8[eax]; jmp jpt_557DCE[ecx*4] - the compiler lowers the proper switch to the same two-level table)
+        switch (effective)                                             // 0x557DB5-D7 (and eax, 0FFh; add eax,-7 [0xFFFFFFF9 - THE INDEX = terrain - 7, the range [7,29] 23 cases]; cmp eax,16h; ja default; mov cl,byte_557EB8[eax]; jmp jpt_557DCE[ecx*4])
         {
-        case 27:                                                       // byte_557EB8[0] = 0 -> jpt[0] = loc_557DD9
+        case 7:                                                        // byte_557EB8[0] = 0 -> jpt[0] = loc_557DD9 (the table raw-verified 2026-12-05)
             effective = 48;                                            // 0x557DD9-DB (mov dl, 30h)
             break;
-        case 28:                                                       // byte_557EB8[1] = 1 -> jpt[1] = loc_557DE1
+        case 8:                                                        // byte_557EB8[1] = 1 -> jpt[1] = loc_557DE1
             effective = 31;                                            // 0x557DE1-E3 (mov dl, 1Fh)
             break;
-        case 47:                                                       // byte_557EB8[20] = 2 -> jpt[2] = loc_557DD5 - the GUNGAN_FOUNDATION bake (terrain_gen.cpp:259 + iuserpatch.cpp:316/324 writeByte(0x557DD6, 53): the arm's imm32 vanilla 4 -> 53; 47 = the gungan foundation terrain)
+        case 27:                                                       // byte_557EB8[20] = 2 -> jpt[2] = loc_557DD5 - the GUNGAN_FOUNDATION bake (terrain_gen.cpp:259 + iuserpatch.cpp:316/324 writeByte(0x557DD6, 53): the arm's imm8 vanilla 4 -> 53; 27 = the gungan foundation terrain)
             effective = 53;                                            // 0x557DD5-D7 (mov edx, 53 under the patch)
             break;
-        case 49:                                                       // byte_557EB8[22] = 3 -> jpt[3] = loc_557DDD
+        case 29:                                                       // byte_557EB8[22] = 3 -> jpt[3] = loc_557DDD
             effective = 30;                                            // 0x557DDD-DF (mov dl, 1Eh)
             break;
-        default:                                                       // def_557DCE (the effective keeps - INCL. terrain 45: byte_557EB8[18] = 4 = the default selector, the table verified lst :574105-:574111)
+        default:                                                       // def_557DCE (the effective keeps - every other selector byte = 4 -> jpt[4], the out-of-range ja -> def; the table raw-verified 2026-12-05: 0,1,4x17,2,4,3 @0x557EB8)
             break;
         }
     }
