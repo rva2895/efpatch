@@ -2512,17 +2512,148 @@ int RGE_Combat_Object::moveAwayFrom(int a1, int a2)
 }
 
 // ----------------------------------------------------------------------------
-// RGE_Combat_Object::attack3 - the slot-238 append. THE FORWARDER (the
-// UNOWNED export - the audit: the .lst proc list vs the installer hooks;
-// the 857B RGE fire function @0x004443C0 until its dedicated decode).
-
-static unsigned __int8 (__thiscall *const rco_attack3_orig)(RGE_Combat_Object*, float, float, float, RGE_Combat_Object*) =
-    (unsigned __int8 (__thiscall *)(RGE_Combat_Object*, float, float, float, RGE_Combat_Object*))0x004443C0;
-
-unsigned __int8 RGE_Combat_Object::attack3(float a1, float a2, float a3, RGE_Combat_Object* a4)
+// RGE_Combat_Object::attack3 - the slot-238 override (the Missile tier
+// inherits the slot; the owned TC attack2's tail constant-call routes).
+// THE FIRE FUNCTION (the RGE tier). Original: @ 0x004443C0
+// (idb_functions.h). Range [0x4443C0,0x444719) 864 B (lst :118542/:118855,
+// retn 10h = 4 stack args - the idb proto arg-for-arg; the original caller
+// TRIBE attack2 stages exactly the 4 pushes at 0x55BDF6-0x55BE00 and
+// itself retns 10h). ALL SINGLE-PASS (3 asm back-edges < the bar).
+// Decode (asm 0x4443C0-0x444719, asm-primary: the .c's slot model garbled
+// by IDA's esp-tracking through the indirect make_new_obj call - the
+// render form [esp+N+label] resolved as the two-part operand
+// disp+label_value, verified against the owned callees' contracts; the
+// strict control-flow verification: 20 branches = 20 gate-table rows =
+// the emitted jcc count; the 10 joins reconciled 1:1; the 2 exits mapped):
+// 1. the missile_id gate: mid = (i16)master_obj->missile_id @+340;
+//    mid < 0 -> return 0 (jl loc_444713, xor al,al).
+// 2. the muzzle math (the 53-bit x87 chain, ONE m32 store-round per coord
+//    - the rule (d)): cos/fsin of angle @+200 (the <=1-ulp CRT class per
+//    volley_attack); mx = -sin*wox@348 + cos*woy@352 + world_x@72;
+//    my = cos*wox + sin*woy + world_y@76; mz = woz@356 + world_z@80.
+// 3. in_range = sqrt(rx@60^2 + ry@64^2) + weapon_range@324 + 2.0f
+//    (flt_6552F4).
+// 4. missile_master = owner->master_objects[mid] (+74); missile =
+//    make_new_obj slot 12 (+0x30) at the muzzle (the staging: z,y,x,owner);
+//    NO null guard (the asm has none).
+// 5. the height fetch (the 4-branch gate into loc_4444F2; the 4 inbounds
+//    reconcile 1:1): target_y >= 0.0f && target_x >= 0.0f (the ah,1 rows
+//    = the literal >= MATCH) && (double)map_width > (double)target_x &&
+//    (double)map_height > (double)target_y (the ah,41h rows = the literal
+//    > MATCH; the int-vs-float compares at 53-bit = the exact doubles) ->
+//    target_z = (float)map_row_offset[ftol(y)][ftol(x)].height @+6 (the
+//    height OVERWRITES the target_z param slot - the .c's z form; the
+//    xor ecx,ecx zero-extension makes the fild clean).
+// 6. init_missile2(missile, launcher=attacker, x=target_x, y=target_y,
+//    z=target_z(height-overwritten), in_range, attack_count@+368, target=0)
+//    - the DIRECT call :2070 OWNED -> routes (the qualified member form).
+// 7. the area-notify scan (the gates: weapon_range > 1.0f && AER@328 >
+//    0.0f - the two ah,41h MATCH rows): the four ftol chains +-2 into the
+//    i16 locals (the asm's bp/bx/ax 16-bit forms), the clamps vs
+//    map_width+1/map_height+1 (the i16 inc forms); the scan = for y in
+//    [y_min..y_max) x for x in [x_min..x_max) - the map chain RE-READ per
+//    inner iteration (asm 0x44622-0x44634, the faithful live reload; the
+//    asm's byte-stride cursor [disp+label] walks = the indexed
+//    map_row_offset[y][x] form, the element stride 32 = sizeof(RGE_Tile)
+//    verified); the per-tile: TileObject_Count @13 (the LIVE re-read per
+//    object, asm 0x446A8); the objects @+20 (Object_List); the gates:
+//    != this / (u8)obj.master.area_effect_object_level@155 >= (u8)our
+//    area_effect_level@332 (jb = the >= proceed; the u8-vs-u8 unsigned
+//    compare = the promoted-int signed compare, identical) / obj.owner->
+//    computerPlayer() == 1 (the PLAYER vtbl slot 7 = +0x1C); the notify
+//    527 ON THE TARGET (slot 120 = +0x1E0): (caller=this->id,
+//    recipient=obj->id, 527, p1=this->id, p2=(int)obj->hp @60,
+//    p3=obj.master.hp @50 i16) - p3 = the i16 MASTER hp field (the asm
+//    0x44680 movsx word [eax+32h]; the enter-decode's i16 hp class - the
+//    TC9-era "p3 = the group" note did not transfer to the RGE sibling).
+//    The scan locals live in the callee's own arg slots + var_4/var_C
+//    (the disp+label arithmetic: every store/read = entry+4/+8/+C/+10 or
+//    var_4/var_C - NO caller-frame access; the prior presentation's
+//    "dead caller-frame write" claim = the arithmetic error, withdrawn).
+// 8. the join loc_4446EA (the 7 inbounds reconcile 1:1) -> the notify 512
+//    (slot 120 on this): (caller=this->id, recipient=this->id, 512,
+//    p1=600 RGE_UNITAI_ACTION_ATTACK, p2=-1, p3=0) (the asm 0x446EF-701;
+//    the .c's 4-arg render dropped p1/p2/p3 - the known arg-drop class);
+//    return 1. The missile_id-gate exit returns 0.
+// ----------------------------------------------------------------------------
+#pragma float_control(precise, on, push)
+unsigned __int8 RGE_Combat_Object::attack3(float target_x, float target_y, float target_z, RGE_Combat_Object* attacker)
 {
-    return rco_attack3_orig(this, a1, a2, a3, a4);
+    TRIBE_Master_Combat_Object* master = (TRIBE_Master_Combat_Object*)this->master_obj;   // asm 0x4443C6 ([edi+14h])
+    short missile_id = master->missile_id;                         // asm 0x4443C9-0x4443E4 (mov cx,[eax+154h] @+340; movsx ecx,cx)
+    if (missile_id < 0)                                            // asm 0x4443D0-0x4443D3 (test cx,cx; jl loc_444713)
+        return 0;                                                  // asm 0x444713-0x444719 (xor al,al; retn 10h)
+
+    double cs = cos((double)this->angle);                          // asm 0x4443D9-0x4443DF (fld [edi+C8h] @+200; fcos; the <=1-ulp class per volley_attack)
+    double sn = sin((double)this->angle);                          // asm 0x4443E7-0x4443ED (fld/fsin)
+    float muzzle_x = (float)(-sn * (double)master->weapon_offset_x + cs * (double)master->weapon_offset_y + (double)this->world_x);   // asm 0x4443EF-0x44440A (the 53-bit chain; the store @0x444406)
+    float muzzle_y = (float)(cs * (double)master->weapon_offset_x + sn * (double)master->weapon_offset_y + (double)this->world_y);    // asm 0x44440A-0x44441F (the store @0x44441C)
+    float muzzle_z = (float)((double)master->weapon_offset_z + (double)this->world_z);   // asm 0x444423-0x44442C (wox/y/z @348/352/356; the store @0x444429)
+    double in_range = sqrt((double)master->radius_x * (double)master->radius_x           // asm 0x444430-0x44444E (rx@60; ry@64; fsqrt @0x44444E)
+        + (double)master->radius_y * (double)master->radius_y)
+        + (double)master->weapon_range + 2.0;                      // asm 0x444455 (+[eax+144h] @324) / 0x444462 (+flt_6552F4 = 2.0f)
+
+    RGE_Master_Static_Object* missile_master = this->owner->master_objects[missile_id];   // asm 0x44445B-0x444468 ([edi+18h] owner @+24; +74 master_objects; ecx*4)
+    RGE_Missile_Object* missile = (RGE_Missile_Object*)missile_master->vfptr->make_new_obj(missile_master,   // asm 0x44446B-0x444471 (slot 12 = +0x30)
+        (RGE_Player*)this->owner, muzzle_x, muzzle_y, muzzle_z);   // asm 0x444444-0x444460 (the staging: mz, my, mx, owner)
+
+    if (target_y >= 0.0f && target_x >= 0.0f)                      // asm 0x444474-0x4444A2 (the two fld/fcomp const_f_zero/test ah,1/jnz rows - the literal >= MATCH)
+    {
+        RGE_Map* map = this->owner->world->map;                    // asm 0x444480-0x444489 ([edi+18h]->+8C world->+34 map; the load-hoist = the codegen-neutral class)
+        if ((double)map->map_width > (double)target_x              // asm 0x4444A4-0x4444B2 (fild [ebx+8]; fcomp; ah,41h; jnz - the literal > MATCH)
+            && (double)map->map_height > (double)target_y)         // asm 0x4444B2-0x4444BE (fild [ebx+C]; fcomp)
+            target_z = (float)map->map_row_offset[(int)target_y][(int)target_x].height;   // asm 0x4444C0-0x4444EE (the ftol pair @0x4444C4/C8->C9/D5; the row [ebx+ebp*4]; shl eax,5; the height byte @+6 via the xor-zeroed ecx; fild/fstp = the int->float)
+    }
+    missile->RGE_Missile_Object::init_missile2(attacker, target_x, target_y, target_z,   // asm 0x4444F2-0x444516 (:2070 OWNED -> routes; the staging: target=0, attack_count, in_range, z, y, x, launcher)
+        (float)in_range, this->attack_count, 0);                   // asm 0x4444F5 (mov edx,[edi+170h] - edi = THIS: the RUNTIME attack_count @368, NOT a master field) / the in_range store-round @0x44446D (fstp var_4)
+
+    if (master->weapon_range > 1.0f && master->area_effect_range > 0.0f)   // asm 0x44451E-0x444546 (the two fcomp/ah,41h/jnz rows - the literal MATCH)
+    {
+        short x_min = (short)((int)((double)target_x - (double)master->area_effect_range) - 2);   // asm 0x44454C-0x444568 (fsub [esi+148h] @328; __ftol; mov bp,ax; sub ebp,2)
+        short x_max = (short)((int)((double)target_x + (double)master->area_effect_range) + 2);   // asm 0x44455B-0x44457D (fadd; __ftol; mov bx,ax; add ebx,2)
+        short y_min = (short)((int)((double)target_y - (double)master->area_effect_range) - 2);   // asm 0x444570-0x44458F
+        short y_max = (short)((int)((double)target_y + (double)master->area_effect_range) + 2);   // asm 0x444585-0x44459B
+        if (x_min < 0)                                             // asm 0x44459E-0x4445A3 (test bp,bp; jge skip; xor ebp,ebp)
+            x_min = 0;
+        RGE_Map* map = this->owner->world->map;                    // asm 0x4445A5-0x4445B1 (the reload)
+        if (x_max > map->map_width + 1)                            // asm 0x4445B4-0x4445C0 (movsx esi,bx; the width i32; inc; cmp; jle skip; mov bx+inc - the i16 store)
+            x_max = (short)(map->map_width + 1);
+        if (y_min < 0)                                             // asm 0x4445C2-0x4445D0 (cmp word [esp+x],0; jge skip)
+            y_min = 0;
+        if (y_max > map->map_height + 1)                           // asm 0x4445D2-0x4445E1 (the height i32; inc; cmp; mov ax+inc)
+            y_max = (short)(map->map_height + 1);
+        if (y_min < y_max)                                         // asm 0x4445E3-0x445F5 (the movsx pair; cmp; jge loc_4446EA)
+        {
+            for (int y_cur = y_min; y_cur < y_max; ++y_cur)        // asm 0x446DD-0x446E4 (inc edx; cmp [esp+target_x]-slot y_max; jl loc_444609)
+            {
+                for (int x_cur = x_min; x_cur < x_max; ++x_cur)    // asm 0x44609-0x44618 (cmp esi,ebx; jge; the count = x_max - x_min decremented in the do-while form - the for-form value-identical)
+                {
+                    RGE_Tile* tile = &this->owner->world->map->map_row_offset[y_cur][x_cur];   // asm 0x44622-0x44634 (the world->map->row_offset chain RE-READ per iteration; the row base [eax+edx*4]; +ecx = the 32-byte element stride = the indexed element address)
+                    if (tile->TileObject_Count != 0)               // asm 0x44637-0x4463F (mov al,[ebx+ecx+0Dh] @13; test; jz loc_4446BF - the for-form covers the zero count: the redundant-guard collapse documented)
+                    {
+                        RGE_Static_Object** obj_list = tile->Object_List;   // asm 0x44641-0x4464B (the objects @+20; [ebx+14h])
+                        for (int obj_idx = 0; obj_idx < tile->TileObject_Count; ++obj_idx)   // asm 0x446A5-0x446B1 (the count LIVE RE-READ per iteration @0x446A8 mov al,[ebx+0Dh])
+                        {
+                            RGE_Combat_Object* obj = (RGE_Combat_Object*)obj_list[obj_idx];   // asm 0x4464B-0x44651 ([ebx+14h][ebp*4]; the IDA's own downcast)
+                            if (obj != this                                             // asm 0x44651-0x44653 (cmp esi,edi; jz)
+                                && (int)obj->master_obj->area_effect_object_level >= (int)master->area_effect_level   // asm 0x44655-0x44669 (mov cl,[edx+9Bh] @155; mov dl,[eax+14Ch] @332; cmp; jb = the >= proceed)
+                                && obj->owner->vfptr->computerPlayer(obj->owner) == 1)   // asm 0x4466B-0x44676 (call [edx+1Ch] = the PLAYER vtbl slot 7; cmp eax,1)
+                            {
+                                obj->notify(this->id, obj->id, 527,                    // asm 0x4468E-0x4469B (slot 120 = +0x1E0 on THE TARGET; the caller = this->id; the recipient = obj->id; 527)
+                                    this->id, (int)obj->hp,                            // asm 0x4467D-0x44648D (fld [esi+3Ch] @60; __ftol; p2)
+                                    obj->master_obj->hp);                              // asm 0x4467B+0x446484 (movsx word [master+32h] @50 = the i16 master hp; p3)
+                            }
+                        }
+                    }
+                }                                                  // asm 0x446C3-0x446CF (ecx += 20h; dec eax; jnz - the byte-stride walk, the indexed form's equivalent)
+            }
+        }
+    }
+    notify(this->id, this->id, 512,                                // asm 0x446EA-0x44701 (slot 120 = +0x1E0 on this; the caller = the recipient = this->id)
+        RGE_UNITAI_ACTION_ATTACK, -1, 0);                          // asm 0x446EF-0x446FD (p1 = 258h = 600 = RGE_UNITAI_ACTION_ATTACK; p2 = -1; p3 = 0)
+    return 1;                                                      // asm 0x446A4-0x44710 (mov al,1; the pops; add esp,10h; retn 10h)
 }
+#pragma float_control(pop)
 
 
 // ---- the trampolines (the ::new global form for the ctors per the migration
@@ -2719,6 +2850,10 @@ static int __fastcall RGE_Combat_Object_gather_trampoline(
 static int __fastcall RGE_Combat_Object_attack2_trampoline(
     RGE_Combat_Object* this_, DWORD dummy, int oID, int unconditional)
 { return  this_->RGE_Combat_Object::attack2(oID, unconditional); }
+// 0x004443C0 <- attack3
+static unsigned __int8 __fastcall RGE_Combat_Object_attack3_trampoline(
+    RGE_Combat_Object* this_, DWORD dummy, float target_x, float target_y, float target_z, RGE_Combat_Object* attacker)
+{ return  this_->RGE_Combat_Object::attack3(target_x, target_y, target_z, attacker); }
 // 0x00444170 <- attack4
 static unsigned __int8 __fastcall RGE_Combat_Object_attack4_trampoline(
     RGE_Combat_Object* this_, DWORD dummy, RGE_Static_Object* target, RGE_Combat_Object* launcher)
@@ -2787,6 +2922,7 @@ void install_RGE_Combat_Object()
     setHook((void*)0x00445660, RGE_Combat_Object_moveTo_trampoline);
     setHook((void*)0x004457F0, RGE_Combat_Object_gather_trampoline);
     setHook((void*)0x00445190, RGE_Combat_Object_attack2_trampoline);
+    setHook((void*)0x004443C0, RGE_Combat_Object_attack3_trampoline);
     setHook((void*)0x00444170, RGE_Combat_Object_attack4_trampoline);
     setHook((void*)0x00443EE0, RGE_Combat_Object_area_attack_trampoline);
     setHook((void*)0x00445AB0, RGE_Combat_Object_enter_trampoline);

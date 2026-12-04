@@ -18,9 +18,11 @@
 // - slot 126 moveAwayFrom: the Combat default = nullsub_26 @0x0057CCE0
 //   (xor eax,eax; retn 8 - byte-identical to Action's nullsub_23) - the
 //   FORWARDER call form (never a reimplementation).
-// - slot 238 attack3: UNOWNED (857B @0x004443C0 - the audit reconciles the
-//   ownership question: the .lst proc list vs the installer hooks) - the
-//   FORWARDER virtual until its dedicated decode.
+// - slot 238 attack3: OWNED 2026-12-04 (the 864B RGE fire function
+//   @0x004443C0 decoded asm-primary - the strict control-flow verification:
+//   20 branches = 20 gate-table rows; the 10 joins reconciled; the 2 exits;
+//   the indexed map_row_offset form; NO caller-frame access - the prior
+//   "dead caller-frame write" claim = the arithmetic error, withdrawn).
 // - slots 237-246: the appended block (the hide-and-append for setup/inAt
 //   tackRange - the different signatures vs the base members at slots
 //   235/92; the new slots allocated in the binary DD order).
@@ -133,7 +135,7 @@ public:
     // ---- override keyword) ----
     virtual unsigned __int8 area_attack(float, float, float, RGE_Combat_Object *,
                                         RGE_Static_Object *, RGE_Static_Object *);   // slot 237 (0x00443EE0)
-    virtual unsigned __int8 attack3(float, float, float, RGE_Combat_Object *);       // slot 238 (0x004443C0) - FORWARDER
+    virtual unsigned __int8 attack3(float, float, float, RGE_Combat_Object *);       // slot 238 (0x004443C0) - OUR HOOK
     virtual unsigned __int8 attack4(RGE_Static_Object *, RGE_Combat_Object *);       // slot 239 (0x00444170)
     virtual unsigned __int8 do_attack(RGE_Static_Object *, RGE_Combat_Object *,
                                       float, float, float, float);                   // slot 240 (0x00444720)
