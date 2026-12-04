@@ -589,24 +589,29 @@ __declspec(naked) void on_tech_tree_destructor() //0046405C
     }
 }
 
-void __fastcall RGE_Object_List__removeAllObjects_new(RGE_Object_List* ol)
-{
-    RGE_Object_Node* node = ol->list;
-    RGE_Object_Node* node_cur;
-
-    while (node)
-    {
-        if (node->node)
-            node->node->__vecDelDtor( 1);
-        node_cur = node;
-        node = node->next;
-        free_internal(node_cur);
-    }
-
-    ol->list = NULL;
-    ol->number_of_objects = 0;
-    ol->next_node = NULL;
-}
+// RETIRED (batch N2, the RGE_Object_List.cpp bake): the canonical
+// RGE_Object_List__removeAllObjects_new now lives in
+// src/engine/object/RGE_Object_List.cpp with this handler's node-free
+// behavior folded in (the REMOVEALL_FREE_NODES marker there). The body is
+// tombstoned per the collision naming rule; the hook site below retired.
+//void __fastcall RGE_Object_List__removeAllObjects_new(RGE_Object_List* ol)
+//{
+//    RGE_Object_Node* node = ol->list;
+//    RGE_Object_Node* node_cur;
+//
+//    while (node)
+//    {
+//        if (node->node)
+//            node->node->__vecDelDtor( 1);
+//        node_cur = node;
+//        node = node->next;
+//        free_internal(node_cur);
+//    }
+//
+//    ol->list = NULL;
+//    ol->number_of_objects = 0;
+//    ol->next_node = NULL;
+//}
 
 __declspec(naked) void on_game_id_of_resource_object() //00586F15
 {
@@ -943,7 +948,10 @@ void setMiscBugfixHooks(int ver)
     setHook((void*)0x0046405C, on_tech_tree_destructor);
 
     //object list memory leak
-    setHook((void*)0x004AEA70, RGE_Object_List__removeAllObjects_new);
+    // RETIRED (batch N2): the target is owned - install_object's
+    // RGE_Object_List__removeAllObjects_new carries this handler's node-free
+    // behavior baked (the REMOVEALL_FREE_NODES marker in RGE_Object_List.cpp).
+    //setHook((void*)0x004AEA70, RGE_Object_List__removeAllObjects_new);
 
     //game id of resource object bad rtype
     setHook((void*)0x00586F15, on_game_id_of_resource_object);

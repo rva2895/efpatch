@@ -11001,3 +11001,118 @@ notify 523/510, action 133, attributes [212]/[98]/[164]/[165], the
 canAttackUnit id-ladder scan-set, SN 6, the attribute mode >= 4, the
 held-type 4, the history events 5/7, the terrain snow set
 {32,33,34,36,47}, the farm-placed terrain 29)."
+
+## SESSION (2026-12-04, the small-classes track): BATCH N1 - RGE_New_Object_List
+
+- THE OBJECT-LIST FAMILY EVALUATED (prefix-agnostic census): RGE_New_Object_List
+  = the flat array (no vtable); RGE_Player_Object_List = the same field block +
+  vfptr (1-slot vtable Load); TRIBE_Object_List = derived (ctor 0x5CD5A0 base
+  call + vfptr swap; the Load override handles types 70/80, else the base);
+  RGE_Object_List = the unrelated linked-node world-side family (the reusable
+  pools, wonders, relics, gates, Gaia creatures). TRIBE_Player news its 3 lists
+  as TRIBE_Object_List (Gaia id-0 sleeping list 16384/8192); load_list
+  (0x4AEE80) = the type-byte driver -> vfptr->Load slot 0. The Player/TRIBE
+  Load pair was ALREADY OWNED (the 2026-11-30 loader batch).
+- BATCH N1 (owner-approved + WRITTEN): RGE_New_Object_List 5/5 (473 B) - ctor
+  0x4AFAE0 / destructor 0x4AFB20 / Add_node 0x4AFB30 (returns the slot address;
+  grow = memcpy + delete-after-copy) / Remove_node 0x4AFBA0 (DeletingAll guard +
+  swap-with-last) / Count 0x4AFBF0 (the OR-term type compound -> skip =
+  group<0 && type>=0 && combat_level!=type @0x9C; the count live-reloaded per
+  iteration; the entry guard collapsed - RESTRUCTURE documented). NEW FILE
+  src/engine/object/RGE_New_Object_List.cpp + the wiring. GATES: TU 0/0; /Fa
+  clean (ret 0/4/8/36; cvttss2si x2 = the field-conversion form); width diff
+  PASS x4 + Count manual (the extractor's cvttss2si gap); scan exit 0;
+  defs/refs 5/5; LINK CLOSED (efpatch.dll 822,272). TOOL NOTES: the width-diff
+  auto-find hijack (explicit -LstStart/-LstEnd required for sibling method
+  names) + the cvttss2si tuner gap (2nd instance). In-game owed. NEXT:
+  RGE_Object_List (8 procs, 931 B) -> the Player-list remainder (14, 2,444 B)
+  -> the TRIBE ctor (29 B).
+- BATCH N2 (owner-approved + WRITTEN): RGE_Object_List 8/8 (931 B) - ctor
+  0x4AEA00 (stores the GAME'S vftable 0x65C4A4 as the cpp-local typed
+  constant - the class unconverted, the E9 neutrality holds) / destructor
+  0x4AEA20 (the slot-0 virtual deletes + THE HEAD-LEAK QUIRK: walk 2 frees
+  head->next per re-read loop, the head block never freed - vanilla verbatim)
+  / removeAllObjects 0x4AEA70 / empty_list 0x4AEAB0 (frees EVERY node - the
+  destructor's quirk absent) / add_node 0x4AEAF0 (calloc_internal(1, 16); the
+  prepend; NO SEH) / remove_node 0x4AEB30 (the given-node skip + the iterator
+  fix) / find_by_id 0x4AEBA0 (the runtime id @0x10 INT dword cmp) / load
+  0x4AEBD0 (the 7-arm tier factory - SEH chunk 0x642A70 folded per arm, NO
+  readUnitExtra asm-verified - the real contrast vs Player::Load; the seven
+  ctor_read folds address-exact). BAKE: REMOVEALL_FREE_NODES
+  (miscbugfix.cpp:592 - the legacy handler freed the node blocks the vanilla
+  leaked; folded, the body tombstoned, the :951 hook retired; found by the
+  LNK2005 at the link). THE SWITCH-TABLE DISPOSITION: the emitted byte VALUES
+  differ from byte_4AEE04 at indices 30/40/50 (MSVC assigns the DD indices in
+  SORTED case order; the original in its own arm order) - the partition
+  identity proven per-type->callee via the push sizes; the documented
+  deliberate encoding divergence. GATES: TU 0/0 x2; /Fa clean (9 PROCs, ret
+  0/4/8/12, the vftable immediate x2, x0.0-fold 0, this=ecx); width diff 7/8
+  PASS + load manual (the [ebp+N] frame args read as fields - the extractor's
+  [esp+N+symbol] blindness, 3rd instance) + removeAllObjects re-run PASS
+  post-bake; scan exit 0; defs/refs 8/8; LINK CLOSED (efpatch.dll 823,296).
+  TOOL NOTE: the collision scan's SELF class masks the duplicate-setHook
+  case (two files hooking one address) - the LINK gate was the detector; the
+  dupe-check refinement owed. In-game owed. NEXT: the Player-list remainder
+  (14, 2,444 B) -> the TRIBE ctor (29 B).
+- BATCH N3 (owner-approved incl. items 1-2 + WRITTEN): RGE_Player_Object_List
+  remainder 14/14 (2,444 B; the class COMPLETE 15/15 incl. the owned Load) -
+  ctor 0x4AEE40 / load_list 0x4AEE80 (the type-byte loop -> the slot-0 Load
+  dispatch, HOOKED routes) / destructor 0x4AEF00 / Add_node 0x4AEF50 (the
+  grow re-stamps player_object_node @+0x68) / Remove_node 0x4AEFF0 (the
+  given-node path = the SLOT POINTER sub+sar2; the moved object's
+  back-pointer re-stamp via the list re-read) / Save 0x4AF2F0 (the save
+  virtual slot 40) / rehook_list 0x4AF350 (slot 39) / Update 0x4AF380 (the
+  update slot 37 -> recycle_out_of_game slot 30 + --i; the MouseSystem poll
+  every 90 iterations) / find_by_master_ids 0x4AF3E0 (the find_path probe;
+  the SEH chunk 0x642B30 = the BPath unwind fold; the AND-form sentinel) /
+  find_by_master_id 0x4AF610 (+the skipId exclusion; the OR-form sentinel) /
+  find_by_id 0x4AF790 (the ONLY count-SNAPSHOTTED walk) / find_by_group
+  0x4AF7D0 (+the null-object skip; the OR-form) / RemoveAllObjects 0x4AF940
+  (no array free, no vfptr store) / Count 0x4AF980 (the inside_obj branch -
+  the rect reads the CONTAINER's coords; the is_powered slot-21 gate).
+  POLARITY: the sentinel pair = X87_EQ_NAN at 4 sites (group/master_id OR-
+  form, master_ids AND-form - the .c's literal ==/!= diverge on NaN); the
+  scoring = dy*dy+dx*dx at 53-bit compared UNROUNDED vs the best, the best
+  stored as FLOAT (the rule-(e) store); lookupZone/find_path are u8-returning
+  in the idb (the asm's and eax,0FFh = the declared returns; the .c's
+  unmasked renders = the artifact). BAKES: SAVE_UNIT_EXTRA (casts.cpp:606
+  writeSaveHook @0x4AF323 - writeUnitExtra per object after the save virtual;
+  the site retired) + COUNT_OBJECTS_LIMIT (conditions.cpp:912 @0x4AFAA9 - the
+  5400-result cap; the site retired). TRADE @0x4AF596/0x4AF5EE = THE DEAD
+  MODULE (setTradeHooks commented dllmain:344) - no bake, DISPOSITIONED in
+  collision_dispositions.txt; the code copies snapshot Count at :325 BEFORE
+  install_engine :765 (the vanilla bodies preserved) + the reloc dispatcher
+  0x5F207E routes INTO the Count entry (no entry fight). NEW BINDING (item 1
+  owner-approved): MouseSystem = TMousePointer** const @0x006ACCF0
+  (common.h/cpp). RAW-STORAGE (item 2 owner-approved): the BPath local in
+  find_by_master_ids (the canQuickPath precedent). GATES: TU 0/0 x4
+  (Player_List/common/casts/conditions); /Fa (16 PROCs, ret widths, the
+  vftable immediate x2, the named virtuals +160/+156/+148/+120/+84 + the
+  slot-0 dispatches, the 5 constant folds address-exact, MouseSystem x2,
+  player_object_node +104 x4, x0.0-fold 0, this=ecx); width diff 11/14 PASS
+  + load_list/find_by_master_ids/Count manual (the lea-indirection, the
+  ebp-frame-arg, the cvttss2si form gaps - the carried families); scan exit
+  0 (842 targets); defs/refs 15/15; LINK CLOSED (efpatch.dll 826,368).
+  In-game owed. NEXT: the TRIBE_Object_List ctor (29 B - the tier completes)
+  -> the small-classes ladder per the census.
+- BATCH N4 (owner-approved + WRITTEN): TRIBE_Object_List ctor 0x5CD5A0
+  (29 B) - the tier COMPLETE (2/2). The base RGE_Player_Object_List ctor
+  (HOOKED - routes; the cross-class cast) + the vfptr swap to the game's
+  TRIBE table 0x6677FC + return this. GATES: TU 0/0; the emission exact
+  (the base-ctor fold call eax; ret 8); width diff PASS; scan exit 0;
+  defs/refs 2/2; LINK CLOSED (efpatch.dll 826,368 - the same allocation,
+  the ctor folded into an existing gap). In-game owed. THE OBJECT-LIST
+  FAMILY COMPLETE: RGE_Object_List 8/8, RGE_New_Object_List 5/5,
+  RGE_Player_Object_List 15/15, TRIBE_Object_List 2/2 (30 hooks). The
+  small-classes ladder continues per the census ranking.
+- CORRECTION (the owner-reported idb declaration error, fixed 2026-12-04):
+  RGE_Object_List__RGE_Object_List's prototype now declares the
+  RGE_Object_List* RETURN (idb_functions.h:2282 - was void). The asm truth
+  (the head mov eax,ecx + the bare retn, eax = this live) matches the
+  corrected form; the N2 ctor re-declared to the returning form + return
+  this_ (RGE_Object_List.cpp) - the re-rolled emission = the original's
+  shape (the same four stores/widths, eax = this at ret; the register
+  choice + the scheduling = the codegen-neutral class). TU 0/0; LINK CLOSED
+  (826,368). The sibling ctors verified against their idb prototypes
+  (RGE_New_Object_List/RGE_Player_Object_List/TRIBE_Object_List - all
+  declare + return this already, no drift).

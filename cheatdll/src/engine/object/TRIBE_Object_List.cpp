@@ -77,8 +77,42 @@ void __fastcall TRIBE_Object_List__Load_new(TRIBE_Object_List* this_, DWORD dumm
     }
 }
 
+// ============================================================================
+// BATCH N4 (2026-12-04): THE CTOR - THE TIER COMPLETE (2/2). The derived
+// ctor over the identical flat layout: the base RGE_Player_Object_List ctor
+// (HOOKED - routes per the hook-routing ruling) then the vfptr swap. The
+// callers: TRIBE_Player__TRIBE_Player2+1C0/+1FD (unowned - the entry-hook
+// coverage); the constructed lists carry the TRIBE vtable, so the save/load
+// loop's virtual slot-0 dispatch lands in the owned Load_new (the type-70/80
+// factory). The two-pass bar: 29 B, single-pass.
+// ============================================================================
+
+// the game's own vftable (.rdata:006677FC; slot 0 = the original Load entry)
+static TRIBE_Object_ListVtbl* const rge_tribe_object_list_vftable = (TRIBE_Object_ListVtbl*)0x006677FC;
+
+// ----------------------------------------------------------------------------
+// ctor - original @ 0x005CD5A0 (idb_functions.h:5178-region). Range
+// [0x5CD5A0,0x5CD5BD), 29 B, __thiscall, 2 stack args, retn 8, returns this.
+// The base RGE_Player_Object_List ctor (asm 0x5CD5AF - HOOKED, routes; the
+// cross-class cast: the unrelated C++ types with the identical layouts) then
+// the vfptr store (asm 0x5CD5B4 - the swap AFTER the base ctor, the
+// derived-ctor form). No field work of its own - the base ctor inits the
+// whole block.
+// ----------------------------------------------------------------------------
+TRIBE_Object_List* __fastcall TRIBE_Object_List__TRIBE_Object_List_new(
+    TRIBE_Object_List* this_, DWORD dummy, int InitialSize, int growSize)
+{
+    (void)dummy;   // __fastcall register-arg absorb (the original carries 2 stack args)
+
+    RGE_Player_Object_List__RGE_Player_Object_List(
+        (RGE_Player_Object_List*)this_, InitialSize, growSize);        // asm 0x5CD5A7-0x5CD5AF (HOOKED - routes)
+    this_->vfptr = rge_tribe_object_list_vftable;                      // asm 0x5CD5B4 (the vfptr swap)
+    return this_;                                                      // asm 0x5CD5BA-0x5CD5BC
+}
+
 // ============ THE INSTALLER ============
 void install_TRIBE_Object_List()
 {
     setHook((void*)0x005CD5C0, TRIBE_Object_List__Load_new);
+    setHook((void*)0x005CD5A0, TRIBE_Object_List__TRIBE_Object_List_new);
 }

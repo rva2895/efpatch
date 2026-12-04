@@ -963,7 +963,13 @@ stop_counting:
 #pragma optimize( "s", on )
 void make_counter_functions()
 {
-    setHook((void*)0x004AFAA9, count_objects_limit_normal);
+    // retired 2026-12-04 (batch N3): baked into RGE_Player_Object_List__Count_new
+    // (src/engine/object/RGE_Player_Object_List.cpp, the COUNT_OBJECTS_LIMIT
+    // marker) - the 5400-result cap folded into the match arm. The default arm
+    // of unitContainter_countUnits_wrapper (reloc 0x5F207E) jumps INTO the
+    // Count entry (the E9 - routes into Count_new); the two code copies below
+    // keep their own interior limit hooks (their private state).
+    //setHook((void*)0x004AFAA9, count_objects_limit_normal);
 
     DWORD r;
     unitContainter_countUnits_ungarrisoned = new_memory_pages;

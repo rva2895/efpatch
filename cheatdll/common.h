@@ -115,6 +115,7 @@ extern int* const numberObSystemIntersections;
 
 extern int* const OBSystem_Ignore_Scratch_Tile2;   // 0x006AD134 - passableTile2's persistent ignore-id scratch
 extern int* const OBSystem_Ignore_Scratch_Tile;    // 0x006AD0AC - passableTile's persistent ignore-id scratch
+extern TMousePointer** const MouseSystem;          // 0x006ACCF0 - the game's mouse-pointer slot (RGE_Player_Object_List::Update's 90-object poll)
 extern int* const ignoreList_3;                    // 0x006ACE98 - canQuickPath's persistent ignore-id scratch
 
 extern PathingSystem* const pathSystem;

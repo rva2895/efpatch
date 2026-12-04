@@ -2279,7 +2279,7 @@ int (__thiscall* const TMusic_System__get_play_info)(TMusic_System *this_, unsig
 void (__fastcall* const convert_us)(char *string) = (void (__fastcall* const)(char *string))0x004AE8F0;
 void (__fastcall* const addstring)(char **out, char *first, char *last) = (void (__fastcall* const)(char **out, char *first, char *last))0x004AE910;
 void (__fastcall* const getstring)(char **out, char *in) = (void (__fastcall* const)(char **out, char *in))0x004AE9A0;
-void (__thiscall* const RGE_Object_List__RGE_Object_List)(RGE_Object_List *this_) = (void (__thiscall* const)(RGE_Object_List *this_))0x004AEA00;
+RGE_Object_List* (__thiscall* const RGE_Object_List__RGE_Object_List)(RGE_Object_List *this_) = (RGE_Object_List* (__thiscall* const)(RGE_Object_List *this_))0x004AEA00;
 void (__thiscall* const RGE_Object_List__destructor)(RGE_Object_List *this_) = (void (__thiscall* const)(RGE_Object_List *this_))0x004AEA20;
 void (__thiscall* const RGE_Object_List__removeAllObjects)(RGE_Object_List *this_) = (void (__thiscall* const)(RGE_Object_List *this_))0x004AEA70;
 void (__thiscall* const RGE_Object_List__empty_list)(RGE_Object_List *this_) = (void (__thiscall* const)(RGE_Object_List *this_))0x004AEAB0;

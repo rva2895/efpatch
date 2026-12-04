@@ -872,7 +872,10 @@ void setCastHooks()
     // gate folds ahead of the original stealth test (see 0x0054BB42)
     if (g_origRGEStatic) setHook((void*)0x0054BB42, stealth1);   // THE CONVERSION GATE: the interior site (is_invisible, +0x92) - the ORIG leg installs, the NEW leg = the dead bytes (the stealth1 bake carries)
 
-    setHook((void*)0x004AF323, writeSaveHook);
+    // retired 2026-12-04 (batch N3): baked into RGE_Player_Object_List__Save_new
+    // (src/engine/object/RGE_Player_Object_List.cpp, the SAVE_UNIT_EXTRA
+    // marker) - the per-object writeUnitExtra call folded into the save loop
+    //setHook((void*)0x004AF323, writeSaveHook);
     //setHook((void*)0x004AEEEE, readSaveHook); // implemented in decomp obj list loaders
     setHook((void*)0x0061D9A5, verLoadHook1);
     setHook((void*)0x0061DBBA, verLoadHook2);

@@ -20,6 +20,7 @@ int* const numberObSystemIntersections = (int* const)0x006AD574;
 
 int* const OBSystem_Ignore_Scratch_Tile2 = (int* const)0x006AD134;
 int* const OBSystem_Ignore_Scratch_Tile = (int* const)0x006AD0AC;
+TMousePointer** const MouseSystem = (TMousePointer** const)0x006ACCF0;
 int* const ignoreList_3 = (int* const)0x006ACE98;
 
 PathingSystem* const pathSystem = (PathingSystem* const)0x006AEBB0;

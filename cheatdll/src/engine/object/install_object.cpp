@@ -22,6 +22,8 @@ void install_TRIBE_Master_Building_Object();
 void install_TRIBE_Master_Tree_Object();
 void install_RGE_Player_Object_List();
 void install_TRIBE_Object_List();
+void install_RGE_New_Object_List();
+void install_RGE_Object_List();
 
 void install_object()
 {
@@ -47,4 +49,6 @@ void install_object()
     install_TRIBE_Master_Tree_Object();
     install_RGE_Player_Object_List();
     install_TRIBE_Object_List();
+    install_RGE_New_Object_List();
+    install_RGE_Object_List();
 }

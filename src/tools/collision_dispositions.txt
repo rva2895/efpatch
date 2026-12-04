@@ -45,3 +45,9 @@ test.cpp 0x00409874 BLOCK-COMMENT
 # commented at dllmain - the line never runs; the S3-round disposition,
 # no bake per the owner).
 animatedterrain.cpp 0x0054BA83 DEAD-INSTALLER
+# THE DEAD INSTALLER (batch N3, 2026-12-04): trade.cpp's setTradeHooks is
+# commented at dllmain:344 - the find_by_master_ids collect/return pair never
+# installs; the vanilla semantics rule in find_by_master_ids_new. The stub
+# bodies stay as data (the functionlist.cpp disposition).
+trade.cpp 0x004AF596 DEAD-INSTALLER
+trade.cpp 0x004AF5EE DEAD-INSTALLER
