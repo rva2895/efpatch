@@ -1803,6 +1803,7 @@ void setTestHook()
     *do_fixed_update = 1;
     *fixed_update_time = 50;
     writeDword(0x005ED43D, 50);
+    writeDword(0x0061AB77, 5000);
 #endif
 
     efpatch_atexit(setTestHook_atexit);
