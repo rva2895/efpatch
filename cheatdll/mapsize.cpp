@@ -1852,8 +1852,11 @@ void setMapSizeHooks(int ver)
     writeDword(0x60FDB6, (DWORD)mapptr_2);
     writeDword(0x60FDEF, (DWORD)mapptr_2);
     writeDword(0x60FE1F, (DWORD)mapptr_2);
-    writeDword(0x614647, (DWORD)mapptr_2);
-    writeDword(0x61470E, (DWORD)mapptr_2);
+    // RETIRED (batch BN1, 2026-12-04): the VUM ctor/dtor are owned - the
+    // VisibleUnitManager singleton store/clear run the game's original slot
+    // (the MAP_SIZE never-bake rule; the // MAP_SIZE markers at the sites).
+    //writeDword(0x614647, (DWORD)mapptr_2);
+    //writeDword(0x61470E, (DWORD)mapptr_2);
 
     //
 
@@ -1965,10 +1968,15 @@ void setMapSizeHooks(int ver)
     setHook((void*)0x00584A5A, ai_findres_load);
 
     //search for targets
-    setHook((void*)0x00614AC1, visible_unit_managerOnX);
-    setHook((void*)0x00614AEC, visible_unit_managerOnY);
-    setHook((void*)0x00614B43, visible_unit_managerOnPlayer);
-    setHook((void*)0x00614966, visible_unit_managerUpdate);
+    // RETIRED (batch BN1, 2026-12-04): the VUM functions are owned -
+    // GetVisibleUnits_new / Update_Unit_Info_new carry the vanilla
+    // semantics; the big-map coordinate packing (the stubs above) is the
+    // MAP_SIZE never-bake class - the divergence intentionally not carried
+    // (the // MAP_SIZE markers at the owned read/write sites).
+    //setHook((void*)0x00614AC1, visible_unit_managerOnX);
+    //setHook((void*)0x00614AEC, visible_unit_managerOnY);
+    //setHook((void*)0x00614B43, visible_unit_managerOnPlayer);
+    //setHook((void*)0x00614966, visible_unit_managerUpdate);
 
     //visible unit ptr
     setHook((void*)0x0041BCC6, visible_unit_ptr_fix_1);

@@ -11116,3 +11116,255 @@ held-type 4, the history events 5/7, the terrain snow set
   (826,368). The sibling ctors verified against their idb prototypes
   (RGE_New_Object_List/RGE_Player_Object_List/TRIBE_Object_List - all
   declare + return this already, no drift).
+- BATCH BN1 (the managers track; owner-approved incl. the 6 bindings +
+  WRITTEN): RGE_Zone_Map_List 7/7 (1,148 B) + Visible_Unit_Manager 5/5
+  (1,515 B) - 12 hooks, all single-pass. NEW BINDINGS x6 (common.h/cpp):
+  VisibleUnitList_Size/VisibleUnitList (0x7A1C8C/0x7A1CA0 int[5]),
+  VisibleUnitManager (0x7A1CB8 the singleton slot), VIS_UNIT_objects
+  (0x7A1CB4 the object-id -> VUR* DELTA table - the deltas = ptr - 0x144;
+  Update_Unit_Info's back-patch = base + (0x144 - base) + slot VERBATIM -
+  the asm settles the .c's 324 render = the game's own self-indexing
+  scheme, no IR needed), NormalLOS/off_69E46C (0x69E41C/0x69E46C the LOS
+  descriptor slots, the walk end INCLUSIVE). sizeof(RGE_Zone_Map) = 0x52C
+  walked; the save stream = the 255-of-257 truncations (zone_info 0xFF +
+  the head 0x3FC) - the faithful format, the load twin reads the same; the
+  sign-bucket rule compare = the literal > MATCH row + X87_LE_NAN(old,
+  0.0f); Build_Distance_Table = fsqrt + fadd dbl_654DC0 (dq 0.5) + ftol -
+  the written sqrt(double) emits sqrtsd, the value-identical argument (the
+  truncation boundary needs sqrt within 2^-40 of x.5). THE MAPSIZE
+  COLLISIONS (6 interior sites, all MAP-SIZE dispositioned): the big-map
+  coordinate packing x4 (visible_unit_managerOnX/OnY/OnPlayer/Update
+  @0x614AC1/AEC/B43/4966 - the packed {player,x,y} bit-fields; the vanilla
+  byte semantics rule, the // MAP_SIZE markers at the owned sites) + the
+  VisibleUnitManager relocation x2 (writeDword 0x614647/0x61470E - the
+  store/clear disp32s; retired); mapsize.cpp:1968-1971 + :1855-1856
+  retired in place; collision_dispositions.txt +6 rows. THE WIDTH-DIFF:
+  11/12 PASS + GetVisibleUnits CRITICAL = the movzx-vs-dword-load+mask
+  render at the used WORD read (asm 0x614AAF mov ecx,[ebx+6]; and 0FFFFh
+  vs the movzx) - the same 16 bits, the codegen-neutral class, manual OK.
+  GATES: TU 0/0 x4 (ZoneMapList/VUM/common/mapsize); /Fa (12 PROCs,
+  this=ecx, x0.0-fold 0, the sqrtsd form, the delta folds to [VIS_UNIT +
+  324+4k] - the compiler proved the identity); scan exit 0 (842 targets,
+  the DISPOSITIONED rows); defs/refs 7/7 + 5/5; LINK CLOSED (efpatch.dll
+  829,440). In-game owed. NEXT: RGE_Active_Sprite_List (24/1,873) or
+  RGE_Task_List (9/1,653) per the census.
+- BN1 REWRITE (the owner's decode review: "Update_Unit_Info is basically
+  not decoded at all, multiple casts and pointer walks; line 320 and below
+  doesn't make any sense" - ALL FOUR VIOLATIONS ACCEPTED AND FIXED):
+  (1) THE VIS_UNIT_objects MECHANISM RESOLVED (the writer census: the
+  RGE_Game_World ctor 0x61AD15 binds it to world+0xAC; addObject 0x623F4B
+  reassigns on the growth; the VRM AddResource 0x614F22 reads the object
+  pointer) = THE WORLD'S id->object REGISTRY (the RGE_Static_Object*
+  entries - NOT my "delta table" misread; the binding re-typed
+  RGE_Static_Object** in common.h/cpp). THE BACK-PATCH DECODED: ecx =
+  record->object_id; the owner = VIS_UNIT_objects[ecx]; the write
+  [obj+0x144+4*player] = the record = owner->VUR_Ptrs[p] (the VUR_Ptrs
+  @+0x144 = 324 = the RGE_Combat_Object field - the asm's reg+reg
+  encoding). THE TYPED FORM: the (RGE_Combat_Object*) downcast carries the
+  tier constraint (the asm's unconditional +0x144 write = the game's own;
+  the C2 tier-identity precedent) - the numbered item. (2) THE MAGIC
+  NUMBERS FIXED: the ctor cascade = calloc(64, sizeof(VISIBLE_UNIT_REC))
+  (the 64 = the default capacity, the list_size init + the GetVisibleUnits
+  256-cap corroborated) / malloc(256 * sizeof(VISIBLE_UNIT_REC)) / the
+  distance table 32*32 - the sizeof-form throughout. (3) THE VOID
+  ARITHMETIC ELIMINATED: NormalLOS/off_69E46C re-typed int** (the records
+  = the {los,colLo,colHi} int triples); the walk = int* rec = *slot; the
+  stride = rec += 3 (the typed element walk); VisibleUnitList re-typed
+  VISIBLE_UNIT_REC** (the pointer array - the ctor's store = the direct
+  pointer copy; the GetVisibleUnits dest = VisibleUnitList[mapIdx] +
+  count - the typed element arithmetic, no casts). (4) THE GETVISIBLEUNITS
+  WALK REWRITTEN: rec = cats[type].unit_list; the for (k) ++rec walk (the
+  recBase indirection and the memcpy dance dissolved); the used read =
+  the TYPED i16 (the dword-load+0FFFFh-mask render difference DOCUMENTED
+  - the same 16 bits; the typed form per the owner's priority over the
+  emission-exact arithmetic). (5) THE UPDATE_UNIT_INFO BACK-PATCH
+  EMISSION = REGISTER-FOR-REGISTER THE ORIGINAL'S (mov eax,
+  VIS_UNIT_objects / mov eax, [eax+ecx*4] / test / mov [eax+ebp], esi
+  with ebp = the hoisted 324+4p - the asm's add esi,edi/mov [esi+ecx],eax
+  form); Update_Unit_Info WIDTH-VERIFIED PASS CLEAN. GATES: TU 0/0 x3
+  (VUM/common/ZoneMapList); the width diffs: Update PASS, the others =
+  the carried families (the frame args/lea-indirect/the movzx render) all
+  documented; LINK CLOSED (efpatch.dll 829,440). The protocol candidate
+  STANDS (the presentation checklist: the full code + the scan output +
+  the compile status). In-game owed.
+- BN1 SIZE-GROUNDING FIX (the owner catch, line 398: "I don't think your
+  size grounding is correct"): the two tail-block memcpys carried
+  sizeof(VISIBLE_UNIT_REC) - sizeof(int) - the DERIVED arithmetic (the
+  struct total minus the id) instead of the grounded size. THE ASM'S OWN
+  OPERAND = the dword (mov eax,[esi+4]; mov [edi+4],eax - the
+  {distance,player,pos_x,pos_y} block) -> the literal 4 with the asm
+  citation per the structured-I/O rule's literal+citation form (the
+  allocation-sizeof rule does not extend to the block-copy widths; the
+  derived sizeof arithmetic would silently change if the struct grew).
+  FIXED both sites (GetVisibleUnits :398 + Update_Unit_Info's remove
+  tail); the third memcpy (the growth block, oldSize *
+  sizeof(VISIBLE_UNIT_REC)) = the GROUNDED sizeof multiplication (the
+  oldSize records) - untouched. TU 0/0; LINK CLOSED (829,440).
+- BN1 STRUCT-ASSIGNMENT FORM (the owner catch: "isn't it just a struct
+  assignment together with object_id" - the tail-dword derivation and the
+  memcpy both dissolve): GetVisibleUnits = *dest = *rec + dest->distance =
+  losValue (the 8-byte record copy + the distance patch); Update_Unit_Info
+  remove = *slotRec = *last (the full 8-byte copy - the object_id line and
+  the tail memcpy BOTH collapse). THE EMISSIONS = the original's exact
+  dword-pair shapes (GetVisibleUnits: [esi]->[ecx], [esi+4]->[ecx+4];
+  Update remove: the same pair + the id reload between the tail store and
+  the registry read - the original's own 0x6149A5 reload form). The memcpy
+  residue = ONE (the growth block, the grounded oldSize *
+  sizeof(VISIBLE_UNIT_REC) multiplication). Update_Unit_Info
+  WIDTH-VERIFIED PASS; GetVisibleUnits = the carried rows (the typed-i16
+  render at 0x6 documented + the frame locals). TU 0/0; LINK CLOSED
+  (829,440). In-game owed.
+- BN1 CORRECTIONS + THE PROTOCOL VIOLATION RECORD (the owner catch:
+  "wrote the batch before presenting the code" - the presentation carried
+  only the Zone-List bodies + descriptions; the VUM bodies and
+  get_zone_map/get_zone_map2 were absent; the pre-write collision scan was
+  missing (the M6b/S6 class repeated) - the 6 mapsize sites surfaced only
+  post-write; the presented code was not compile-verified (the C2440s; a
+  literal placeholder written into GetVisibleUnits during the chunked
+  write)). THE FIX ROUND (the owner directive "fix the issues"): (1) THE
+  REAL SHIPPED BUG - create_zone_map's append store indexed THE OLD ARRAY
+  one-past-its-end (the swap written BEFORE the store; the .c/asm store
+  via the new-array LOCAL first) - the constructed zone map LEAKED and the
+  appended slot stayed calloc-NULL (the crash/desync class on every
+  new-map generation; the RMM generator is the caller). FIXED: the store
+  via the newList local then the swap (the .c/asm order); the /Fa
+  base-identity check = [ebx+eax*4] with ebx = the newList local (the
+  base-register identity class - the SECOND instance, the unload_object
+  lesson; the width/offset censuses cannot see the base). (2) THE
+  GetVisibleUnits USED READ re-formed to the original's dword-load+mask
+  (memcpy(&raw, (char*)&cat + 6, 4) & 0xFFFF - the emission mov ebp,
+  [ebp+eax*8+6] + and ebp, 65535 = the asm's mov ecx,[ebx+6]/and 0FFFFh
+  EXACT; the CRITICAL closed). The pos_x residual = the [esi-1]-minus
+  encoding (the identical address; the carried minus-form blindness).
+  (3) THE MAP-SIZE RETIREMENTS RATIFIED (the owner's "fix the issues" =
+  the current state stands): the 4 packing sites + the 2 relocation
+  disp32s stay retired, the vanilla semantics rule. (4) THE PROTOCOL
+  CANDIDATE (the owner approval owed): the presentation checklist = the
+  FULL code of every hook + the pre-write collision scan output quoted +
+  the compile status, all three before any write. GATES: TU 0/0 x2; the
+  width diffs re-run (create PASS-except-the-frame-arg family;
+  GetVisibleUnits the 0x6 = BOTH sides the same byte, the [esi-1]
+  encoding = the carried minus-form blindness, manual OK); LINK CLOSED
+  (efpatch.dll 829,440). In-game owed: THE CREATE_ZONE_MAP FIX (the
+  new-map generation path - the pre-fix build leaked the zone map + the
+  NULL slot), the save/load zone round-trip, the VUM tick/search.
+- BN1 TYPED-FIELD REBIND (the owner corrected the IDB field
+  distanceTable -> unsigned __int8 (*)[32][32] - idb_types.h:6193 - and
+  regenerated; the .lst addresses UNCHANGED (the type-only edit, the asm
+  anchors hold); the regenerated .c renders the accesses as the
+  (char*)distanceTable + offset byte forms - the 2D gridding decode
+  stands). Distance_Grid = the cpp-local typedef (unsigned __int8
+  [32][32]); the field indexes via the Distance_Grid& view
+  (*this_->distanceTable, zero casts) in Build_Distance_Table (the grid
+  [los][col] fill - the idx++ walk = the typed col loop per the
+  pointer-arithmetic-element-walk rule - and the grid[row][col] distance
+  pass) and GetVisibleUnits (grid[dyIdx & 0x1F][dxIdx & 0x1F]). The
+  allocation = sizeof(*distanceTable) = 1024 = the whole grid (the
+  sizeof-form grounding; the void* -> the array-pointer needed the
+  explicit (Distance_Grid*) cast - the MSVC rejection, the house form).
+  THE EMISSION: the grid addressing = the original's identical forms
+  (and/and/shl/add/mov in GetVisibleUnits; the row-base hoist
+  shl ecx,5/add ecx,ebp + the col walk on [ecx+eax] in Build = the typed
+  equivalent of the idx++ walk; the imul pairs). THE SIZE GROUNDING FIX
+  (the owner catch: "where does 4 come from?"): the tail-block memcpys =
+  sizeof(VISIBLE_UNIT_REC) - offsetof(VISIBLE_UNIT_REC, distance) = 8-4 =
+  4 - the tail = the FOUR TRAILING u8 FIELDS (distance/player/pos_x/pos_y,
+  the idb :10415-10418; the span = 4-7 exactly, pack(8), no padding) -
+  the derivation anchored on the copy's start field (the offsetof form),
+  NOT the earlier sizeof(int) coincidence; the emissions = the identical
+  dword load/store pairs (verified). THE STRUCT-ASSIGNMENT FORM (the
+  owner catch: "isn't it just a struct assignment"): GetVisibleUnits =
+  *dest = *rec + dest->distance = losValue; Update remove = *slotRec =
+  *last - the emissions = the original's exact dword-pair shapes incl.
+  the id reload at 0x6149A5; the memcpy residue = ONE (the growth block).
+  GATES: TU 0/0 x2 (VUM + the regen sweep); the width diffs: Update PASS,
+  Build/GetVisible = the carried families + the typed-i16 render at 0x6
+  (documented); LINK CLOSED (efpatch.dll 828,928 - the allocation
+  unchanged). In-game owed: the create_zone_map fix (the new-map path),
+  the zone save/load round-trip, the VUM tick/search, the distance-table
+  behavior. NEXT: the small-classes ladder per the census.
+
+## SESSION CLOSE (2026-12-04, late): THE OBJECT-LIST FAMILY + THE MANAGERS BATCH BN1 + THE OPEN VUM CORRUPTION INVESTIGATION
+
+THE SESSION SHIPPED: the object-list family COMPLETE (RGE_Object_List 8/8,
+RGE_New_Object_List 5/5, RGE_Player_Object_List 15/15, TRIBE_Object_List
+2/2 - 30 hooks; the create_zone_map append-store bug FIXED, the goto-free
+remove_node, the idb ctor-prototype correction absorbed); the managers
+batch BN1 (RGE_Zone_Map_List 7/7 + Visible_Unit_Manager 5/5, the 6 global
+bindings owner-approved, the Distance_Grid typedef view, the typed-field
+rebind after the owner's IDB correction distanceTable -> unsigned __int8
+(*)[32][32]). efpatch.dll 828,928, all gates closed per batch. IN-GAME
+VALIDATION OWED for N1-N4 + BN1. THE OPEN ISSUE: Update_Unit_Info_new
+CORRUPTS MEMORY (the owner report; installing the hook ALONE reproduces).
+THREE exhaustive static passes (the control-flow analysis, the complete
+store/load inventory, the type verification from the instruction stream)
+= ALL CLEAN - the emitted body matches the original at every store/load;
+the static is exhausted TWICE - a fourth blind walk is PROHIBITED.
+THE WORKING MODEL (the decoded mechanism): VIS_UNIT_objects (0x7A1CB4)
+= THE WORLD'S id->object registry (the RGE_Game_World ctor 0x61AD15
+binds world+0xAC; addObject 0x623F4B reassigns on the growth; the VRM
+AddResource 0x614F22 DEREFERENCES the entries as the objects - the
++0x48/+0x4C world_x/y reads). Update's delta = (u16)(New^Prior); the
+bit-per-player walk; the append/remove over PlayerDataPtrs[p][Category];
+the back-patch = owner->VUR_Ptrs[p] = the record (the [registry[id] +
+0x144 + 4p] arithmetic = owner+0x144+4p, the VUR_Ptrs @+0x144 = 324 =
+the RGE_Combat_Object field). THE SUSPECT RANKING: (1) THE REGISTRY
+ENTRY LIFECYCLE - the world addObject growth (0x623F35-region) swaps the
+array pointer: THE ENTRY RE-DERIVE SEMANTICS UNVERIFIED (are the
+id->object pairs carried to the new array, or re-indexed/stale?); (2)
+the VUM state from the BN1 ctor (the counts/the cascade) vs Update's
+walks; (3) VUR_Ptrs[9] vs Player_Count; (4) the caller arg values (the
+owned destructor/transform/enter_obj calls re-diffed vs the vanilla
+sites - CLEAN, but re-checkable). THE INSTRUMENT READY: the unhook
+bisect (the setHook line commented = the instant vanilla restore) and
+the A/B logger per the checkAcceleration exemplar. THE OWNER DIRECTIVE:
+NO IMMEDIATE WORK NEXT SESSION - read the state, get ready, then the
+corruption investigation per the owner's observations (the corruption
+shape/trigger not yet supplied - ASK FIRST).
+
+NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the
+object-list family COMPLETE (30 hooks, N1/N2/N4 + BN1 corrections) and
+the managers BN1 (RGE_Zone_Map_List 7/7 + Visible_Unit_Manager 5/5, the
+typed-field rebind on the owner-corrected IDB type distanceTable ->
+unsigned __int8 (*)[32][32], idb_types.h:6193, the Distance_Grid
+[32][32] cpp-local typedef view - the grid indexing replaces the
+shifts; the tail-block memcpys = sizeof - offsetof(distance) = 4 = the
+four trailing u8 fields). efpatch.dll 828,928, all gates closed.
+IN-GAME VALIDATION OWED: N1-N4 + BN1 - PRIORITY: the create_zone_map
+append-store bug fix (the new-map generation path: the pre-fix build
+leaked the zone map and appended a NULL slot), the zone save/load
+round-trip, the VUM tick/search, the distance-table behavior. THE OPEN
+INVESTIGATION (the session's first task): Visible_Unit_Manager__
+Update_Unit_Info_new CORRUPTS MEMORY - installing the hook alone
+reproduces it. THREE exhaustive static passes (the CFA, the store/load
+inventory, the type verification from the instruction stream) = ALL
+CLEAN - do NOT re-walk a fourth time blind. THE WORKING MODEL: VIS_UNIT
+objects (0x7A1CB4) = the world's id->object registry (bound to world+
+0xAC by the RGE_Game_World ctor 0x61AD15); Update's delta =
+(u16)(New^Prior); the back-patch = owner->VUR_Ptrs[p] = the record
+(owner = VIS_UNIT_objects[record.object_id], the VUR_Ptrs @+0x144 = 324
+= the RGE_Combat_Object field, the downcast = the numbered item). THE
+SUSPECT RANKING: (1) the registry entry LIFECYCLE - the world addObject
+growth (0x623F35-region) swaps VIS_UNIT_objects to the new array: THE
+ENTRY RE-DERIVE SEMANTICS UNVERIFIED (the stale id->object pairs after
+the growth = the corruption candidate - derive from the .lst region
+0x623EF0-0x623F54); (2) the VUM state from the BN1 ctor vs Update's
+walks (the counts/the cascade); (3) VUR_Ptrs[9] vs Player_Count; (4)
+the caller arg values (re-diffable). THE METHOD: the owner supplies the
+corruption observations FIRST (the shape: which address/structure/
+values; the trigger: which gameplay) - then the targeted re-walk or
+the A/B logger per the checkAcceleration exemplar (the DIAG protocol,
+owner-requested). ALSO OWED: the protocol amendment (the presentation
+checklist = the full code of every hook + the pre-write collision scan
+output quoted + the compile status, all three before any write - the
+owner approval pending); the BN1 protocol violations recorded (the
+incomplete presentation, the missing pre-write scan, the un-compiled
+presentation - the entries above); the store_read script items (the
+auto-find sibling-name hijack - the explicit -LstStart/-LstEnd
+required; the cvttss2si width gap; the movzx-vs-dword+mask render);
+the collision-scan dupe-check refinement (the duplicate-setHook case -
+the LINK gate was the BN1 detector). PROTOCOL: the approval gate
+before every write; the state writes concise; the DIAG harness
+owner-requested only; no immediate work - read and get ready."

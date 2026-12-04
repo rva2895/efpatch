@@ -6190,7 +6190,7 @@ struct Visible_Unit_Manager
   VISIBLE_UNIT_REC *Return_Buffer[5];
   int Player_Count;
   int Category_Count;
-  unsigned __int8 *distanceTable;
+  unsigned __int8 (*distanceTable)[32][32];
 };
 #pragma pack(pop)
 

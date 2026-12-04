@@ -31,6 +31,17 @@ core.cpp 0x0040A8E0 VALUE-REF
 # (0x61543A) and TRIBE_Building_Object::change_ownership_new (0x555DCF).
 mapsize.cpp 0x0061543A MAP-SIZE
 mapsize.cpp 0x00555DCF MAP-SIZE
+# THE VUM BIG-MAP COORDINATE PACKING (batch BN1, 2026-12-04): the four
+# interior sites inside the owned GetVisibleUnits/Update_Unit_Info - the
+# mod's packed {player,x,y} bit-field scheme (the stubs = the data, the
+# install lines retired in place); the vanilla byte semantics rule, the
+# // MAP_SIZE markers at the owned sites.
+mapsize.cpp 0x00614AC1 MAP-SIZE
+mapsize.cpp 0x00614AEC MAP-SIZE
+mapsize.cpp 0x00614B43 MAP-SIZE
+mapsize.cpp 0x00614966 MAP-SIZE
+mapsize.cpp 0x00614647 MAP-SIZE
+mapsize.cpp 0x0061470E MAP-SIZE
 # THE PATHING PATCHES NOT-USED (the owner's standing ruling 2026-11-20:
 # no bake, no note, no further analysis - the interior targets sit in the
 # dead bytes under the owned BMotion/DIMU entry E9s).

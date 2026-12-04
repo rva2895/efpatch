@@ -652,6 +652,8 @@
     <ClCompile Include="src\engine\object\TRIBE_Object_List.cpp" />
     <ClCompile Include="src\engine\object\RGE_New_Object_List.cpp" />
     <ClCompile Include="src\engine\object\RGE_Object_List.cpp" />
+    <ClCompile Include="src\engine\map\RGE_Zone_Map_List.cpp" />
+    <ClCompile Include="src\engine\map\Visible_Unit_Manager.cpp" />
     <ClCompile Include="src\engine\object\install_object.cpp" />
     <ClCompile Include="src\engine\install_engine.cpp" />
     <ClCompile Include="src\engine\map\RGE_Tile.cpp" />

@@ -116,6 +116,12 @@ extern int* const numberObSystemIntersections;
 extern int* const OBSystem_Ignore_Scratch_Tile2;   // 0x006AD134 - passableTile2's persistent ignore-id scratch
 extern int* const OBSystem_Ignore_Scratch_Tile;    // 0x006AD0AC - passableTile's persistent ignore-id scratch
 extern TMousePointer** const MouseSystem;          // 0x006ACCF0 - the game's mouse-pointer slot (RGE_Player_Object_List::Update's 90-object poll)
+extern int* const VisibleUnitList_Size;            // 0x007A1C8C - the VUM per-player-list result counts (int[5])
+extern VISIBLE_UNIT_REC** const VisibleUnitList;   // 0x007A1CA0 - the VUM per-player-list result buffers (VISIBLE_UNIT_REC*[5])
+extern Visible_Unit_Manager** const VisibleUnitManager;   // 0x007A1CB8 - the singleton slot (the ctor stores, the dtor zeroes)
+extern RGE_Static_Object*** const VIS_UNIT_objects; // 0x007A1CB4 - THE WORLD'S id->object registry: the SLOT holds the RGE_Static_Object** array base (the RGE_Game_World ctor 0x61AD15 binds it to world+0xAC); access = (*VIS_UNIT_objects)[id] - the asm's two-load form (slot load + 4-scaled index)
+extern int** const NormalLOS;                      // 0x0069E41C - the LOS descriptor-slot array base (the {los,colLo,colHi} int triples)
+extern int** const off_69E46C;                     // 0x0069E46C - the walk-end slot (INCLUSIVE - the asm's cmp/jle)
 extern int* const ignoreList_3;                    // 0x006ACE98 - canQuickPath's persistent ignore-id scratch
 
 extern PathingSystem* const pathSystem;

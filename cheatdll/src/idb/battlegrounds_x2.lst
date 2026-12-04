@@ -47428,7 +47428,7 @@
 .text:0041A02B                 push    eax             ; Xpos
 .text:0041A02C                 call    Visible_Unit_Manager__GetVisibleUnits
 .text:0041A031                 mov     numberVisibleObjects, eax
-.text:0041A036                 mov     eax, dword_7A1C9C
+.text:0041A036                 mov     eax, VisibleUnitList_Size+10h
 .text:0041A03B                 test    eax, eax
 .text:0041A03D                 pop     ebp
 .text:0041A03E                 jle     short loc_41A09D
@@ -49929,7 +49929,7 @@
 .text:0041B915                 push    eax
 .text:0041B916                 mov     ecx, esi
 .text:0041B918                 call    dword ptr [edx+20h]
-.text:0041B91B                 mov     eax, dword_7A1C9C
+.text:0041B91B                 mov     eax, VisibleUnitList_Size+10h
 .text:0041B920                 or      ecx, 0FFFFFFFFh
 .text:0041B923                 xor     ebp, ebp
 .text:0041B925                 mov     [esp+10h+var_8], ecx
@@ -49940,7 +49940,7 @@
 .text:0041B93A                 push    edi
 .text:0041B93B
 .text:0041B93B loc_41B93B:                             ; CODE XREF: UnitAIModule__mostDangerousEnemy+C5\u2193j
-.text:0041B93B                 mov     ecx, dword_7A1CB0
+.text:0041B93B                 mov     ecx, VisibleUnitList+10h
 .text:0041B941                 mov     eax, [esi+4]
 .text:0041B944                 test    eax, eax
 .text:0041B946                 mov     edx, [ecx+ebp*8]
@@ -49979,7 +49979,7 @@
 .text:0041B9A6                 jnz     short loc_41B9BB
 .text:0041B9A8
 .text:0041B9A8 loc_41B9A8:                             ; CODE XREF: UnitAIModule__mostDangerousEnemy+9B\u2191j
-.text:0041B9A8                 mov     edx, dword_7A1CB0
+.text:0041B9A8                 mov     edx, VisibleUnitList+10h
 .text:0041B9AE                 fstp    [esp+18h+var_4]
 .text:0041B9B2                 mov     eax, [edx+ebp*8]
 .text:0041B9B5                 mov     [esp+18h+var_8], eax
@@ -49991,7 +49991,7 @@
 .text:0041B9BD
 .text:0041B9BD loc_41B9BD:                             ; CODE XREF: UnitAIModule__mostDangerousEnemy+49\u2191j
 .text:0041B9BD                                         ; UnitAIModule__mostDangerousEnemy+50\u2191j ...
-.text:0041B9BD                 mov     eax, dword_7A1C9C
+.text:0041B9BD                 mov     eax, VisibleUnitList_Size+10h
 .text:0041B9C2                 inc     ebp
 .text:0041B9C3                 cmp     ebp, eax
 .text:0041B9C5                 jl      loc_41B93B
@@ -50041,7 +50041,7 @@
 .text:0041BA04                 push    eax
 .text:0041BA05                 mov     ecx, edi
 .text:0041BA07                 call    dword ptr [edx+20h]
-.text:0041BA0A                 mov     eax, dword_7A1C9C
+.text:0041BA0A                 mov     eax, VisibleUnitList_Size+10h
 .text:0041BA0F                 or      ebx, 0FFFFFFFFh
 .text:0041BA12                 xor     esi, esi
 .text:0041BA14                 mov     [esp+10h+var_4], 0
@@ -50049,7 +50049,7 @@
 .text:0041BA1E                 jle     short loc_41BA7A
 .text:0041BA20
 .text:0041BA20 loc_41BA20:                             ; CODE XREF: UnitAIModule__weakestEnemy+88\u2193j
-.text:0041BA20                 mov     ecx, dword_7A1CB0
+.text:0041BA20                 mov     ecx, VisibleUnitList+10h
 .text:0041BA26                 mov     eax, [edi+4]
 .text:0041BA29                 test    eax, eax
 .text:0041BA2B                 mov     edx, [ecx+esi*8]
@@ -50074,14 +50074,14 @@
 .text:0041BA5E                 jz      short loc_41BA70
 .text:0041BA60
 .text:0041BA60 loc_41BA60:                             ; CODE XREF: UnitAIModule__weakestEnemy+60\u2191j
-.text:0041BA60                 mov     edx, dword_7A1CB0
+.text:0041BA60                 mov     edx, VisibleUnitList+10h
 .text:0041BA66                 mov     eax, [ecx+3Ch]
 .text:0041BA69                 mov     [esp+10h+var_4], eax
 .text:0041BA6D                 mov     ebx, [edx+esi*8]
 .text:0041BA70
 .text:0041BA70 loc_41BA70:                             ; CODE XREF: UnitAIModule__weakestEnemy+3E\u2191j
 .text:0041BA70                                         ; UnitAIModule__weakestEnemy+45\u2191j ...
-.text:0041BA70                 mov     eax, dword_7A1C9C
+.text:0041BA70                 mov     eax, VisibleUnitList_Size+10h
 .text:0041BA75                 inc     esi
 .text:0041BA76                 cmp     esi, eax
 .text:0041BA78                 jl      short loc_41BA20
@@ -53848,13 +53848,13 @@
 .text:0041DD2D                 push    eax
 .text:0041DD2E                 mov     ecx, esi
 .text:0041DD30                 call    dword ptr [edx+20h]
-.text:0041DD33                 mov     eax, VisibleUnitList_Size_2
+.text:0041DD33                 mov     eax, VisibleUnitList_Size+4
 .text:0041DD38                 xor     ebx, ebx
 .text:0041DD3A                 test    eax, eax
 .text:0041DD3C                 jle     loc_41DE18
 .text:0041DD42
 .text:0041DD42 loc_41DD42:                             ; CODE XREF: UnitAIModule__runAwayFromAttackers+352\u2193j
-.text:0041DD42                 mov     ecx, VisibleUnitList_2
+.text:0041DD42                 mov     ecx, VisibleUnitList+4
 .text:0041DD48                 mov     eax, [esi+4]
 .text:0041DD4B                 mov     edx, [ecx+ebx*8]
 .text:0041DD4E                 mov     ecx, [eax+10h]
@@ -53920,7 +53920,7 @@
 .text:0041DE0A
 .text:0041DE0A loc_41DE0A:                             ; CODE XREF: UnitAIModule__runAwayFromAttackers+293\u2191j
 .text:0041DE0A                                         ; UnitAIModule__runAwayFromAttackers+29B\u2191j ...
-.text:0041DE0A                 mov     eax, VisibleUnitList_Size_2
+.text:0041DE0A                 mov     eax, VisibleUnitList_Size+4
 .text:0041DE0F                 inc     ebx
 .text:0041DE10                 cmp     ebx, eax
 .text:0041DE12                 jl      loc_41DD42
@@ -54812,13 +54812,13 @@
 .text:0041E566                 mov     [esp+20h+var_C], ecx
 .text:0041E56A
 .text:0041E56A loc_41E56A:                             ; CODE XREF: UnitAIModule__lookAround+11B\u2193j
-.text:0041E56A                 mov     eax, dword_7A1C9C[edi]
+.text:0041E56A                 mov     eax, (VisibleUnitList_Size+10h)[edi]
 .text:0041E570                 xor     ebp, ebp
 .text:0041E572                 test    eax, eax
 .text:0041E574                 jle     short loc_41E5BF
 .text:0041E576
 .text:0041E576 loc_41E576:                             ; CODE XREF: UnitAIModule__lookAround+10D\u2193j
-.text:0041E576                 mov     eax, dword_7A1CB0[edi]
+.text:0041E576                 mov     eax, (VisibleUnitList+10h)[edi]
 .text:0041E57C                 mov     ecx, [eax+ebp*8]
 .text:0041E57F                 push    ecx             ; oID
 .text:0041E580                 mov     ecx, [esp+24h+var_10] ; this
@@ -54842,7 +54842,7 @@
 .text:0041E5B4
 .text:0041E5B4 loc_41E5B4:                             ; CODE XREF: UnitAIModule__lookAround+DB\u2191j
 .text:0041E5B4                                         ; UnitAIModule__lookAround+E1\u2191j
-.text:0041E5B4                 mov     eax, dword_7A1C9C[edi]
+.text:0041E5B4                 mov     eax, (VisibleUnitList_Size+10h)[edi]
 .text:0041E5BA                 inc     ebp
 .text:0041E5BB                 cmp     ebp, eax
 .text:0041E5BD                 jl      short loc_41E576
@@ -55189,11 +55189,11 @@
 .text:0041E87D                 mov     [esp+1Ch+var_8], edi
 .text:0041E881
 .text:0041E881 loc_41E881:                             ; CODE XREF: UnitAIModule__askForHelp+271\u2193j
-.text:0041E881                 mov     eax, VisibleUnitList_Size_2[edi]
+.text:0041E881                 mov     eax, (VisibleUnitList_Size+4)[edi]
 .text:0041E887                 xor     ebp, ebp
 .text:0041E889                 test    eax, eax
 .text:0041E88B                 jle     loc_41EA87
-.text:0041E891                 lea     ebx, VisibleUnitList_2[edi]
+.text:0041E891                 lea     ebx, (VisibleUnitList+4)[edi]
 .text:0041E897
 .text:0041E897 loc_41E897:                             ; CODE XREF: UnitAIModule__askForHelp+261\u2193j
 .text:0041E897                 mov     eax, [esi+4]
@@ -55347,7 +55347,7 @@
 .text:0041EA74
 .text:0041EA74 loc_41EA74:                             ; CODE XREF: UnitAIModule__askForHelp+84\u2191j
 .text:0041EA74                                         ; UnitAIModule__askForHelp+91\u2191j ...
-.text:0041EA74                 mov     eax, VisibleUnitList_Size_2[edi]
+.text:0041EA74                 mov     eax, (VisibleUnitList_Size+4)[edi]
 .text:0041EA7A                 mov     esi, [esp+1Ch+var_C]
 .text:0041EA7E                 inc     ebp
 .text:0041EA7F                 cmp     ebp, eax
@@ -297971,7 +297971,7 @@
 .text:004AEA00 ; =============== S U B R O U T I N E =======================================
 .text:004AEA00
 .text:004AEA00
-.text:004AEA00 ; void __thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this)
+.text:004AEA00 ; RGE_Object_List *__thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this)
 .text:004AEA00 RGE_Object_List__RGE_Object_List proc near
 .text:004AEA00                                         ; CODE XREF: TRIBE_Player__TRIBE_Player+5DA\u2193p
 .text:004AEA00                                         ; TRIBE_Player__TRIBE_Player+607\u2193p ...
@@ -728730,11 +728730,11 @@
 .text:005B4190                 mov     [esp+2Ch+var_8], ecx
 .text:005B4194
 .text:005B4194 loc_5B4194:                             ; CODE XREF: TribeMedicUnitAIModule__bestUnitToHeal+190\u2193j
-.text:005B4194                 mov     eax, VisibleUnitList_Size_2[ecx]
+.text:005B4194                 mov     eax, (VisibleUnitList_Size+4)[ecx]
 .text:005B419A                 xor     ebx, ebx
 .text:005B419C                 test    eax, eax
 .text:005B419E                 jle     loc_5B429A
-.text:005B41A4                 lea     esi, VisibleUnitList_2[ecx]
+.text:005B41A4                 lea     esi, (VisibleUnitList+4)[ecx]
 .text:005B41AA
 .text:005B41AA loc_5B41AA:                             ; CODE XREF: TribeMedicUnitAIModule__bestUnitToHeal+16B\u2193j
 .text:005B41AA                 mov     eax, [esi]
@@ -728819,7 +728819,7 @@
 .text:005B4280                                         ; TribeMedicUnitAIModule__bestUnitToHeal+AE\u2191j ...
 .text:005B4280                 mov     ecx, [esp+2Ch+var_8]
 .text:005B4284                 inc     ebx
-.text:005B4285                 cmp     ebx, VisibleUnitList_Size_2[ecx]
+.text:005B4285                 cmp     ebx, (VisibleUnitList_Size+4)[ecx]
 .text:005B428B                 jl      loc_5B41AA
 .text:005B4291                 mov     eax, [esp+2Ch+var_1C]
 .text:005B4295                 cmp     eax, 0FFFFFFFFh
@@ -729055,7 +729055,7 @@
 .text:005B445B ; ---------------------------------------------------------------------------
 .text:005B445B
 .text:005B445B loc_5B445B:                             ; CODE XREF: TribeMedicUnitAIModule__processIdle+71\u2191j
-.text:005B445B                 mov     edi, dword_7A1C9C
+.text:005B445B                 mov     edi, VisibleUnitList_Size+10h
 .text:005B4461                 xor     edx, edx
 .text:005B4463                 test    edi, edi
 .text:005B4465                 jle     short loc_5B4474
@@ -729880,7 +729880,7 @@
 .text:005B4DD0 this            = dword ptr  4
 .text:005B4DD0
 .text:005B4DD0                 push    ecx
-.text:005B4DD1                 mov     eax, dword_7A1C9C
+.text:005B4DD1                 mov     eax, VisibleUnitList_Size+10h
 .text:005B4DD6                 push    ebx
 .text:005B4DD7                 push    ebp
 .text:005B4DD8                 or      ebp, 0FFFFFFFFh
@@ -729893,7 +729893,7 @@
 .text:005B4DF0                 push    esi
 .text:005B4DF1
 .text:005B4DF1 loc_5B4DF1:                             ; CODE XREF: TribePriestUnitAIModule__findAlertModeObject+97\u2193j
-.text:005B4DF1                 mov     eax, dword_7A1CB0
+.text:005B4DF1                 mov     eax, VisibleUnitList+10h
 .text:005B4DF6                 mov     edx, [edi+4]
 .text:005B4DF9                 mov     ecx, [eax+ebx*8]
 .text:005B4DFC                 mov     eax, [edx+18h]
@@ -729938,7 +729938,7 @@
 .text:005B4E5F
 .text:005B4E5F loc_5B4E5F:                             ; CODE XREF: TribePriestUnitAIModule__findAlertModeObject+3F\u2191j
 .text:005B4E5F                                         ; TribePriestUnitAIModule__findAlertModeObject+56\u2191j ...
-.text:005B4E5F                 mov     eax, dword_7A1C9C
+.text:005B4E5F                 mov     eax, VisibleUnitList_Size+10h
 .text:005B4E64                 inc     ebx
 .text:005B4E65                 cmp     ebx, eax
 .text:005B4E67                 jl      short loc_5B4DF1
@@ -729988,7 +729988,7 @@
 .text:005B4E96                 push    eax
 .text:005B4E97                 mov     ecx, edi
 .text:005B4E99                 call    dword ptr [edx+20h]
-.text:005B4E9C                 mov     eax, dword_7A1C9C
+.text:005B4E9C                 mov     eax, VisibleUnitList_Size+10h
 .text:005B4EA1                 or      ebx, 0FFFFFFFFh
 .text:005B4EA4                 xor     ebp, ebp
 .text:005B4EA6                 mov     [esp+14h+var_4], 0
@@ -729998,7 +729998,7 @@
 .text:005B4EB7
 .text:005B4EB7 loc_5B4EB7:                             ; CODE XREF: TribePriestUnitAIModule__bestUnitToConvert+111\u2193j
 .text:005B4EB7                 mov     ecx, [edi+4]
-.text:005B4EBA                 mov     esi, dword_7A1CB0
+.text:005B4EBA                 mov     esi, VisibleUnitList+10h
 .text:005B4EC0                 xor     eax, eax
 .text:005B4EC2                 mov     ecx, [ecx+18h]
 .text:005B4EC5                 mov     al, [esi+ebp*8+5]
@@ -730007,7 +730007,7 @@
 .text:005B4ECC                 call    dword ptr [edx+20h]
 .text:005B4ECF                 test    eax, eax
 .text:005B4ED1                 jz      loc_5B4F89
-.text:005B4ED7                 mov     ecx, dword_7A1CB0
+.text:005B4ED7                 mov     ecx, VisibleUnitList+10h
 .text:005B4EDD                 mov     edx, [ecx+ebp*8]
 .text:005B4EE0                 mov     ecx, edi        ; this
 .text:005B4EE2                 push    edx             ; id
@@ -730025,7 +730025,7 @@
 .text:005B4F06                 call    dword ptr [eax+0C0h]
 .text:005B4F0C                 test    eax, eax
 .text:005B4F0E                 jz      short loc_5B4F89
-.text:005B4F10                 mov     eax, dword_7A1CB0
+.text:005B4F10                 mov     eax, VisibleUnitList+10h
 .text:005B4F15                 xor     edx, edx
 .text:005B4F17                 mov     dl, [eax+ebp*8+4]
 .text:005B4F1B                 mov     [esp+18h+var_8], edx
@@ -730077,7 +730077,7 @@
 .text:005B4F89
 .text:005B4F89 loc_5B4F89:                             ; CODE XREF: TribePriestUnitAIModule__bestUnitToConvert+51\u2191j
 .text:005B4F89                                         ; TribePriestUnitAIModule__bestUnitToConvert+6C\u2191j ...
-.text:005B4F89                 mov     eax, dword_7A1C9C
+.text:005B4F89                 mov     eax, VisibleUnitList_Size+10h
 .text:005B4F8E                 inc     ebp
 .text:005B4F8F                 cmp     ebp, eax
 .text:005B4F91                 jl      loc_5B4EB7
@@ -733202,7 +733202,7 @@
 .text:005B70D0 var_4           = dword ptr -4
 .text:005B70D0
 .text:005B70D0                 push    ecx
-.text:005B70D1                 mov     eax, dword_7A1C9C
+.text:005B70D1                 mov     eax, VisibleUnitList_Size+10h
 .text:005B70D6                 push    ebx
 .text:005B70D7                 push    ebp
 .text:005B70D8                 or      ebx, 0FFFFFFFFh
@@ -733215,7 +733215,7 @@
 .text:005B70EC                 push    esi
 .text:005B70ED
 .text:005B70ED loc_5B70ED:                             ; CODE XREF: TribeSoldierUnitAIModule__findAlertModeObject+80\u2193j
-.text:005B70ED                 mov     eax, dword_7A1CB0
+.text:005B70ED                 mov     eax, VisibleUnitList+10h
 .text:005B70F2                 mov     edx, [edi+4]
 .text:005B70F5                 mov     ecx, [eax+ebp*8]
 .text:005B70F8                 mov     eax, [edx+18h]
@@ -733253,7 +733253,7 @@
 .text:005B7148
 .text:005B7148 loc_5B7148:                             ; CODE XREF: TribeSoldierUnitAIModule__findAlertModeObject+3B\u2191j
 .text:005B7148                                         ; TribeSoldierUnitAIModule__findAlertModeObject+52\u2191j ...
-.text:005B7148                 mov     eax, dword_7A1C9C
+.text:005B7148                 mov     eax, VisibleUnitList_Size+10h
 .text:005B714D                 inc     ebp
 .text:005B714E                 cmp     ebp, eax
 .text:005B7150                 jl      short loc_5B70ED
@@ -893214,7 +893214,7 @@
 .text:0061491E
 .text:0061491E loc_61491E:                             ; CODE XREF: Visible_Unit_Manager__Update_Unit_Info+104\u2193j
 .text:0061491E                 mov     ecx, [eax]
-.text:00614920                 mov     esi, VIS_UNIT_objectsValue
+.text:00614920                 mov     esi, VIS_UNIT_objects
 .text:00614926                 mov     ecx, [esi+ecx*4]
 .text:00614929                 test    ecx, ecx
 .text:0061492B                 jz      short loc_61493A
@@ -893267,7 +893267,7 @@
 .text:0061499F                 mov     edx, [edx+4]
 .text:006149A2                 mov     [eax+4], edx
 .text:006149A5                 mov     edx, [eax]
-.text:006149A7                 mov     ebx, VIS_UNIT_objectsValue
+.text:006149A7                 mov     ebx, VIS_UNIT_objects
 .text:006149AD                 mov     edx, [ebx+edx*4]
 .text:006149B0                 test    edx, edx
 .text:006149B2                 jz      short loc_6149BD
@@ -893381,10 +893381,10 @@
 .text:00614A4D                 mov     ecx, [ebp+x]
 .text:00614A50                 mov     esi, [edi+esi*4]
 .text:00614A53                 mov     VisibleUnitList_Size, edx
-.text:00614A59                 mov     VisibleUnitList_Size_2, edx
-.text:00614A5F                 mov     dword_7A1C94, edx
-.text:00614A65                 mov     dword_7A1C98, edx
-.text:00614A6B                 mov     dword_7A1C9C, edx
+.text:00614A59                 mov     VisibleUnitList_Size+4, edx
+.text:00614A5F                 mov     VisibleUnitList_Size+8, edx
+.text:00614A65                 mov     VisibleUnitList_Size+0Ch, edx
+.text:00614A6B                 mov     VisibleUnitList_Size+10h, edx
 .text:00614A71                 mov     edx, ecx
 .text:00614A73                 lea     ecx, [ecx+eax+7]
 .text:00614A77                 sub     edx, eax
@@ -893990,7 +893990,7 @@
 .text:00614F17                 mov     eax, [ebp+10h]
 .text:00614F1A                 test    eax, eax
 .text:00614F1C                 jz      loc_614FF6
-.text:00614F22                 mov     eax, VIS_UNIT_objectsValue
+.text:00614F22                 mov     eax, VIS_UNIT_objects
 .text:00614F27                 mov     ecx, [esp+10h+Obj_Id]
 .text:00614F2B                 mov     edi, [eax+ecx*4]
 .text:00614F2E                 test    edi, edi
@@ -904415,7 +904415,7 @@
 .text:0061AD09 loc_61AD09:                             ; CODE XREF: RGE_Game_World__RGE_Game_World+1C2\u2191j
 .text:0061AD09                 mov     edx, [esi+0ACh]
 .text:0061AD0F                 lea     edi, [esi+0D4h]
-.text:0061AD15                 mov     VIS_UNIT_objectsValue, edx
+.text:0061AD15                 mov     VIS_UNIT_objects, edx
 .text:0061AD1B                 mov     [esi+38h], bx
 .text:0061AD1F                 mov     [esi+3Ch], ebx
 .text:0061AD22                 mov     [esi+40h], bx
@@ -905128,7 +905128,7 @@
 .text:0061B3C6                 call    operator_delete
 .text:0061B3CB                 mov     [esi+0ACh], ebp
 .text:0061B3D1                 add     esp, 4
-.text:0061B3D4                 mov     VIS_UNIT_objectsValue, ebp
+.text:0061B3D4                 mov     VIS_UNIT_objects, ebp
 .text:0061B3DA
 .text:0061B3DA loc_61B3DA:                             ; CODE XREF: RGE_Game_World__destructor+323\u2191j
 .text:0061B3DA                 mov     eax, [esi+0B8h]
@@ -920355,7 +920355,7 @@
 .text:00623F3C                 call    operator_delete
 .text:00623F41                 mov     edx, [esp+18h+newObject]
 .text:00623F45                 mov     [esi+0ACh], ebx
-.text:00623F4B                 mov     VIS_UNIT_objectsValue, ebx
+.text:00623F4B                 mov     VIS_UNIT_objects, ebx
 .text:00623F51                 add     esp, 4
 .text:00623F54                 mov     [esi+0B4h], ebp
 .text:00623F5A
@@ -1105147,24 +1105147,14 @@ THIS_COD:006539D0
 .data:007A1C84                                         ; RGE_Main_View__command_make_do+FA\u2191r
 .data:007A1C88 UC_Target_Obj   dd ?                    ; DATA XREF: RGE_Player__select_one_object+1D\u2191w
 .data:007A1C88                                         ; RGE_View__view_function_terrain+1121\u2191w ...
-.data:007A1C8C ; int VisibleUnitList_Size[]
-.data:007A1C8C VisibleUnitList_Size dd ?               ; DATA XREF: UnitAIModule__bestUnitToAttack+5D5\u2191r
+.data:007A1C8C ; int VisibleUnitList_Size[5]
+.data:007A1C8C VisibleUnitList_Size dd 5 dup(   ?)     ; DATA XREF: UnitAIModule__bestUnitToAttack+5D5\u2191r
 .data:007A1C8C                                         ; UnitAIModule__bestUnitToAttack:loc_41AA9D\u2191r ...
-.data:007A1C90 VisibleUnitList_Size_2 dd ?             ; DATA XREF: UnitAIModule__runAwayFromAttackers+273\u2191r
-.data:007A1C90                                         ; UnitAIModule__runAwayFromAttackers:loc_41DE0A\u2191r ...
-.data:007A1C94 dword_7A1C94    dd ?                    ; DATA XREF: Visible_Unit_Manager__GetVisibleUnits+5F\u2191w
-.data:007A1C98 dword_7A1C98    dd ?                    ; DATA XREF: Visible_Unit_Manager__GetVisibleUnits+65\u2191w
-.data:007A1C9C dword_7A1C9C    dd ?                    ; DATA XREF: UnitAIModule__search+156\u2191r
-.data:007A1C9C                                         ; UnitAIModule__mostDangerousEnemy+1B\u2191r ...
-.data:007A1CA0 ; int VisibleUnitList[]
-.data:007A1CA0 VisibleUnitList dd ?                    ; DATA XREF: UnitAIModule__bestUnitToAttack+5F6\u2191r
+.data:007A1CA0 ; VISIBLE_UNIT_REC *VisibleUnitList[5]
+.data:007A1CA0 VisibleUnitList dd 5 dup(   ?)          ; DATA XREF: UnitAIModule__bestUnitToAttack+5F6\u2191r
 .data:007A1CA0                                         ; UnitAIModule__closestObject:loc_41BCBD\u2191r ...
-.data:007A1CA4 VisibleUnitList_2 dd ?                  ; DATA XREF: UnitAIModule__runAwayFromAttackers:loc_41DD42\u2191r
-.data:007A1CA4                                         ; UnitAIModule__askForHelp+71\u2191o ...
-.data:007A1CA8                 align 10h
-.data:007A1CB0 dword_7A1CB0    dd ?                    ; DATA XREF: UnitAIModule__mostDangerousEnemy:loc_41B93B\u2191r
-.data:007A1CB0                                         ; UnitAIModule__mostDangerousEnemy:loc_41B9A8\u2191r ...
-.data:007A1CB4 VIS_UNIT_objectsValue dd ?              ; DATA XREF: Visible_Unit_Manager__Update_Unit_Info+E0\u2191r
+.data:007A1CB4 ; RGE_Static_Object **VIS_UNIT_objects
+.data:007A1CB4 VIS_UNIT_objects dd ?                   ; DATA XREF: Visible_Unit_Manager__Update_Unit_Info+E0\u2191r
 .data:007A1CB4                                         ; Visible_Unit_Manager__Update_Unit_Info+167\u2191r ...
 .data:007A1CB8 ; Visible_Unit_Manager *VisibleUnitManager
 .data:007A1CB8 VisibleUnitManager dd ?                 ; DATA XREF: UnitAIModule__search+C6\u2191r

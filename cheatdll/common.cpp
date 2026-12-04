@@ -21,6 +21,12 @@ int* const numberObSystemIntersections = (int* const)0x006AD574;
 int* const OBSystem_Ignore_Scratch_Tile2 = (int* const)0x006AD134;
 int* const OBSystem_Ignore_Scratch_Tile = (int* const)0x006AD0AC;
 TMousePointer** const MouseSystem = (TMousePointer** const)0x006ACCF0;
+int* const VisibleUnitList_Size = (int* const)0x007A1C8C;
+VISIBLE_UNIT_REC** const VisibleUnitList = (VISIBLE_UNIT_REC** const)0x007A1CA0;
+Visible_Unit_Manager** const VisibleUnitManager = (Visible_Unit_Manager** const)0x007A1CB8;
+RGE_Static_Object*** const VIS_UNIT_objects = (RGE_Static_Object*** const)0x007A1CB4;
+int** const NormalLOS = (int** const)0x0069E41C;
+int** const off_69E46C = (int** const)0x0069E46C;
 int* const ignoreList_3 = (int* const)0x006ACE98;
 
 PathingSystem* const pathSystem = (PathingSystem* const)0x006AEBB0;

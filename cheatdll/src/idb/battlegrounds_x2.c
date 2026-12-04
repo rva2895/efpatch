@@ -2375,7 +2375,7 @@ int __thiscall TMusic_System::get_play_info(TMusic_System *this, unsigned __int8
 void __fastcall convert_us(char *string);
 void __fastcall addstring(char **out, char *first, char *last);
 void __fastcall getstring(char **out, char *in);
-void __thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this);
+RGE_Object_List *__thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this);
 void __thiscall RGE_Object_List::destructor(RGE_Object_List *this);
 void __thiscall RGE_Object_List::removeAllObjects(RGE_Object_List *this);
 void __thiscall RGE_Object_List::empty_list(RGE_Object_List *this);
@@ -44316,16 +44316,10 @@ int dword_7A1C7C; // weak
 int dword_7A1C80; // weak
 int dword_7A1C84; // weak
 int UC_Target_Obj; // weak
-int VisibleUnitList_Size[]; // weak
-int VisibleUnitList_Size_2; // weak
-int dword_7A1C94; // weak
-int dword_7A1C98; // weak
-int dword_7A1C9C[]; // weak
-int VisibleUnitList[]; // weak
-int VisibleUnitList_2; // weak
-int dword_7A1CB0[]; // weak
-int VIS_UNIT_objectsValue; // weak
-Visible_Unit_Manager *VisibleUnitManager; // idb
+int VisibleUnitList_Size[5];
+VISIBLE_UNIT_REC *VisibleUnitList[5];
+RGE_Static_Object **VIS_UNIT_objects;
+Visible_Unit_Manager *VisibleUnitManager;
 int unified_map_offsets[]; // idb
 int Map_Update_Suppresion; // weak
 char str[512]; // idb
@@ -66235,7 +66229,7 @@ void __thiscall UnitAIModule::search(UnitAIModule *this, float x, float y, bool 
                            this->importantObjects,
                            this->numberImportantObjects,
                            v11->owner->unitDiplomacy);
-  if ( dword_7A1C9C <= 0 )
+  if ( VisibleUnitList_Size[4] <= 0 )
   {
     this->alertModeValue = 0;
     goto LABEL_19;
@@ -66259,7 +66253,6 @@ LABEL_19:
   this->timeSinceEnemySighting = 0.0;
   srand(seed);
 }
-// 7A1C9C: using guessed type int dword_7A1C9C;
 
 //----- (0041A0C0) --------------------------------------------------------
 int __thiscall UnitAIModule::importantWhenDead(UnitAIModule *this, int objectType)
@@ -66745,7 +66738,7 @@ int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector refere
     {
       if ( statistics.mNumberTargets >= 128 )
         break;
-      v30 = *(_DWORD *)(VisibleUnitList[i] + 8 * j);
+      v30 = VisibleUnitList[i][j].object_id;
       if ( v30 != this->currentTargetValue )
       {
         v31 = 0;
@@ -66780,7 +66773,7 @@ LABEL_90:
           {
             v36 = RGE_Game_World::object(
                     (RGE_Game_World *)this->objectValue->owner->world,
-                    *(_DWORD *)(VisibleUnitList[i] + 8 * j));
+                    VisibleUnitList[i][j].object_id);
             v37 = v36;
             if ( v36 )
             {
@@ -67071,8 +67064,6 @@ LABEL_90:
 // 41A5E1: conditional instruction was optimized away because of '%numberAdditionalUnitsToCheck.4>=1'
 // 41A70F: conditional instruction was optimized away because of 'edi.4 in (==0|==2)'
 // 6A1D20: using guessed type char byte_6A1D20;
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
 // 41A150: using guessed type char var_30[48];
 
 //----- (0041B050) --------------------------------------------------------
@@ -67558,7 +67549,7 @@ int __thiscall UnitAIModule::mostDangerousEnemy(UnitAIModule *this, float *threa
   v4 = 0;
   v15 = -1;
   v16 = 0.0;
-  if ( dword_7A1C9C > 0 )
+  if ( VisibleUnitList_Size[4] > 0 )
   {
     do
     {
@@ -67571,7 +67562,7 @@ int __thiscall UnitAIModule::mostDangerousEnemy(UnitAIModule *this, float *threa
           v7 = (RGE_Game_World *)v6->world;
           if ( v7 )
           {
-            v8 = RGE_Game_World::object(v7, *(_DWORD *)(dword_7A1CB0 + 8 * v4));
+            v8 = RGE_Game_World::object(v7, VisibleUnitList[4][v4].object_id);
             if ( v8 )
             {
               v9 = this->objectValue;
@@ -67591,7 +67582,7 @@ int __thiscall UnitAIModule::mostDangerousEnemy(UnitAIModule *this, float *threa
               if ( v15 == -1 || v12 > v16 )
               {
                 v16 = v12;
-                v15 = *(_DWORD *)(dword_7A1CB0 + 8 * v4);
+                v15 = VisibleUnitList[4][v4].object_id;
               }
             }
           }
@@ -67599,15 +67590,13 @@ int __thiscall UnitAIModule::mostDangerousEnemy(UnitAIModule *this, float *threa
       }
       ++v4;
     }
-    while ( v4 < dword_7A1C9C );
+    while ( v4 < VisibleUnitList_Size[4] );
     v3 = v15;
   }
   if ( threatSlot )
     *threatSlot = v16;
   return v3;
 }
-// 7A1C9C: using guessed type int dword_7A1C9C;
-// 7A1CB0: using guessed type int dword_7A1CB0;
 
 //----- (0041B9F0) --------------------------------------------------------
 int __thiscall UnitAIModule::weakestEnemy(UnitAIModule *this, float *threatSlot)
@@ -67627,7 +67616,7 @@ int __thiscall UnitAIModule::weakestEnemy(UnitAIModule *this, float *threatSlot)
     1);
   v3 = -1;
   v4 = 0;
-  for ( i = 0.0; v4 < dword_7A1C9C; ++v4 )
+  for ( i = 0.0; v4 < VisibleUnitList_Size[4]; ++v4 )
   {
     v5 = this->objectValue;
     if ( v5 )
@@ -67638,13 +67627,13 @@ int __thiscall UnitAIModule::weakestEnemy(UnitAIModule *this, float *threatSlot)
         v7 = (RGE_Game_World *)v6->world;
         if ( v7 )
         {
-          v8 = RGE_Game_World::object(v7, *(_DWORD *)(dword_7A1CB0 + 8 * v4));
+          v8 = RGE_Game_World::object(v7, VisibleUnitList[4][v4].object_id);
           if ( v8 )
           {
             if ( v3 == -1 || v8->hp < (double)i )
             {
               i = v8->hp;
-              v3 = *(_DWORD *)(dword_7A1CB0 + 8 * v4);
+              v3 = VisibleUnitList[4][v4].object_id;
             }
           }
         }
@@ -67655,8 +67644,6 @@ int __thiscall UnitAIModule::weakestEnemy(UnitAIModule *this, float *threatSlot)
     *threatSlot = i;
   return v3;
 }
-// 7A1C9C: using guessed type int dword_7A1C9C;
-// 7A1CB0: using guessed type int dword_7A1CB0;
 
 //----- (0041BAA0) --------------------------------------------------------
 int __thiscall UnitAIModule::closestAttacker(UnitAIModule *this, float *threatSlot)
@@ -67754,7 +67741,7 @@ int __thiscall UnitAIModule::closestObject(UnitAIModule *this, int objectGroup, 
 {
   int v8; // ebp
   int i; // edi
-  int v10; // ecx
+  VISIBLE_UNIT_REC *v10; // ecx
   int v11; // edx
   int *v12; // eax
   RGE_Combat_Object *v13; // ecx
@@ -67763,7 +67750,7 @@ int __thiscall UnitAIModule::closestObject(UnitAIModule *this, int objectGroup, 
   RGE_Static_Object *v16; // esi
   unsigned __int8 v17; // al
   int v18; // edx
-  int v19; // eax
+  VISIBLE_UNIT_REC *v19; // eax
   int v20; // edx
   int *v21; // eax
   int v22; // ecx
@@ -67785,8 +67772,8 @@ int __thiscall UnitAIModule::closestObject(UnitAIModule *this, int objectGroup, 
     for ( i = 0; i < VisibleUnitList_Size[v8]; ++i )
     {
       v10 = VisibleUnitList[v8];
-      v11 = *(unsigned __int8 *)(v10 + 8 * i + 5);
-      v12 = (int *)(v10 + 8 * i);
+      v11 = v10[i].player;
+      v12 = &v10[i].object_id;
       v13 = this->objectValue;
       v14 = *v12;
       v26[v11] = 1;
@@ -67845,11 +67832,11 @@ LABEL_27:
                     -1,
                     -1,
                     0))
-              && (v24 == -1 || (double)*(unsigned __int8 *)(VisibleUnitList[v8] + 8 * i + 4) < v25) )
+              && (v24 == -1 || (double)VisibleUnitList[v8][i].distance < v25) )
             {
               v19 = VisibleUnitList[v8];
-              v24 = *(_DWORD *)(v19 + 8 * i);
-              v25 = (float)*(unsigned __int8 *)(v19 + 8 * i + 4);
+              v24 = v19[i].object_id;
+              v25 = (float)v19[i].distance;
             }
             continue;
           }
@@ -67876,8 +67863,6 @@ LABEL_27:
     *threatSlot = (__int64)v25;
   return v24;
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
 
 //----- (0041BEE0) --------------------------------------------------------
 int __thiscall UnitAIModule::closestResourceObject(UnitAIModule *this, int resourceType, int dropsiteID, int maxWorkers, int *dSlot)
@@ -69628,10 +69613,10 @@ int __thiscall UnitAIModule::runAwayFromAttackers(UnitAIModule *this, int uncond
       LODWORD(this->objectValue->world_x),
       LODWORD(this->objectValue->world_y),
       1);
-    for ( j = 0; j < VisibleUnitList_Size_2; ++j )
+    for ( j = 0; j < VisibleUnitList_Size[1]; ++j )
     {
       v22 = this->objectValue;
-      if ( v22->id != *(_DWORD *)(VisibleUnitList_2 + 8 * j) )
+      if ( v22->id != VisibleUnitList[1][j].object_id )
       {
         if ( v22 )
         {
@@ -69641,7 +69626,7 @@ int __thiscall UnitAIModule::runAwayFromAttackers(UnitAIModule *this, int uncond
             v24 = (RGE_Game_World *)v23->world;
             if ( v24 )
             {
-              v25 = RGE_Game_World::object(v24, *(_DWORD *)(VisibleUnitList_2 + 8 * j));
+              v25 = RGE_Game_World::object(v24, VisibleUnitList[1][j].object_id);
               v26 = v25;
               if ( v25 )
               {
@@ -69707,8 +69692,6 @@ int __thiscall UnitAIModule::runAwayFromAttackers(UnitAIModule *this, int uncond
            LODWORD(v32->world_z),
            1);
 }
-// 7A1C90: using guessed type int VisibleUnitList_Size_2;
-// 7A1CA4: using guessed type int VisibleUnitList_2;
 
 //----- (0041DFA0) --------------------------------------------------------
 int __thiscall UnitAIModule::followObject(UnitAIModule *this, int targetID, float desiredDistance, int unconditional)
@@ -70051,7 +70034,7 @@ void __thiscall UnitAIModule::lookAround(UnitAIModule *this)
   v14 = v6;
   for ( i = (RGE_Game_World *)v5->world; v3 < VisibleUnitList_Size[0]; ++v3 )
   {
-    v7 = RGE_Game_World::object(i, *(_DWORD *)(VisibleUnitList[0] + 8 * v3));
+    v7 = RGE_Game_World::object(i, VisibleUnitList[0][v3].object_id);
     if ( v7 && v7->master_obj->object_group != 31 )
       this->objectValue->owner->vfptr->notify(this->objectValue->owner, v4, v6, 525, v7->id, 0, 0);
   }
@@ -70062,9 +70045,9 @@ void __thiscall UnitAIModule::lookAround(UnitAIModule *this)
     v13 = 5 - v8;
     do
     {
-      for ( j = 0; j < dword_7A1C9C[v9]; ++j )
+      for ( j = 0; j < VisibleUnitList_Size[v9 + 4]; ++j )
       {
-        v11 = RGE_Game_World::object(i, *(_DWORD *)(dword_7A1CB0[v9] + 8 * j));
+        v11 = RGE_Game_World::object(i, VisibleUnitList[v9 + 4][j].object_id);
         if ( v11 && v11->object_state <= 2u )
           this->objectValue->owner->vfptr->notify(this->objectValue->owner, v4, v14, 525, v11->id, 0, 0);
       }
@@ -70077,10 +70060,6 @@ void __thiscall UnitAIModule::lookAround(UnitAIModule *this)
   this->lookAroundTimerValue = 0;
   this->lookAroundTimeoutValue = rand() % 1000 + 4000;
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1C9C: using guessed type int dword_7A1C9C[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
-// 7A1CB0: using guessed type int dword_7A1CB0[];
 
 //----- (0041E610) --------------------------------------------------------
 void __thiscall UnitAIModule::unitsInSight(UnitAIModule *this, int playerID, int *visibleUnits, int *numberVisibleUnits, int maximumVisibleUnits)
@@ -70088,7 +70067,7 @@ void __thiscall UnitAIModule::unitsInSight(UnitAIModule *this, int playerID, int
   int *v5; // ebx
   RGE_Combat_Object *v6; // eax
   int v8; // ebp
-  int v9; // edi
+  VISIBLE_UNIT_REC *v9; // edi
   RGE_Static_Object *v10; // eax
   int v11; // edx
   int v12; // eax
@@ -70133,7 +70112,7 @@ LABEL_37:
       }
       while ( 1 )
       {
-        v17 = RGE_Game_World::object(v23, *(_DWORD *)(VisibleUnitList[v15] + 8 * v16));
+        v17 = RGE_Game_World::object(v23, VisibleUnitList[v15][v16].object_id);
         if ( v17
           && v17->object_state <= 2u
           && (playerID == -1 || v17->owner->id == playerID)
@@ -70145,7 +70124,7 @@ LABEL_37:
           v19 = 0;
           if ( *numberVisibleUnits > 0 )
           {
-            v20 = *(_DWORD *)(VisibleUnitList[v15] + 8 * v16);
+            v20 = VisibleUnitList[v15][v16].object_id;
             v21 = v5;
             do
             {
@@ -70160,7 +70139,7 @@ LABEL_37:
           if ( v19 >= v18 )
           {
 LABEL_35:
-            v5[*numberVisibleUnits] = *(_DWORD *)(VisibleUnitList[v15] + 8 * v16);
+            v5[*numberVisibleUnits] = VisibleUnitList[v15][v16].object_id;
             v22 = *numberVisibleUnits + 1;
             *numberVisibleUnits = v22;
             if ( v22 >= maximumVisibleUnits )
@@ -70179,7 +70158,7 @@ LABEL_35:
         v9 = VisibleUnitList[0];
         do
         {
-          v10 = RGE_Game_World::object(v23, *(_DWORD *)(v9 + 8 * v8));
+          v10 = RGE_Game_World::object(v23, v9[v8].object_id);
           if ( v10 && v10->object_state <= 2u && v10->master_obj->object_group == 5 )
           {
             v9 = VisibleUnitList[0];
@@ -70192,7 +70171,7 @@ LABEL_35:
                 v13 = visibleUnits;
                 do
                 {
-                  if ( *v13 == *(_DWORD *)(VisibleUnitList[0] + 8 * v8) )
+                  if ( *v13 == VisibleUnitList[0][v8].object_id )
                     break;
                   ++v12;
                   ++v13;
@@ -70203,7 +70182,7 @@ LABEL_35:
               if ( v12 < v11 )
                 goto LABEL_18;
             }
-            v5[*numberVisibleUnits] = *(_DWORD *)(VisibleUnitList[0] + 8 * v8);
+            v5[*numberVisibleUnits] = VisibleUnitList[0][v8].object_id;
             v14 = *numberVisibleUnits + 1;
             *numberVisibleUnits = v14;
             if ( v14 >= maximumVisibleUnits )
@@ -70218,8 +70197,6 @@ LABEL_18:
     }
   }
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
 
 //----- (0041E7F0) --------------------------------------------------------
 int __thiscall UnitAIModule::hasOrderOnQueue(UnitAIModule *this, int orderNumber)
@@ -70288,9 +70265,9 @@ void __thiscall UnitAIModule::askForHelp(UnitAIModule *this, int unitToAttack)
           do
           {
             v7 = 0;
-            if ( *(int *)((char *)&VisibleUnitList_Size_2 + v6) > 0 )
+            if ( *(int *)((char *)&VisibleUnitList_Size[1] + v6) > 0 )
             {
-              v8 = (int *)((char *)&VisibleUnitList_2 + v6);
+              v8 = (VISIBLE_UNIT_REC **)((char *)&VisibleUnitList[1] + v6);
               do
               {
                 v9 = v2->objectValue;
@@ -70367,7 +70344,7 @@ void __thiscall UnitAIModule::askForHelp(UnitAIModule *this, int unitToAttack)
                 v2 = this;
                 ++v7;
               }
-              while ( v7 < *(int *)((char *)&VisibleUnitList_Size_2 + v6) );
+              while ( v7 < *(int *)((char *)&VisibleUnitList_Size[1] + v6) );
             }
             v6 += 4;
             v21 = v6;
@@ -70378,8 +70355,6 @@ void __thiscall UnitAIModule::askForHelp(UnitAIModule *this, int unitToAttack)
     }
   }
 }
-// 7A1C90: using guessed type int VisibleUnitList_Size_2;
-// 7A1CA4: using guessed type int VisibleUnitList_2;
 
 //----- (0041EAB0) --------------------------------------------------------
 void __thiscall UnitAIModule::setState(UnitAIModule *this, unsigned __int8 v)
@@ -184436,12 +184411,16 @@ void __fastcall getstring(char **out, char *in)
 }
 
 //----- (004AEA00) --------------------------------------------------------
-void __thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this)
+RGE_Object_List *__thiscall RGE_Object_List::RGE_Object_List(RGE_Object_List *this)
 {
+  RGE_Object_List *result; // eax
+
+  result = this;
   this->vfptr = &RGE_Object_List::vftable;
   this->list = 0;
   this->number_of_objects = 0;
   this->next_node = 0;
+  return result;
 }
 // 65C4A4: using guessed type RGE_Object_ListVtbl RGE_Object_List::vftable;
 
@@ -375560,9 +375539,9 @@ int __thiscall TribeMedicUnitAIModule::bestUnitToHeal(TribeMedicUnitAIModule *th
   while ( 1 )
   {
     v5 = 0;
-    if ( *(int *)((char *)&VisibleUnitList_Size_2 + v4) > 0 )
+    if ( *(int *)((char *)&VisibleUnitList_Size[1] + v4) > 0 )
     {
-      v6 = (int *)((char *)&VisibleUnitList_2 + v4);
+      v6 = (VISIBLE_UNIT_REC **)((char *)&VisibleUnitList[1] + v4);
       do
       {
         if ( *(_DWORD *)(*v6 + 8 * v5) != this->objectValue->id )
@@ -375594,7 +375573,7 @@ int __thiscall TribeMedicUnitAIModule::bestUnitToHeal(TribeMedicUnitAIModule *th
         v4 = v19;
         ++v5;
       }
-      while ( v5 < *(int *)((char *)&VisibleUnitList_Size_2 + v19) );
+      while ( v5 < *(int *)((char *)&VisibleUnitList_Size[1] + v19) );
       result = v14;
       if ( v14 != -1 )
         break;
@@ -375608,8 +375587,6 @@ int __thiscall TribeMedicUnitAIModule::bestUnitToHeal(TribeMedicUnitAIModule *th
   return result;
 }
 // 5B4188: conditional instruction was optimized away because of '%var_18.4 in (==2|==4)'
-// 7A1C90: using guessed type int VisibleUnitList_Size_2;
-// 7A1CA4: using guessed type int VisibleUnitList_2;
 
 //----- (005B42D0) --------------------------------------------------------
 int __thiscall TribeMedicUnitAIModule::processNotify(TribeMedicUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime)
@@ -375706,10 +375683,10 @@ LABEL_3:
   result = UnitAIModule::processIdle((UnitAIModule *)this, 1, 1);
   if ( result == 6 )
     return result;
-  v7 = dword_7A1C9C[0];
+  v7 = VisibleUnitList_Size[4];
   v8 = 0;
-  v9 = dword_7A1C9C[0] == 0;
-  if ( dword_7A1C9C[0] > 0 )
+  v9 = VisibleUnitList_Size[4] == 0;
+  if ( VisibleUnitList_Size[4] > 0 )
   {
     v8 = rand() % (2 * v7);
     v9 = v7 == 0;
@@ -375749,7 +375726,6 @@ LABEL_3:
     1);
   return 6;
 }
-// 7A1C9C: using guessed type int dword_7A1C9C[];
 
 //----- (005B4580) --------------------------------------------------------
 int __thiscall TribeMedicUnitAIModule::processMisc(TribeMedicUnitAIModule *this)
@@ -376022,13 +375998,13 @@ int __stdcall TribePriestUnitAIModule::findAlertModeObject(TribePriestUnitAIModu
   v3 = 0;
   v4 = v1;
   v9 = 0.0;
-  if ( dword_7A1C9C[0] <= 0 )
+  if ( VisibleUnitList_Size[4] <= 0 )
     return -1;
   do
   {
     v5 = RGE_Game_World::object(
            *(RGE_Game_World **)(*(_DWORD *)(*(_DWORD *)(v4 + 4) + 24) + 140),
-           *(_DWORD *)(dword_7A1CB0[0] + 8 * v3));
+           VisibleUnitList[4][v3].object_id);
     v6 = v5;
     if ( v5 && v5->vfptr->rateOfFire(v5) != 0.0 )
     {
@@ -376043,12 +376019,10 @@ int __stdcall TribePriestUnitAIModule::findAlertModeObject(TribePriestUnitAIModu
     }
     ++v3;
   }
-  while ( v3 < dword_7A1C9C[0] );
+  while ( v3 < VisibleUnitList_Size[4] );
   return v2;
 }
 // 5B4DE0: variable 'v1' is possibly undefined
-// 7A1C9C: using guessed type int dword_7A1C9C[];
-// 7A1CB0: using guessed type int dword_7A1CB0[];
 
 //----- (005B4E80) --------------------------------------------------------
 int __thiscall TribePriestUnitAIModule::bestUnitToConvert(TribePriestUnitAIModule *this, float *distance)
@@ -376072,21 +376046,19 @@ int __thiscall TribePriestUnitAIModule::bestUnitToConvert(TribePriestUnitAIModul
   v3 = -1;
   v4 = 0;
   v13 = 0.0;
-  if ( dword_7A1C9C[0] <= 0 )
+  if ( VisibleUnitList_Size[4] <= 0 )
     return -1;
   do
   {
-    if ( this->objectValue->owner->vfptr->isEnemy(
-           this->objectValue->owner,
-           *(unsigned __int8 *)(dword_7A1CB0[0] + 8 * v4 + 5)) )
+    if ( this->objectValue->owner->vfptr->isEnemy(this->objectValue->owner, VisibleUnitList[4][v4].player) )
     {
-      v5 = UnitAIModule::lookupObject((UnitAIModule *)this, *(_DWORD *)(dword_7A1CB0[0] + 8 * v4));
+      v5 = UnitAIModule::lookupObject((UnitAIModule *)this, VisibleUnitList[4][v4].object_id);
       v6 = v5;
       if ( v5 )
       {
         if ( v5->object_state < 3u && this->vfptr->canConvert(this, v5->id, 0) )
         {
-          v7 = (double)*(unsigned __int8 *)(dword_7A1CB0[0] + 8 * v4 + 4);
+          v7 = (double)VisibleUnitList[4][v4].distance;
           if ( v7 < 1.0 )
             v7 = 1.0;
           v8 = v6->master_obj;
@@ -376107,11 +376079,9 @@ int __thiscall TribePriestUnitAIModule::bestUnitToConvert(TribePriestUnitAIModul
     }
     ++v4;
   }
-  while ( v4 < dword_7A1C9C[0] );
+  while ( v4 < VisibleUnitList_Size[4] );
   return v3;
 }
-// 7A1C9C: using guessed type int dword_7A1C9C[];
-// 7A1CB0: using guessed type int dword_7A1CB0[];
 
 //----- (005B4FB0) --------------------------------------------------------
 int __thiscall TribePriestUnitAIModule::processNotify(TribePriestUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime)
@@ -377435,13 +377405,11 @@ int __thiscall TribeSoldierUnitAIModule::findAlertModeObject(TribeSoldierUnitAIM
   v1 = -1;
   v2 = 0;
   v8 = 0.0;
-  if ( dword_7A1C9C[0] <= 0 )
+  if ( VisibleUnitList_Size[4] <= 0 )
     return -1;
   do
   {
-    v4 = RGE_Game_World::object(
-           (RGE_Game_World *)this->objectValue->owner->world,
-           *(_DWORD *)(dword_7A1CB0[0] + 8 * v2));
+    v4 = RGE_Game_World::object((RGE_Game_World *)this->objectValue->owner->world, VisibleUnitList[4][v2].object_id);
     v5 = v4;
     if ( v4 )
     {
@@ -377457,11 +377425,9 @@ int __thiscall TribeSoldierUnitAIModule::findAlertModeObject(TribeSoldierUnitAIM
     }
     ++v2;
   }
-  while ( v2 < dword_7A1C9C[0] );
+  while ( v2 < VisibleUnitList_Size[4] );
   return v1;
 }
-// 7A1C9C: using guessed type int dword_7A1C9C[];
-// 7A1CB0: using guessed type int dword_7A1CB0[];
 
 //----- (005B7170) --------------------------------------------------------
 int __thiscall TribeSoldierUnitAIModule::processNotify(TribeSoldierUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime)
@@ -395437,14 +395403,14 @@ TRIBE_Player *__thiscall TRIBE_Player::TRIBE_Player(TRIBE_Player *this, int infi
   v17 = (RGE_Object_List *)operator_new(0x10u);
   *(_DWORD *)&this_id = v17;
   if ( v17 )
-    RGE_Object_List::RGE_Object_List(v17);
+    v18 = RGE_Object_List::RGE_Object_List(v17);
   else
     v18 = 0;
   this->relic_list = v18;
   v19 = (RGE_Object_List *)operator_new(0x10u);
   *(_DWORD *)&this_id = v19;
   if ( v19 )
-    RGE_Object_List::RGE_Object_List(v19);
+    v20 = RGE_Object_List::RGE_Object_List(v19);
   else
     v20 = 0;
   v21 = this->attributes;
@@ -395663,7 +395629,7 @@ LABEL_34:
   this->artifact_held_time = -1.0;
   v37 = (RGE_Object_List *)operator_new(0x10u);
   if ( v37 )
-    RGE_Object_List::RGE_Object_List(v37);
+    v38 = RGE_Object_List::RGE_Object_List(v37);
   else
     v38 = 0;
   this->relic_list = v38;
@@ -395714,15 +395680,13 @@ LABEL_34:
   TRIBE_Tech_Tree::do_player_adjustment(this->tech_tree_help, this);
   v39 = (RGE_Object_List *)operator_new(0x10u);
   if ( v39 )
-    RGE_Object_List::RGE_Object_List(v39);
+    v40 = RGE_Object_List::RGE_Object_List(v39);
   else
     v40 = 0;
   this->gate_list = v40;
   this->combat_notifications = 0;
   return this;
 }
-// 5CE161: variable 'v38' is possibly undefined
-// 5CE308: variable 'v40' is possibly undefined
 // 66790C: using guessed type TRIBE_PlayerVtbl TRIBE_Player::vftable;
 
 //----- (005CE330) --------------------------------------------------------
@@ -400961,7 +400925,7 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia(TRIBE_Gaia *this, int infile, TRIB
   float *v5; // ebp
   int v6; // ebx
   RGE_Object_List *v7; // eax
-  int v8; // eax
+  RGE_Object_List *v8; // eax
 
   TRIBE_Player::TRIBE_Player((TRIBE_Player *)this, infile, gworld, this_id);
   this->vfptr = (TRIBE_PlayerVtbl *)&TRIBE_Gaia::vftable;
@@ -400975,7 +400939,7 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia(TRIBE_Gaia *this, int infile, TRIB
   {
     v7 = (RGE_Object_List *)operator_new(0x10u);
     if ( v7 )
-      RGE_Object_List::RGE_Object_List(v7);
+      v8 = RGE_Object_List::RGE_Object_List(v7);
     else
       v8 = 0;
     *((_DWORD *)v5 - 1) = v8;
@@ -401004,7 +400968,6 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia(TRIBE_Gaia *this, int infile, TRIB
   rge_read(infile, this->mWolfCount, 0x28u);
   return this;
 }
-// 5D59D8: variable 'v8' is possibly undefined
 // 667AB0: using guessed type TRIBE_GaiaVtbl TRIBE_Gaia::vftable;
 
 //----- (005D5B00) --------------------------------------------------------
@@ -401022,7 +400985,7 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia2(TRIBE_Gaia *this, TRIBE_World *gw
   float *v7; // edi
   int v8; // ebp
   RGE_Object_List *v9; // eax
-  int v10; // eax
+  RGE_Object_List *v10; // eax
   int v11; // ecx
   float *v12; // eax
   int v13; // ecx
@@ -401039,7 +401002,7 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia2(TRIBE_Gaia *this, TRIBE_World *gw
   {
     v9 = (RGE_Object_List *)operator_new(0x10u);
     if ( v9 )
-      RGE_Object_List::RGE_Object_List(v9);
+      v10 = RGE_Object_List::RGE_Object_List(v9);
     else
       v10 = 0;
     *((_DWORD *)v7 - 1) = v10;
@@ -401069,7 +401032,6 @@ TRIBE_Gaia *__thiscall TRIBE_Gaia::TRIBE_Gaia2(TRIBE_Gaia *this, TRIBE_World *gw
   this->mWolfCurrentPlayer = 0;
   return this;
 }
-// 5D5BBC: variable 'v10' is possibly undefined
 // 667908: using guessed type int dword_667908;
 // 667AB0: using guessed type TRIBE_GaiaVtbl TRIBE_Gaia::vftable;
 
@@ -431497,7 +431459,7 @@ unsigned __int8 __thiscall TRIBE_World::load_world(TRIBE_World *this, int infile
   size = (unsigned int)v5;
   v31 = 0;
   if ( v5 )
-    RGE_Object_List::RGE_Object_List(v5);
+    v6 = RGE_Object_List::RGE_Object_List(v5);
   else
     v6 = 0;
   this->wonders = v6;
@@ -431640,7 +431602,6 @@ unsigned __int8 __thiscall TRIBE_World::load_world(TRIBE_World *this, int infile
   }
   return result;
 }
-// 5FFD9A: variable 'v6' is possibly undefined
 
 //----- (00600310) --------------------------------------------------------
 unsigned __int8 __thiscall TRIBE_World::new_game(TRIBE_World *this, RGE_Player_Info *info, int myPlayerNum)
@@ -431925,7 +431886,7 @@ unsigned __int8 __thiscall TRIBE_World::new_game(TRIBE_World *this, RGE_Player_I
   v6 = (RGE_Object_List *)operator_new(0x10u);
   v239 = 0;
   if ( v6 )
-    RGE_Object_List::RGE_Object_List(v6);
+    v7 = RGE_Object_List::RGE_Object_List(v6);
   else
     v7 = 0;
   this->wonders = v7;
@@ -433213,7 +433174,6 @@ LABEL_342:
   return result;
 }
 // 600310: could not find valid save-restore pair for ebx
-// 60048B: variable 'v7' is possibly undefined
 // 600506: variable 'v3' is possibly undefined
 // 6006B2: variable 'v18' is possibly undefined
 // 600861: variable 'v24' is possibly undefined
@@ -448027,7 +447987,7 @@ Visible_Unit_Manager *__thiscall Visible_Unit_Manager::Visible_Unit_Manager(Visi
   {
     v9 = (VISIBLE_UNIT_REC *)malloc(0x800u);
     *v7 = v9;
-    VisibleUnitList[i] = (int)v9;
+    VisibleUnitList[i] = v9;
     VisibleUnitList_Size[i] = 0;
     ++v7;
   }
@@ -448035,8 +447995,6 @@ Visible_Unit_Manager *__thiscall Visible_Unit_Manager::Visible_Unit_Manager(Visi
   VisibleUnitManager = this;
   return this;
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
 
 //----- (00614660) --------------------------------------------------------
 void __thiscall Visible_Unit_Manager::destructor(Visible_Unit_Manager *this)
@@ -448047,7 +448005,7 @@ void __thiscall Visible_Unit_Manager::destructor(Visible_Unit_Manager *this)
   int *v5; // esi
   int *v6; // edi
   int j; // esi
-  unsigned __int8 *v8; // ebx
+  unsigned __int8 (*v8)[32][32]; // ebx
   int i; // [esp+10h] [ebp-4h]
 
   if ( this->PlayerDataPtrs )
@@ -448092,15 +448050,13 @@ void __thiscall Visible_Unit_Manager::destructor(Visible_Unit_Manager *this)
     free((int)v8);
   VisibleUnitManager = 0;
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1CA0: using guessed type int VisibleUnitList[];
 
 //----- (00614720) --------------------------------------------------------
 void __thiscall Visible_Unit_Manager::Build_Distance_Table(Visible_Unit_Manager *this)
 {
   Visible_Unit_Manager *v1; // ebx
-  unsigned __int8 *v2; // eax
-  unsigned __int8 *v3; // edi
+  unsigned __int8 (*v2)[32][32]; // eax
+  unsigned __int8 (*v3)[32][32]; // edi
   void **v4; // ebp
   _DWORD *v5; // esi
   int i; // eax
@@ -448108,21 +448064,21 @@ void __thiscall Visible_Unit_Manager::Build_Distance_Table(Visible_Unit_Manager 
   int v8; // ecx
   int v9; // eax
   int v10; // edi
-  unsigned __int8 *v11; // edx
+  _BYTE *v11; // edx
   int v12; // ebp
   int v13; // esi
   int j; // edi
-  unsigned __int8 *v15; // ebx
-  unsigned __int8 v16; // [esp+10h] [ebp-8h]
+  _BYTE *v15; // ebx
+  char v16; // [esp+10h] [ebp-8h]
 
   v1 = this;
   v2 = this->distanceTable;
   if ( v2 )
     free((int)v2);
-  v3 = (unsigned __int8 *)malloc(0x400u);
+  v3 = (unsigned __int8 (*)[32][32])malloc(0x400u);
   v1->distanceTable = v3;
   v16 = 0;
-  memset(v3, 0xFFu, 0x400u);
+  memset(v3, 0xFFu, sizeof(unsigned __int8[32][32]));
   v4 = &NormalLOS;
   do
   {
@@ -448143,7 +448099,7 @@ void __thiscall Visible_Unit_Manager::Build_Distance_Table(Visible_Unit_Manager 
           v10 = v8 - v7 + 1;
           do
           {
-            v11 = &v1->distanceTable[v9];
+            v11 = (char *)v1->distanceTable + v9;
             if ( *v11 == 0xFF )
               *v11 = v16;
             ++v9;
@@ -448164,7 +448120,7 @@ void __thiscall Visible_Unit_Manager::Build_Distance_Table(Visible_Unit_Manager 
   {
     while ( 1 )
     {
-      v15 = &v1->distanceTable[j];
+      v15 = (char *)v1->distanceTable + j;
       if ( *v15 == 0xFF )
         *v15 = (__int64)(sqrt((double)(v12 * v12 + v13 * v13)) + 0.5);
       ++v13;
@@ -448243,7 +448199,7 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
               {
                 do
                 {
-                  v20 = *(_DWORD *)(VIS_UNIT_objectsValue + 4 * v17->object_id);
+                  v20 = *(_DWORD *)(VIS_UNIT_objects + 4 * v17->object_id);
                   if ( v20 )
                     *(VISIBLE_UNIT_REC **)((char *)ObjectPtrs + v25 + v20) = v17;
                   ++v18;
@@ -448273,7 +448229,7 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
             {
               v22->object_id = v23->object_id;
               *(_DWORD *)&v22->distance = *(_DWORD *)&v23->distance;
-              v24 = *(_DWORD *)(VIS_UNIT_objectsValue + 4 * v22->object_id);
+              v24 = *(_DWORD *)(VIS_UNIT_objects + 4 * v22->object_id);
               if ( v24 )
                 *(VISIBLE_UNIT_REC **)((char *)v12 + v25 + v24) = v22;
             }
@@ -448315,7 +448271,7 @@ int __thiscall Visible_Unit_Manager::GetVisibleUnits(Visible_Unit_Manager *this,
   char v23; // dl
   int v24; // eax
   int v25; // ecx
-  int *v26; // edi
+  VISIBLE_UNIT_REC *v26; // edi
   int v27; // eax
   int i; // [esp+Ch] [ebp-1Ch]
   VISIBLE_UNIT_PTR *v29; // [esp+10h] [ebp-18h]
@@ -448324,7 +448280,7 @@ int __thiscall Visible_Unit_Manager::GetVisibleUnits(Visible_Unit_Manager *this,
   int v32; // [esp+1Ch] [ebp-Ch]
   int v33; // [esp+20h] [ebp-8h]
   int v34; // [esp+24h] [ebp-4h]
-  unsigned __int8 *playera; // [esp+3Ch] [ebp+14h]
+  unsigned __int8 (*playera)[32][32]; // [esp+3Ch] [ebp+14h]
 
   v34 = 0;
   if ( DesiredCount <= 0 )
@@ -448340,10 +448296,10 @@ int __thiscall Visible_Unit_Manager::GetVisibleUnits(Visible_Unit_Manager *this,
   playera = this->distanceTable;
   v11 = this->PlayerDataPtrs[player];
   VisibleUnitList_Size[0] = 0;
-  VisibleUnitList_Size_2 = 0;
-  dword_7A1C94 = 0;
-  dword_7A1C98 = 0;
-  dword_7A1C9C = 0;
+  VisibleUnitList_Size[1] = 0;
+  VisibleUnitList_Size[2] = 0;
+  VisibleUnitList_Size[3] = 0;
+  VisibleUnitList_Size[4] = 0;
   v30 = Xpos + v10 + 7;
   v31 = Xpos - v10 - 7;
   v29 = v11;
@@ -448385,7 +448341,7 @@ int __thiscall Visible_Unit_Manager::GetVisibleUnits(Visible_Unit_Manager *this,
                 goto LABEL_27;
               v19 = Ypos - v18;
             }
-            v20 = playera[32 * (v19 & 0x1F) + v17];
+            v20 = (*playera)[v19 & 0x1F][v17];
             if ( v20 <= LOS )
               goto LABEL_25;
             v21 = v14->distance;
@@ -448401,12 +448357,12 @@ LABEL_25:
               v25 = VisibleUnitList_Size[v24];
               if ( v25 < 256 )
               {
-                v26 = (int *)(VisibleUnitList[v24] + 8 * v25);
+                v26 = &VisibleUnitList[v24][v25];
                 VisibleUnitList_Size[v24] = v25 + 1;
                 v27 = *(_DWORD *)&v14->distance;
                 LOBYTE(v27) = v23;
-                *v26 = v14->object_id;
-                v26[1] = v27;
+                v26->object_id = v14->object_id;
+                *(_DWORD *)&v26->distance = v27;
                 ++v34;
               }
               goto LABEL_27;
@@ -448424,12 +448380,6 @@ LABEL_27:
   while ( DesiredCount );
   return v34;
 }
-// 7A1C8C: using guessed type int VisibleUnitList_Size[];
-// 7A1C90: using guessed type int VisibleUnitList_Size_2;
-// 7A1C94: using guessed type int dword_7A1C94;
-// 7A1C98: using guessed type int dword_7A1C98;
-// 7A1C9C: using guessed type int dword_7A1C9C;
-// 7A1CA0: using guessed type int VisibleUnitList[];
 
 //----- (00614BB0) --------------------------------------------------------
 Visible_Resource_Manager *__thiscall Visible_Resource_Manager::Visible_Resource_Manager(Visible_Resource_Manager *this, RGE_Player *list_owner, int num_lists)
@@ -448643,7 +448593,7 @@ void __thiscall Visible_Resource_Manager::Process_New_Tiles(Visible_Resource_Man
 //----- (00614F10) --------------------------------------------------------
 void __thiscall Visible_Resource_Manager::AddResource(Visible_Resource_Manager *this, int Obj_Id, int ObjGroup)
 {
-  int v4; // edi
+  RGE_Static_Object *v4; // edi
   int v6; // eax
   VISIBLE_RESOURCE_REC *v7; // esi
   __int64 v8; // rax
@@ -448653,7 +448603,7 @@ void __thiscall Visible_Resource_Manager::AddResource(Visible_Resource_Manager *
 
   if ( this->num_visible_resource_lists )
   {
-    v4 = *(_DWORD *)(VIS_UNIT_objectsValue + 4 * Obj_Id);
+    v4 = VIS_UNIT_objects[Obj_Id];
     if ( v4 )
     {
       v6 = this->VR_ListSize[ObjGroup];
@@ -448667,8 +448617,8 @@ void __thiscall Visible_Resource_Manager::AddResource(Visible_Resource_Manager *
         this->VR_ListSize[ObjGroup] = v9;
       }
       v7 = &this->VR_List[ObjGroup][this->VR_ListUsed[ObjGroup]];
-      ObjGroupb = (__int64)*(float *)(v4 + 72);
-      v8 = (__int64)*(float *)(v4 + 76);
+      ObjGroupb = (__int64)v4->world_x;
+      v8 = (__int64)v4->world_y;
       v7->object_id = Obj_Id;
       v7->distance = 0;
       v7->zone = 0;
@@ -448678,7 +448628,6 @@ void __thiscall Visible_Resource_Manager::AddResource(Visible_Resource_Manager *
     }
   }
 }
-// 7A1CB4: using guessed type int VIS_UNIT_objectsValue;
 
 //----- (00615000) --------------------------------------------------------
 int __thiscall Visible_Resource_Manager::Remove_Resource(Visible_Resource_Manager *this, int Obj_Id, int ObjGroup)
@@ -453543,7 +453492,7 @@ RGE_Game_World *__thiscall RGE_Game_World::RGE_Game_World(RGE_Game_World *this)
   this->negativeObjectsValue = (RGE_Static_Object **)operator_new(4 * this->maxNumberNegativeObjectsValue);
   for ( j = 0; j < this->maxNumberNegativeObjectsValue; this->negativeObjectsValue[j - 1] = 0 )
     ++j;
-  VIS_UNIT_objectsValue = (int)this->objectsValue;
+  VIS_UNIT_objects = this->objectsValue;
   this->sound_num = 0;
   this->sounds = 0;
   this->sprite_num = 0;
@@ -453585,43 +453534,43 @@ RGE_Game_World *__thiscall RGE_Game_World::RGE_Game_World(RGE_Game_World *this)
   memset(this->player_time_delta, 0, sizeof(this->player_time_delta));
   v10 = (RGE_Object_List *)operator_new(0x10u);
   if ( v10 )
-    RGE_Object_List::RGE_Object_List(v10);
+    v11 = RGE_Object_List::RGE_Object_List(v10);
   else
     v11 = 0;
   this->reusable_static_objects = v11;
   v12 = (RGE_Object_List *)operator_new(0x10u);
   if ( v12 )
-    RGE_Object_List::RGE_Object_List(v12);
+    v13 = RGE_Object_List::RGE_Object_List(v12);
   else
     v13 = 0;
   this->reusable_animated_objects = v13;
   v14 = (RGE_Object_List *)operator_new(0x10u);
   if ( v14 )
-    RGE_Object_List::RGE_Object_List(v14);
+    v15 = RGE_Object_List::RGE_Object_List(v14);
   else
     v15 = 0;
   this->reusable_moving_objects = v15;
   v16 = (RGE_Object_List *)operator_new(0x10u);
   if ( v16 )
-    RGE_Object_List::RGE_Object_List(v16);
+    v17 = RGE_Object_List::RGE_Object_List(v16);
   else
     v17 = 0;
   this->reusable_action_objects = v17;
   v18 = (RGE_Object_List *)operator_new(0x10u);
   if ( v18 )
-    RGE_Object_List::RGE_Object_List(v18);
+    v19 = RGE_Object_List::RGE_Object_List(v18);
   else
     v19 = 0;
   this->reusable_combat_objects = v19;
   v20 = (RGE_Object_List *)operator_new(0x10u);
   if ( v20 )
-    RGE_Object_List::RGE_Object_List(v20);
+    v21 = RGE_Object_List::RGE_Object_List(v20);
   else
     v21 = 0;
   this->reusable_missile_objects = v21;
   v22 = (RGE_Object_List *)operator_new(0x10u);
   if ( v22 )
-    RGE_Object_List::RGE_Object_List(v22);
+    v23 = RGE_Object_List::RGE_Object_List(v22);
   else
     v23 = 0;
   this->reusable_doppleganger_objects = v23;
@@ -453674,16 +453623,8 @@ RGE_Game_World *__thiscall RGE_Game_World::RGE_Game_World(RGE_Game_World *this)
   this->task_count = 0;
   return this;
 }
-// 61ADEC: variable 'v11' is possibly undefined
-// 61AE18: variable 'v13' is possibly undefined
-// 61AE44: variable 'v15' is possibly undefined
-// 61AE70: variable 'v17' is possibly undefined
-// 61AE9C: variable 'v19' is possibly undefined
-// 61AEC8: variable 'v21' is possibly undefined
-// 61AEF7: variable 'v23' is possibly undefined
 // 450C80: using guessed type int __thiscall Iostream_init::Iostream_init(_DWORD);
 // 669EC0: using guessed type RGE_Game_WorldVtbl RGE_Game_World::vftable;
-// 7A1CB4: using guessed type int VIS_UNIT_objectsValue;
 // 7A22F8: using guessed type int world_update_counter;
 
 //----- (0061B000) --------------------------------------------------------
@@ -453947,7 +453888,7 @@ void __thiscall RGE_Game_World::destructor(RGE_Game_World *this)
   {
     operator_delete(this->objectsValue);
     this->objectsValue = 0;
-    VIS_UNIT_objectsValue = 0;
+    VIS_UNIT_objects = 0;
   }
   if ( this->negativeObjectsValue )
   {
@@ -454006,7 +453947,6 @@ void __thiscall RGE_Game_World::destructor(RGE_Game_World *this)
 }
 // 61B129: variable 'v5' is possibly undefined
 // 669EC0: using guessed type RGE_Game_WorldVtbl RGE_Game_World::vftable;
-// 7A1CB4: using guessed type int VIS_UNIT_objectsValue;
 
 //----- (0061B4D0) --------------------------------------------------------
 void __thiscall RGE_Game_World::reset_object_count(RGE_Game_World *this)
@@ -461127,7 +461067,7 @@ int __thiscall RGE_Game_World::addObject(RGE_Game_World *this, RGE_Static_Object
     operator_delete(this->objectsValue);
     v2 = newObject;
     this->objectsValue = v8;
-    VIS_UNIT_objectsValue = (int)v8;
+    VIS_UNIT_objects = v8;
     this->maxNumberObjectsValue = v6;
 LABEL_11:
     v10 = &this->objectsValue[v2->id];
@@ -461144,7 +461084,6 @@ LABEL_11:
   }
   return result;
 }
-// 7A1CB4: using guessed type int VIS_UNIT_objectsValue;
 
 //----- (00624070) --------------------------------------------------------
 int __thiscall RGE_Game_World::removeObject(RGE_Game_World *this, int oID)
