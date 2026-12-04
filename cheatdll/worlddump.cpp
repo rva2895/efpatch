@@ -559,6 +559,23 @@ __declspec(naked) void on_move_to_update() //004084B0
 }
 */
 
+void __stdcall on_world_update_dump_checksums()
+{
+    dump_checksums((*base_game)->world->world_time);
+}
+
+__declspec(naked) void on_world_update() //0061E88E
+{
+    __asm
+    {
+        mov     eax, 007A22F4h
+        mov     dword ptr[eax], 0
+        call    on_world_update_dump_checksums
+        mov     eax, 0061E898h
+        jmp     eax
+    }
+}
+
 void setWorldDumpHooks()
 {
     //setHook((void*)0x0040A880, on_create_action);
@@ -569,8 +586,10 @@ void setWorldDumpHooks()
     //setHook((void*)0x0061D020, onWorldDelGameInfo);
     //setHook((void*)0x005EF8A6, onOutOfSyncDetected);
     //setHook((void*)0x005F0645, onOutOfSyncDetected2);
-    setHook((void*)0x0061EBB6, onCheckTime);
+    //setHook((void*)0x0061EBB6, onCheckTime);
     //setHook((void*)0x0042FA49, onChecksumDump);
+
+    setHook((void*)0x0061E88E, on_world_update);
 }
 
 WORLD_DUMP::WORLD_DUMP()
