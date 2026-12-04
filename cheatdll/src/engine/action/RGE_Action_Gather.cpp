@@ -750,7 +750,7 @@ RGE_Sprite* __fastcall RGE_Action_Gather__get_wait_sprite_new(RGE_Action_Gather*
 // Decode (asm 0x405E80-0x4060A5): have_worked = 0; the null-obj coordinate
 // arm (targets + state 15); the same-target early accept in states
 // {4,6,7,11,15}; the Building(80) linked-owner redirect (the target's
-// linked_owner @+0x1DC when object_state < 2 and same owner ->
+// linked_owner @+0x1DC when object_state < RGE_OBJECT_STATE_ACTIVE and same owner ->
 // set_only_action(0) + work2(1,0,-1) -> return 1); the Building-path
 // Farm/Aqua gate (id != 50 && !(id == 199 && v >= 8) -> return 0 - the
 // baked farm.cpp:973 @ 0x405F38 extension); the drop-site deposit arm

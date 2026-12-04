@@ -135,7 +135,7 @@ RGE_Doppleganger_Object::RGE_Doppleganger_Object(RGE_Master_Doppleganger_Object*
             // master_type >= COMBAT_BASE gate (the factory identity).
             Multi_Unified_Points =
                 ((RGE_Combat_Object*)doppled_object)->Multi_Unified_Points;   // asm 0x46FE0A
-        if (doppled_object->object_state >= 7)                              // asm 0x46FE16 (byte @+0x58)
+        if (doppled_object->object_state >= RGE_OBJECT_STATE_DESTROYED)                              // asm 0x46FE16 (byte @+0x58)
         {
             doppled_object = 0;                                             // asm 0x46FE1C (the source-died release)
             doppledObjectID = -1;                                           // asm 0x46FE22
@@ -332,7 +332,7 @@ void RGE_Doppleganger_Object::recycle_in_to_game(RGE_Master_Static_Object* tobj,
         if (doppled_master_obj->master_type >= RGE_MASTER_TYPE_COMBAT_BASE)         // .c:133721
             Multi_Unified_Points =
                 ((RGE_Combat_Object*)doppled_object)->Multi_Unified_Points;   // .c:133722
-        if (doppled_object->object_state >= 7)             // .c:133723
+        if (doppled_object->object_state >= RGE_OBJECT_STATE_DESTROYED)             // .c:133723
         {
             doppled_object = 0;                            // .c:133726
             doppledObjectID = -1;                          // .c:133727
@@ -365,12 +365,12 @@ void RGE_Doppleganger_Object::recycle_in_to_game(RGE_Master_Static_Object* tobj,
 unsigned __int8 RGE_Doppleganger_Object::update()
 {
     unsigned __int8 result = RGE_Animated_Object::update();            // .c:133833
-    if (Destroy_Next_Turn != 0 && object_state < 3)                    // .c:133835
+    if (Destroy_Next_Turn != 0 && object_state < RGE_OBJECT_STATE_KILLED)                    // .c:133835
     {
         destroy_obj();                                                 // .c:133837 (slot 56)
         return result;                                                 // .c:133838
     }
-    if (doppled_object != 0 && doppled_object->object_state >= 7)      // .c:133840-133844 (the goto restructured)
+    if (doppled_object != 0 && doppled_object->object_state >= RGE_OBJECT_STATE_DESTROYED)      // .c:133840-133844 (the goto restructured)
     {
         doppled_object = 0;                                            // .c:133845
         doppledObjectID = -1;                                          // .c:133847
@@ -391,7 +391,7 @@ unsigned __int8 RGE_Doppleganger_Object::update()
     if (map_value != LastMapValue)                                     // .c:133870
     {
         unsigned int mutual = owner->mutualVisibleMask;                // .c:133872
-        if ((mutual & map_value) != 0 && object_state < 3)             // .c:133873
+        if ((mutual & map_value) != 0 && object_state < RGE_OBJECT_STATE_KILLED)             // .c:133873
         {
             if (Multi_Unified_Points != 0)                             // .c:133875
             {
@@ -464,7 +464,7 @@ void RGE_Doppleganger_Object::save(int outfile)
 // TileObject_Count/Object_List walk; a found Doppleganger (type == 25)
 // with a different id, matching doppledObjectID (the v5[1].sprite_list
 // render = doppledObjectID @216 via the base-pointer rule) and
-// object_state == 2: the same owner -> destroy_obj; a different owner ->
+// object_state == RGE_OBJECT_STATE_ACTIVE: the same owner -> destroy_obj; a different owner ->
 // found->CantSeeBits |= 1 << this_owner_id (the v5[1].sprite->pict_name
 // render = CantSeeBits @208 via the base-pointer rule) and this->
 // CantSeeBits |= 1 << found_owner_id.
@@ -482,7 +482,7 @@ void RGE_Doppleganger_Object::validate()
                 && found->type == RGE_MASTER_TYPE_DOPPELGANGER         // .c:133957
                 && found->id != id                                     // .c:133958
                 && ((RGE_Doppleganger_Object*)found)->doppledObjectID == doppledObjectID   // .c:133959 (the base-pointer rule)
-                && found->object_state == 2)                           // .c:133960
+                && found->object_state == RGE_OBJECT_STATE_ACTIVE)                           // .c:133960
             {
                 if (found->owner->id == owner->id)                     // .c:133962-133964
                     found->destroy_obj();                              // .c:133966 (slot 56 - the named virtual)

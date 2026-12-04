@@ -98,17 +98,17 @@ void RGE_Animated_Object::recycle_in_to_game(RGE_Master_Static_Object* tobj, RGE
 unsigned __int8 RGE_Animated_Object::update()
 {
     unsigned __int8 result = RGE_Static_Object::update();              // .c:74002
-    if (object_state == 3)                                             // .c:74003
+    if (object_state == RGE_OBJECT_STATE_KILLED)                                             // .c:74003
     {
         if (master_obj->vfptr->get_death_sprite(master_obj, (RGE_Static_Object*)this) != 0)   // .c:74005 (the MASTER vtbl slot +0xC)
-            set_object_state(4);                                       // .c:74006 (slot 53)
+            set_object_state(RGE_OBJECT_STATE_DYING);                                       // .c:74006 (slot 53)
         else
-            set_object_state(5);                                       // .c:74008
+            set_object_state(RGE_OBJECT_STATE_DECAYING);                                       // .c:74008
     }
-    else if (object_state == 4                                         // .c:74010
+    else if (object_state == RGE_OBJECT_STATE_DYING                                         // .c:74010
         && sprite_list->vfptr->is_animating(sprite_list, sprite) == 0) // .c:74011
     {
-        object_state = 5;                                              // .c:74012
+        object_state = RGE_OBJECT_STATE_DECAYING;                                              // .c:74012
         speed = 0.0f;                                                  // .c:74013
     }
     sprite_list->vfptr->update(sprite_list,

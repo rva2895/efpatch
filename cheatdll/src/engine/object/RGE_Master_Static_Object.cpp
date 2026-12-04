@@ -1249,7 +1249,7 @@ unsigned __int8 __fastcall RGE_Master_Static_Object__check_placement_new(
                 RGE_Static_Object* obj = *objp;
                 if (obj == ignore_obj)
                     continue;
-                if (obj->object_state >= 7)
+                if (obj->object_state >= RGE_OBJECT_STATE_DESTROYED)
                     continue;
                 RGE_Master_Static_Object* master = obj->master_obj;
                 if (master->can_be_built_on == 1)

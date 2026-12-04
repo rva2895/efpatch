@@ -49,11 +49,10 @@ bool g_origRGEMoving = false;
 void RGE_Moving_Object::operator delete(void* p) { operator_delete_internal(p); }
 void RGE_Moving_Object::operator delete[](void* p) { operator_delete_internal(p); }
 
-// ---- THE SLOT-197 FORWARDER CONSTANT (the ICF fold: the original
-// movementPriority body's bytes folded with TPanelSystem::getTop; the
-// SPEED2 extern-constant form; /O2 folds the call to the immediate) ----
-static int (__thiscall *const rmo_movementPriority_orig)(RGE_Moving_Object*) =
-    (int (__thiscall *)(RGE_Moving_Object*))0x004B76A0;
+// ---- THE SLOT-197 FORWARDER CONSTANT - REMOVED (the owner-ruled
+// reimplementation 2026-12-04: the ICF-folded body = mov eax,[ecx+10h]; retn
+// = return this->id; the member body replicates the bytes, the forwarder
+// constant deleted with its last consumer) ----
 
 // Replacement for RGE_Moving_Object::RGE_Moving_Object (runtime ctor).
 // Original: @ 0x004A0540 (idb_functions.h:2122). Range [0x4A0540, 0x4A0691)
@@ -6417,16 +6416,18 @@ double RGE_Moving_Object::teleport(float x, float y, float z)
 
 
 // ----------------------------------------------------------------------------
-// RGE_Moving_Object::movementPriority - the slot-197 override. THE FORWARDER:
-// the original body (mov eax,[ecx+10h]; retn) was ICF-folded by the linker with
-// TPanelSystem::getTop's identical bytes - the vtable DD entry carries the folded
-// address. NEVER reimplemented from the fold; the forwarder call preserves the
-// observable behavior by construction and the vtable gate follows it to the exact
-// DD address.
+// RGE_Moving_Object::movementPriority - the slot-197 override. REIMPLEMENTED
+// (owner ruling 2026-12-04: the linker ICF-folded the original body with
+// TPanelSystem::getTop's byte-identical form - the fold = multiple different
+// semantic functions sharing one body; the ladder's slot-197 references it
+// via the object vtable only). The folded body: mov eax,[ecx+10h]; retn -
+// the +0x10 field = id per the census. NO HOOK: the folded address stays the
+// game's (the TPanel dispatches and the game-vtable dispatches execute the
+// identical original bytes; our vftables dispatch to this member).
 // ----------------------------------------------------------------------------
 int RGE_Moving_Object::movementPriority()
 {
-    return rmo_movementPriority_orig(this);
+    return this->id;                                             // asm 0x4B76A0 (mov eax,[ecx+10h]; retn - the folded body, byte-replicated)
 }
 
 // ----------------------------------------------------------------------------

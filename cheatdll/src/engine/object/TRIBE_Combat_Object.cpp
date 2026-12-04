@@ -2730,7 +2730,7 @@ int TRIBE_Combat_Object::setup(TRIBE_Master_Combat_Object* tobj, RGE_Player* obj
 // originals. The scan = +(area_effect_range @+328 + 0.5f) around the
 // unit (the ftol pairs, the map clamps - the check_placement_for_units
 // form): the tile walk; per object: != this && master_type 70|80 &&
-// object_state < 3 && isAlly(owner, obj->owner->id) -> return 0; the
+// object_state < RGE_OBJECT_STATE_KILLED && isAlly(owner, obj->owner->id) -> return 0; the
 // exhausted scan -> 1. Exit paths: 0x5600A0 (1 - the def), 0x56009A (0 -
 // the ally-blast). asm 0x55FE90-0x5600A6; retn 4.
 unsigned __int8 TRIBE_Combat_Object::canAttackUnit(RGE_Static_Object* unit)
@@ -2785,7 +2785,7 @@ unsigned __int8 TRIBE_Combat_Object::canAttackUnit(RGE_Static_Object* unit)
                 unsigned __int8 obj_master_type = obj->master_obj->master_type;   // asm 0x560038 ([edx+4])
                 if ((obj_master_type == RGE_MASTER_TYPE_COMBAT              // asm 0x56003B (cmp cl,46h)
                     || obj_master_type == RGE_MASTER_TYPE_BUILDING)         // asm 0x560040 (cmp cl,50h)
-                    && obj->object_state < 3                                // asm 0x560045 (cmp byte [eax+58h],3; jnb -> skip)
+                    && obj->object_state < RGE_OBJECT_STATE_KILLED                                // asm 0x560045 (cmp byte [eax+58h],3; jnb -> skip)
                     && this->owner->vfptr->isAlly(this->owner, obj->owner->id))   // asm 0x560057-0x56005A (slot 9 = +0x24)
                     return 0;                                              // asm 0x56005F (jnz loc_56009D)
             }
@@ -3248,7 +3248,7 @@ unsigned __int8 TRIBE_Combat_Object::attack4(RGE_Static_Object* target, RGE_Comb
     TRIBE_Master_Combat_Object* master = (TRIBE_Master_Combat_Object*)this->master_obj;    // asm 0x55BE3D (ebp = [esi+14h])
     if ((expl_installed ? !is_not_expl(master->id)                              // asm 0x55BE40-0x55BE46 (cmp word ptr [ebp+18h], 4D7h = 1239 - the vanilla sentinel)
          : master->id == 1239u)
-        && this->object_state == 2)                                            // asm 0x55BE48-0x55BE4C (cmp byte ptr [esi+58h], 2)
+        && this->object_state == RGE_OBJECT_STATE_ACTIVE)                                            // asm 0x55BE48-0x55BE4C (cmp byte ptr [esi+58h], 2)
     {
         this->owner->vfptr->make_new_object(this->owner, 112,                 // asm 0x55BE4E-0x55BE63 (slot 45 = +0xB4; the result DISCARDED; 112 = the REGISTRY CANDIDATE)
             this->world_x, this->world_y, this->world_z, 0);
@@ -3674,7 +3674,7 @@ void TRIBE_Combat_Object::work2(RGE_Static_Object* target_obj, float x, float y,
 
     if (((TRIBE_Master_Combat_Object*)this->master_obj)->special_attack_flag == 3     // asm 0x55F06C-0x55F07A ([eax+1C0h] @448 cmp bl = 3; the registry candidate: the charge-enabled state)
         && obj != 0                                     // asm 0x55F080-0x55F082 (test edi)
-        && obj->object_state < 3                        // asm 0x55F088-0x55F08B (cmp [edi+58h] @88, bl = 3; jnb skips)
+        && obj->object_state < RGE_OBJECT_STATE_KILLED                        // asm 0x55F088-0x55F08B (cmp [edi+58h] @88, bl = 3; jnb skips)
         && obj->owner != owner                          // asm 0x55F091-0x55F099 (cmp eax,ecx)
         && !owner->vfptr->isAlly(owner, obj->owner->id)   // asm 0x55F09F-0x55F0AD (slot 9; jnz skips)
         && obj->master_obj->object_group != 21          // asm 0x55F0B3-0x55F0BB ([edi+14h]; word [ecx+1Eh] cmp 15h; jz skips - 21 = Command Base)
@@ -3924,7 +3924,7 @@ void TRIBE_Combat_Object::change_ownership(RGE_Player* new_owner)
             this->sleep_flag, this->dopple_flag, this->player_object_node);   // asm (the flags @89/90; the node @+0x68)
         this->player_object_node = new_player->vfptr->addObject(new_player, (RGE_Static_Object*)this,   // asm 0x55B8A0-0x55B8B8 (slot 72 = +0x120)
             this->sleep_flag, this->dopple_flag);        // asm ([esi+68h] = eax - the node return)
-        if (this->object_state == 2)                      // asm 0x55B8BB-0x55B8C0 ([esi+58h] @88)
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                      // asm 0x55B8BB-0x55B8C0 ([esi+58h] @88)
             unexplore_terrain((RGE_Player*)this->owner, 0, -1, 0);   // asm 0x55B8C2-0x55B8D0 (slot 89 = +0x164, line-arith verified)
         if (gbg_isCivilianUnit())       // asm 0x55B8D6-0x55B8DF (slot 9 = +0x24)
             this->owner->attributes[37] = this->owner->attributes[37] - 1.0f;   // asm 0x55B8E1-0x55B8F6 (fld [eax+94h] = [37]; fsub ds:const_f_one; fstp)
@@ -3972,7 +3972,7 @@ void TRIBE_Combat_Object::change_ownership(RGE_Player* new_owner)
             if (((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 50)     // asm 0x55BA34-0x55BA3C (cmp word [eax+1Eh],32h - Jedi)
                 ((TRIBE_Master_Combat_Object*)this->master_obj)->copy_id = saved_copy_id;   // asm 0x55BA3E (mov [eax+1Ah],di)
         }
-        if (this->object_state == 2)                      // asm 0x55BA42-0x55BA46
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                      // asm 0x55BA42-0x55BA46
             explore_terrain((RGE_Player*)this->owner, 0, -1, 0);   // asm 0x55BA48-0x55BA56 (slot 88 = +0x160, line-arith verified)
         RGE_Static_Object::give_attribute_to_owner();   // asm 0x55BA5C-0x55BA5E (the :3808 constant)
         if (((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 53)         // asm 0x55BA63-0x55BA6B (cmp word [edx+1Eh],35h - the cargo carrier)
@@ -4032,7 +4032,7 @@ void TRIBE_Combat_Object::change_ownership(RGE_Player* new_owner)
 unsigned __int8 TRIBE_Combat_Object::update()
 {
 
-    if (((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 50 && this->object_state == 2)   // asm 0x55A76E-0x55A778 (word cmp 32h = 50; cmp [esi+58h] @88, bl = 2)
+    if (((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 50 && this->object_state == RGE_OBJECT_STATE_ACTIVE)   // asm 0x55A76E-0x55A778 (word cmp 32h = 50; cmp [esi+58h] @88, bl = 2)
     {
         this->attribute_amount_held = (float)((double)this->owner->attributes[35]   // asm 0x55A783-0x55A798 (fld [edx+8Ch] = [35]; fmul [eax+0A8h] = the delta; fadd/fst [esi+54h] @84 - the double feeds)
             * (double)this->owner->world->world_time_delta_seconds
@@ -4065,7 +4065,7 @@ unsigned __int8 TRIBE_Combat_Object::update()
         }
     }
     if (X87_LT_NAN(this->hp, 1.0f)                         // asm 0x55A869-0x55A877 (fld hp @60; fcomp const_f_one; test ah,1 = C0-ONLY = {<, NaN}; jz skips - the .c's literal < was the wrong NaN form)
-        && this->object_state == 2                         // asm 0x55A879-0x55A87C
+        && this->object_state == RGE_OBJECT_STATE_ACTIVE                         // asm 0x55A879-0x55A87C
         && (expl_installed ? !is_not_expl(((TRIBE_Master_Combat_Object*)this->master_obj)->id)   // asm 0x55A87E-0x55A887 (THE EXPL_DROID BAKE: the vanilla cmp word [ecx+18h] @24, 4D7h = 1239 replaced by the txt-driven is_not_expl; the flags propagate into the original jnz at 0x55A887; the hook retired in expldroid.cpp)
             : ((TRIBE_Master_Combat_Object*)this->master_obj)->id == 1239u))
     {
@@ -4431,16 +4431,16 @@ void TRIBE_Combat_Object::set_object_state(char new_object_state)
 {
 
     if (this->owner->world->game_state == 0               // asm 0x55AD3B-0x55AD46 (mov al,[ecx+29h] @41; test; jnz -> the main path)
-        && new_object_state >= 3                           // asm 0x55AD48-0x55AD4D (cmp 3; jb -> the base - the UNSIGNED byte compare)
-        && this->object_state <= 2                        // asm 0x55AD53-0x55AD57 (cmp byte [esi+58h] @88, 2; ja -> the visuals head)
+        && new_object_state >= RGE_OBJECT_STATE_KILLED                           // asm 0x55AD48-0x55AD4D (cmp 3; jb -> the base - the UNSIGNED byte compare)
+        && this->object_state <= RGE_OBJECT_STATE_ACTIVE                        // asm 0x55AD53-0x55AD57 (cmp byte [esi+58h] @88, 2; ja -> the visuals head)
         && ((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 21)          // asm 0x55AD59-0x55AD61 (cmp word [edx+1Eh] @30, 15h)
     {
         TRIBE_Combat_Object::reposition_artifact();   // asm 0x55AD63-0x55AD65 (the CONSTANT :4007 -> routes through reposition_artifact_new)
         return;                                            // asm 0x55AD6A-0x55AD70
     }
-    if (new_object_state >= 3)                             // asm loc_55AD73 (cmp 3; jb -> the base)
+    if (new_object_state >= RGE_OBJECT_STATE_KILLED)                             // asm loc_55AD73 (cmp 3; jb -> the base)
     {
-        if (this->object_state <= 2)                      // asm 0x55AD7E-0x55AD82 (cmp byte [esi+58h] @88, 2; ja -> the refund block)
+        if (this->object_state <= RGE_OBJECT_STATE_ACTIVE)                      // asm 0x55AD7E-0x55AD82 (cmp byte [esi+58h] @88, 2; ja -> the refund block)
         {
             if (((TRIBE_Master_Combat_Object*)this->master_obj)->garrison_sprite != 0)   // asm 0x55AD88-0x55AD95 ([eax+1C4h] @452)
             {
@@ -4547,7 +4547,7 @@ void TRIBE_Combat_Object::set_object_state(char new_object_state)
                 }
             }
         }
-        if (new_object_state == 3 && this->object_state == 2)   // asm loc_55B04E-0x55B05D (cmp new,3 jnz; cmp byte [esi+58h] @88, 2 jnz)
+        if (new_object_state == RGE_OBJECT_STATE_KILLED && this->object_state == RGE_OBJECT_STATE_ACTIVE)   // asm loc_55B04E-0x55B05D (cmp new,3 jnz; cmp byte [esi+58h] @88, 2 jnz)
         {
             double cost = 0.0;                             // asm 0x55B066 (fld const_f_zero - the st0 accumulator; the fiadd = the exact integer adds)
             for (size_t i = 0; i < _countof(((TRIBE_Master_Combat_Object*)this->master_obj)->build_inventory); ++i)   // asm 0x55B06C-0x55B093 (ecx = 3 = _countof; the stride 6)

@@ -462,10 +462,10 @@ RGE_Static_Object::RGE_Static_Object(
 // BAKED (los.cpp:1025 hook @0x0054B691): free ei.theObj via
 // delete_unit_los_data and null it.
 // Body decode (asm 0x54B686-0x54B869): vfptr store;
-// remove_visible_resource; if owner: if object_state < 3 - the attribute
+// remove_visible_resource; if owner: if object_state < RGE_OBJECT_STATE_KILLED - the attribute
 // refund loop (master->attribute_flag[i] == 2 && attribute_type_held[i]
 // >= 0 -> owner->vfptr->add_attribute_num(owner, type, -amount, 0),
-// 3 iterations over attribute_amount_held[3]); if object_state < 7 ->
+// 3 iterations over attribute_amount_held[3]); if object_state < RGE_OBJECT_STATE_DESTROYED ->
 // owner->victory_conditions->update_for_object(this); sprite_list ->
 // vfptr[0](1) (scalar-delete) + null; if owner: selected & 1 ->
 // unselect_one_object, then owner->vfptr->removeObject(owner, this,
@@ -491,7 +491,7 @@ RGE_Static_Object::~RGE_Static_Object()
     }
     if (this->owner != 0)
     {
-        if (this->object_state < 3)
+        if (this->object_state < RGE_OBJECT_STATE_KILLED)
         {
             RGE_Master_Static_Object* master = this->master_obj;
             for (size_t i = 0; i < _countof(master->attribute_flag); ++i)
@@ -505,7 +505,7 @@ RGE_Static_Object::~RGE_Static_Object()
                         0);
             }
         }
-        if (this->object_state < 7)
+        if (this->object_state < RGE_OBJECT_STATE_DESTROYED)
             RGE_Victory_Conditions__update_for_object(this->owner->victory_conditions, this);
     }
     if (this->sprite_list != 0)
@@ -585,8 +585,8 @@ RGE_Static_Object::~RGE_Static_Object()
 // Body decode (asm 0x54C0A7-0x54C292): if !master->recyclable (@+0xBC)
 // -> vfptr[0](1) self-destruct + return; owner->world->
 // recycle_object_out_of_game(master_type, this) == 0 -> self-destruct +
-// return; if object_state < 3 - the same attribute refund loop; if
-// object_state < 7 - victory update; sprite_list ->
+// return; if object_state < RGE_OBJECT_STATE_KILLED - the same attribute refund loop; if
+// object_state < RGE_OBJECT_STATE_DESTROYED - victory update; sprite_list ->
 // RGE_Active_Sprite_List__delete_list (DIRECT call - the destructor
 // uses vfptr[0](1) instead); unselect + removeObject + owner = 0;
 // tile -> OL_DeleteObjectListEntry + null; inside_obj -> Remove_node +
@@ -618,7 +618,7 @@ void RGE_Static_Object::recycle_out_of_game()
             vector_deleting_destructor(1);   // recycle failed: self-destruct (the virtual slot-0 dispatch, the named-virtual form)
         return;
     }
-    if (this->object_state < 3)
+    if (this->object_state < RGE_OBJECT_STATE_KILLED)
     {
         RGE_Master_Static_Object* master = this->master_obj;
         for (size_t i = 0; i < _countof(master->attribute_flag); ++i)
@@ -632,7 +632,7 @@ void RGE_Static_Object::recycle_out_of_game()
                     0);
         }
     }
-    if (this->object_state < 7)
+    if (this->object_state < RGE_OBJECT_STATE_DESTROYED)
         RGE_Victory_Conditions__update_for_object(this->owner->victory_conditions, this);
     if (this->sprite_list != 0)
         RGE_Active_Sprite_List__delete_list(this->sprite_list);
@@ -859,7 +859,7 @@ void RGE_Static_Object::gbg_doShieldDropoff()
 // check_damage_sprites (slot 38) -> LABEL_15 (the .c's goto dissolved into
 // the shared case body - see the RESTRUCTURE note); the hp >= 1.0 gate
 // (MATCH row: NaN takes the death path); the death sequence:
-// set_object_state(3), get_death_sprite (master slot 3) -> new_sprite
+// set_object_state(RGE_OBJECT_STATE_KILLED), get_death_sprite (master slot 3) -> new_sprite
 // (slot 44), the facet randomization (flag & 4 @RGE_Sprite+0x80; facet_num
 // @+0x70; facet_num * rand_internal() / RAND_MAX_INTERNAL - the
 // 80010003h/sar-14 magic division = /0x7FFF, verified numerically; the
@@ -871,7 +871,7 @@ void RGE_Static_Object::gbg_doShieldDropoff()
 // test-mask rewrite baked (X87_NE_ORD - ordered-nonzero rot only; negative
 // rot regenerates) and the X87_LT_NAN zeroing, then the NEGDECAY clamp to
 // attribute_amount_held[0] baked from the negDecay stub; case 7 ->
-// set_object_state(8); case 8 -> (recyclable != 0) + 1; the default tail
+// set_object_state(RGE_OBJECT_STATE_CLEANUP); case 8 -> (recyclable != 0) + 1; the default tail
 // returns 0.
 unsigned __int8 RGE_Static_Object::update()
 {
@@ -884,7 +884,7 @@ unsigned __int8 RGE_Static_Object::update()
         if (X87_LT_NAN(timer, 0.0))                                  // asm 0x54EF2C-0x54EF37: fcomp const_f_zero consumes the UNROUNDED value; test ah,1/jz skips on {>=}; {<, NaN} falls to the zero-store (the .c's literal < would leave NaN unzeroed)
             this->shield_hit_timer = 0.0f;                          // asm 0x54EF39
     }
-    if (this->object_state == 2)                                    // asm 0x54EF3C-0x54EF40 (@+0x58)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                    // asm 0x54EF3C-0x54EF40 (@+0x58)
     {
         if (is_shielded()                         // asm 0x54EF46 (slot 15 = +0x3C)
             && (double)this->master_obj->hp >= (double)this->sp)   // asm 0x54EF4D-0x54EF64 (movsx word @+0x32/fild; fcomp sp; test ah,1/jnz -> the dropoff; MATCH row: NaN drops off in both)
@@ -911,19 +911,19 @@ unsigned __int8 RGE_Static_Object::update()
     }
     switch (this->object_state)                                     // asm 0x54EFD2-0x54EFE0 (the off_54F1C0 jump table, 9 cases - restored)
     {
-    case 0u:
-    case 2u:
-        // RESTRUCTURE: the .c's `case 0u: goto LABEL_15; case 2u:
+    case RGE_OBJECT_STATE_CONSTRUCTING:
+    case RGE_OBJECT_STATE_ACTIVE:
+        // RESTRUCTURE: the .c's `case RGE_OBJECT_STATE_CONSTRUCTING: goto LABEL_15; case RGE_OBJECT_STATE_ACTIVE:
         // check_damage_sprites(); LABEL_15:` - the goto dissolved into the
         // shared case body guarded by the switch discriminant (case 0 ->
         // state 0 -> the check skipped; case 2 -> state 2 -> the check runs;
         // the same path set - a pure function of the switch value, asm
         // 0x54EFE7 the case-2 entry -> 0x54EFF1 LABEL_15)
-        if (this->object_state == 2u)                               // asm 0x54EFE7-0x54EFEB (slot 38 = +0x98)
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                               // asm 0x54EFE7-0x54EFEB (slot 38 = +0x98)
             check_damage_sprites();
         if (this->hp >= 1.0f)                                       // asm 0x54EFF1-0x54EFFF (LABEL_15: fld @+0x3C/fcomp const_f_one/test ah,1/jz -> the default tail; MATCH row: NaN takes the death path in both)
             break;
-        set_object_state(3);                    // asm 0x54F00B (slot 53)
+        set_object_state(RGE_OBJECT_STATE_KILLED);                    // asm 0x54F00B (slot 53)
         new_sprite(this->master_obj->vfptr->get_death_sprite(this->master_obj, (RGE_Static_Object*)this));   // asm 0x54F019 (master slot 3 = +0xC) / 0x54F01F (slot 44 = +0xB0)
         if (!this->sprite_list)                                     // asm 0x54F025 (@+0x24)
         {
@@ -950,19 +950,19 @@ unsigned __int8 RGE_Static_Object::update()
             return 0;                                                // asm 0x54F0C5-0x54F0CB
         }
         break;                                                       // asm -> loc_54F1B6
-    case 3u:
-    case 5u:
+    case RGE_OBJECT_STATE_KILLED:
+    case RGE_OBJECT_STATE_DECAYING:
         if (this->attribute_type_held == -1                         // asm 0x54F0CC-0x54F0D1 (cmp word @+0x5C, 0FFFFh)
             || X87_LE_NAN(this->attribute_amount_held, 0.0f))       // asm 0x54F0D3-0x54F0E1 (fld @+0x54/fcomp const_f_zero/test ah,41h/jnz -> the death seq; the taken set {<=, NaN} targets the POSITIVE branch - the literal <= is unordered-false on NaN and would SKIP the death seq, diverging (the first /Fa run proved it: comiss+jae let NaN fall into the rot block) -> the macro)
         {
             if (this->master_obj->undead_flag)                      // asm 0x54F138-0x54F13B (@+0x30)
             {
-                set_object_state(6);            // asm 0x54F141 (slot 53)
+                set_object_state(RGE_OBJECT_STATE_UNDEAD);            // asm 0x54F141 (slot 53)
                 new_sprite(this->master_obj->vfptr->get_undead_sprite(this->master_obj, (RGE_Static_Object*)this));   // asm 0x54F14F (master slot 4 = +0x10) / 0x54F155 (slot 44)
             }
             else
             {
-                set_object_state(7);            // asm 0x54F166
+                set_object_state(RGE_OBJECT_STATE_DESTROYED);            // asm 0x54F166
                 spawn_death_obj();                // asm 0x54F170 (slot 77 = +0x134)
             }
             return 0;                                                // both arms
@@ -993,10 +993,10 @@ unsigned __int8 RGE_Static_Object::update()
                 this->attribute_amount_held = this->master_obj->attribute_amount_held[0];   // negDecay: mov eax,[ecx+80h]/mov [esi+54h],eax (the float-bits copy)
         }
         break;                                                       // asm -> loc_54F1B6
-    case 7u:
-        set_object_state(8);                    // asm 0x54F183 (slot 53)
+    case RGE_OBJECT_STATE_DESTROYED:
+        set_object_state(RGE_OBJECT_STATE_CLEANUP);                    // asm 0x54F183 (slot 53)
         return 0;                                                    // asm 0x54F189-0x54F18F
-    case 8u:
+    case RGE_OBJECT_STATE_CLEANUP:
         return (this->master_obj->recyclable != 0) + 1;             // asm 0x54F190-0x54F1A3 (@+0xBC; setnz/inc = 1 or 2)
     default:
         break;                                                       // asm loc_54F1B6
@@ -1194,7 +1194,7 @@ unsigned __int8 RGE_Static_Object::gbg_isPredatorUnit()
 }
 
 // asm 0x550AD0 (mov al, [ecx+58h]; cmp 3 jb; cmp 6 jz; else 1): the dying
-// predicate - object_state >= 3 except the undead 6 (the state registry).
+// predicate - object_state >= RGE_OBJECT_STATE_KILLED except the undead 6 (the state registry).
 unsigned __int8 RGE_Static_Object::is_dying()
 {
     unsigned __int8 os = this->object_state;                          // asm mov al, [ecx+58h]
@@ -1585,12 +1585,12 @@ void RGE_Static_Object::release_being_worked_on(
         this->worker_num--;
     if (this->worker_num != 0)                                               // asm mov al,[ecx+5Fh]; test; jnz locret_551AB7
         return;
-    if (this->object_state == 2 && this->hp >= 0.0f)                        // asm cmp dl,2; jnz loc_551AAB; fld [ecx+3Ch]; fcomp ds:const_f_zero; fnstsw ax; test ah,1; jz loc_551AB0
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE && this->hp >= 0.0f)                        // asm cmp dl,2; jnz loc_551AAB; fld [ecx+3Ch]; fcomp ds:const_f_zero; fnstsw ax; test ah,1; jz loc_551AB0
     {
         this->RGE_Static_Object::set_sleep_flag(1);                          // asm push 1; call (idb constant, UNHOOKED -> routes when owned)
         return;
     }
-    if (this->object_state == 6)                                             // asm cmp dl,6; jnz locret
+    if (this->object_state == RGE_OBJECT_STATE_UNDEAD)                                             // asm cmp dl,6; jnz locret
         this->RGE_Static_Object::set_sleep_flag(1);                          // the asm's shared loc_551AB0 (the compiler merges the identical tails)
 }
 
@@ -1629,7 +1629,7 @@ unsigned __int8 RGE_Static_Object::can_be_healed(
         return 0;
     if (this->owner->vfptr->isAlly(this->owner, player_id) == 0)            // asm push player_id; call [eax+24h] slot 9; test eax,eax; jz loc_54B8EB
         return 0;
-    if (this->object_state != 2)                                             // asm cmp byte ptr [esi+58h],2; jnz loc_54B8EB
+    if (this->object_state != RGE_OBJECT_STATE_ACTIVE)                                             // asm cmp byte ptr [esi+58h],2; jnz loc_54B8EB
         return 0;
     if (this->inside_obj != 0)                                               // asm mov eax,[esi+2Ch]; test; jnz loc_54B8EB
         return 0;
@@ -1649,7 +1649,7 @@ unsigned __int8 RGE_Static_Object::can_be_repaired(
         return 0;
     if (this->owner->vfptr->isAlly(this->owner, player_id) == 0)            // asm push player_id; call [eax+24h]; test eax,eax; jz
         return 0;
-    if (this->object_state != 2)                                             // asm cmp byte ptr [esi+58h],2; jnz
+    if (this->object_state != RGE_OBJECT_STATE_ACTIVE)                                             // asm cmp byte ptr [esi+58h],2; jnz
         return 0;
     if (this->inside_obj != 0)                                               // asm mov eax,[esi+2Ch]; test; jnz
         return 0;
@@ -1695,7 +1695,7 @@ void RGE_Static_Object::draw_back_frame(
 // exit_obj routes), unselects, zeroes hp, wakes, parks the state at 7 (slot 53).
 void RGE_Static_Object::destroy_obj()
 {
-    if (this->object_state >= 7)                                             // asm cmp byte ptr [esi+58h],7; jnb loc_5506F3
+    if (this->object_state >= RGE_OBJECT_STATE_DESTROYED)                                             // asm cmp byte ptr [esi+58h],7; jnb loc_5506F3
         return;
     if (this->inside_obj != 0)                                               // asm mov eax,[esi+2Ch]; test; jz loc_5506C8
         exit_obj();                                        // asm call [eax+154h] slot 85
@@ -1703,7 +1703,7 @@ void RGE_Static_Object::destroy_obj()
         RGE_Player__unselect_one_object((RGE_Player*)this->owner, this);    // asm mov ecx,[esi+18h]; push esi; call (idb constant; the TRIBE_Player* -> RGE_Player* dual-naming cast)
     this->hp = 0.0f;                                                         // asm mov dword ptr [esi+3Ch],0
     this->RGE_Static_Object::set_sleep_flag(0);                              // asm push 0; mov ecx,esi; call (idb constant)
-    set_object_state(7);                                 // asm mov edx,[esi]; push 7; call [edx+0D4h] slot 53
+    set_object_state(RGE_OBJECT_STATE_DESTROYED);                                 // asm mov edx,[esi]; push 7; call [edx+0D4h] slot 53
 }
 
 // ---------------------------------------------------------------------------
@@ -2248,7 +2248,7 @@ void RGE_Static_Object::modify_percent(
 {
     if (flag != 0)                                                        // asm and eax,0FFh; sub eax,0; jz loc_55037D
     {
-        if (flag == 1 && this->tile != 0 && this->object_state == 2)    // asm dec eax; jnz loc_55039D; mov eax,[esi+28h]; test; jz; cmp byte ptr [esi+58h],2; jnz
+        if (flag == 1 && this->tile != 0 && this->object_state == RGE_OBJECT_STATE_ACTIVE)    // asm dec eax; jnz loc_55039D; mov eax,[esi+28h]; test; jz; cmp byte ptr [esi+58h],2; jnz
         {
             unexplore_terrain((RGE_Player*)this->owner, 0, -1, 0);   // asm push 0/0FFFFFFFFh/0/owner; call [eax+164h] slot 89 (the dual-naming cast)
             explore_terrain((RGE_Player*)this->owner, 0,         // asm fld [esp+amount]; fmul [edx+34h] (the master los @52); push 0; call __ftol; push eax/0/owner; call [edi+160h] slot 88
@@ -2369,7 +2369,7 @@ void RGE_Static_Object::modify_delta(
 {
     if (flag != 0)                                                        // asm and eax,0FFh; sub eax,0; jz loc_5502ED
     {
-        if (flag == 1 && this->tile != 0 && this->object_state == 2)    // asm dec eax; jnz loc_55031C; mov eax,[esi+28h]; test; jz; cmp byte ptr [esi+58h],2; jnz
+        if (flag == 1 && this->tile != 0 && this->object_state == RGE_OBJECT_STATE_ACTIVE)    // asm dec eax; jnz loc_55031C; mov eax,[esi+28h]; test; jz; cmp byte ptr [esi+58h],2; jnz
         {
             unexplore_terrain((RGE_Player*)this->owner, 0, -1, 0);   // asm push 0/0FFFFFFFFh/0/owner; call [eax+164h] slot 89
             explore_terrain((RGE_Player*)this->owner, 0,         // asm fld [esp+amount]; fadd [edx+34h] (the master los @52 - the ADD form); push 0; call __ftol; push eax/0/owner; call [edi+160h] slot 88
@@ -2392,7 +2392,7 @@ void RGE_Static_Object::shadow_draw(
     TDrawArea* render_area, __int16 x,
     __int16 y, unsigned __int8 flag)
 {
-    if (this->tile == 0 || this->object_state >= 7)                     // asm mov ecx,[eax+28h]; test; jz loc_54CC62; cmp byte ptr [eax+58h],7; jnb loc_54CC62
+    if (this->tile == 0 || this->object_state >= RGE_OBJECT_STATE_DESTROYED)                     // asm mov ecx,[eax+28h]; test; jz loc_54CC62; cmp byte ptr [eax+58h],7; jnb loc_54CC62
         return;
     if (this->sprite_list != 0)                                          // asm mov ecx,[eax+24h]; test; jz loc_54CC22
     {
@@ -2654,13 +2654,13 @@ unsigned __int8 RGE_Static_Object::gbg_isObjectSpriteDisplayed(int a2)
                                                                           // neg al / sbb eax,eax / inc eax @0x54BAA1-0x54BAA6 = the (x == 0) 1/0 form
 }
 
-// SEMANTIC: the standard unit renderer. Guards on a live tile and object_state < 7; draws the back
+// SEMANTIC: the standard unit renderer. Guards on a live tile and object_state < RGE_OBJECT_STATE_DESTROYED; draws the back
 // (selection) frame when the unit is selected or the global outline mode is 3; then the sprite via the
 // Active_Sprite_List when one exists (facet + screen-offset-adjusted position) or the bare RGE_Sprite
 // otherwise; the front (selection) frame last when the back frame ran.
 void RGE_Static_Object::normal_draw(TDrawArea *render_area, __int16 x, __int16 y)
 {
-    if (this->tile == 0 || this->object_state >= 7)
+    if (this->tile == 0 || this->object_state >= RGE_OBJECT_STATE_DESTROYED)
         return;                                                           // asm 0x54CC76-0x54CC85: mov eax,[esi+28h] tile @40; test; cmp byte [esi+58h],7 jnb
     int draw_back;                                                        // the original reuses its render_area arg slot as the flag (the frame label draw_area = 4)
                                                                           // - dedicated local per the param-slot-reuse precedent
@@ -2715,7 +2715,7 @@ void RGE_Static_Object::modify(float amount, unsigned __int8 flag)
     }
     else if (flag == 1)                                                   // asm 0x5501B6-0x5501B7: dec eax; jz loc_550214
     {
-        if (this->tile != 0 && this->object_state == 2)                 // asm 0x550214-0x55021F: [esi+28h]; cmp byte [esi+58h],2 (ACTIVE)
+        if (this->tile != 0 && this->object_state == RGE_OBJECT_STATE_ACTIVE)                 // asm 0x550214-0x55021F: [esi+28h]; cmp byte [esi+58h],2 (ACTIVE)
         {
             unexplore_terrain((RGE_Player *)this->owner, 0, -1, 0);
                                                                           // asm 0x550221-0x55022F: the virtual dispatch slot 89 = +0x164 (idb_types.h:4049);
@@ -3532,7 +3532,7 @@ unsigned __int8 RGE_Static_Object::drop_held_objects(int dropZone)
 void RGE_Static_Object::transform(RGE_Master_Static_Object *obj)
 {
     float hp_ratio = 0.0f;                                            // the asm's uninit register on the early-exit path - value-neutral
-    if (this->object_state > 2)                                      // asm 0x5503B6: cmp byte [esi+58h],2; ja exit
+    if (this->object_state > RGE_OBJECT_STATE_ACTIVE)                                      // asm 0x5503B6: cmp byte [esi+58h],2; ja exit
         return;
     for (size_t i = 0; i < _countof(this->master_obj->attribute_flag); i++)
                                                                           // asm 0x5503D2-0x550418: var_4=122 step2 / edi=128 step4 / cmp edi,8Ch
@@ -3928,7 +3928,7 @@ void RGE_Static_Object::draw_frame(TDrawArea *render_area, __int16 x, __int16 y)
                     x + max_x + this->screen_x_offset + 1,
                     y + max_y + this->screen_y_offset + 1,
                     *byte_69B550);                                    // asm: the DIRECT call (:1538 @0x473E00); the color 0xFF
-                if (this->object_state <= 2)                         // asm: cmp byte [esi+58h],2; ja skips
+                if (this->object_state <= RGE_OBJECT_STATE_ACTIVE)                         // asm: cmp byte [esi+58h],2; ja skips
                 {
                     int hp_i = (int)this->hp;                        // asm: the ftol render; the < 1 -> 0 clamp
                     if (hp_i < 1)
@@ -3965,7 +3965,7 @@ void RGE_Static_Object::draw(TDrawArea *render_area,
         *VIEW_Enable_Occlusion = 1;                                   // asm: the slot stores (common.h:138-140; THE DEREF FORM)
         *VIEW_Occlusion_Color = this->owner->color_table->UnitOutlineColor;
     }
-    if ((this->master_obj->occlusion_flag & 4) != 0 && this->object_state < 2)
+    if ((this->master_obj->occlusion_flag & 4) != 0 && this->object_state < RGE_OBJECT_STATE_ACTIVE)
                                                                           // asm 0x54CA1A-0x54CA23: bit 2; state @88
     {
         *VIEW_Enable_Occlusion = 1;
@@ -3996,7 +3996,7 @@ void RGE_Static_Object::draw(TDrawArea *render_area,
                 *SDI_Object_ID = -1;                                  // asm: mov SDI,-1
         }
     }
-    if (!skip_render && this->tile != 0 && this->object_state < 7)
+    if (!skip_render && this->tile != 0 && this->object_state < RGE_OBJECT_STATE_DESTROYED)
                                                                           // asm: the render gate (the seen case jumps PAST it to the tail)
     {
         int capture;
@@ -4355,7 +4355,7 @@ void RGE_Static_Object::recycle_in_to_game(RGE_Master_Static_Object *tobj, RGE_P
     this->shadow_y_offset = 0;                                       // asm: @58
     this->selected = 0;                                              // asm: @70
     this->worker_num = 0;                                            // asm: @95
-    this->object_state = 2;                                          // asm: @88 (ACTIVE)
+    this->object_state = RGE_OBJECT_STATE_ACTIVE;                                          // asm: @88 (ACTIVE)
     this->curr_damage_percent = 0;                                   // asm: @68
     this->goto_sleep_flag = 0;                                       // asm: @91
     this->player_object_node = 0;                                    // asm: @116
@@ -4446,7 +4446,7 @@ int RGE_Static_Object::setup(RGE_Master_Static_Object *tobj, RGE_Player *obj_own
     this->shadow_y_offset = 0;                                       // asm: @58
     this->selected = 0;                                              // asm: @70
     this->worker_num = 0;                                            // asm: @95
-    this->object_state = 2;                                          // asm: @88
+    this->object_state = RGE_OBJECT_STATE_ACTIVE;                                          // asm: @88
     this->curr_damage_percent = 0;                                   // asm: @68
     this->goto_sleep_flag = 0;                                       // asm: @91
     this->damaged_lately_timer = 0;                                  // asm: @120
@@ -4519,11 +4519,11 @@ int RGE_Static_Object::setup(RGE_Master_Static_Object *tobj, RGE_Player *obj_own
 // ratio capture (this->hp / old master->hp at 53-bit, store-rounded - the
 // float local IDA mislabels onto the new_owner param slot; the *(float*)
 // &new_owner render is that esp-relative slot), the take-twin attribute
-// removal (flag == 2, negated) from the old owner, the object_state == 2
+// removal (flag == 2, negated) from the old owner, the object_state == RGE_OBJECT_STATE_ACTIVE
 // unexplore, the old-owner removeObject, the new-owner addObject (the node
 // kept), the sprite refetch from the new owner's master (normal/death/
 // undead with the get_sprite fallback), the civ-override ladder, the
-// ownership swap + the hp percentage rescale, the object_state == 2
+// ownership swap + the hp percentage rescale, the object_state == RGE_OBJECT_STATE_ACTIVE
 // re-explore on the NEW owner (the field RE-READ after the re-registration
 // calls), the give-twin attribute add (flag 1-2) to the new owner, the 523
 // owner-changed notify (a new 5xx registry candidate). RESTRUCTURE (the
@@ -4544,7 +4544,7 @@ void RGE_Static_Object::change_ownership(
         RGE_Player__unselect_one_object((RGE_Player*)this->owner, this);  // asm 0x54FF49 call :2619 (the dual-naming cast)
     float hp_ratio = (float)((double)this->hp / (double)old_master->hp);   // asm 0x54FF5D-0x54FF71 (fild [master+32h]; fdivr [esi+3Ch]; fstp - the store-rounded ratio)
     this->RGE_Static_Object::take_attribute_from_owner();                    // asm 0x54FF75-0x54FFBF THE INLINED take twin (flag == 2; negated; the OLD owner)
-    if (this->object_state == 2)                                           // asm 0x54FFC1 cmp byte [esi+58h],2
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                           // asm 0x54FFC1 cmp byte [esi+58h],2
         unexplore_terrain((RGE_Player*)this->owner,   // asm 0x54FFD5 call [eax+164h] slot 89
             0, -1, 0);
     this->owner->vfptr->removeObject(                                      // asm 0x54FFE1-0x54FFF1 push node/dopple/sleep/this; call [edx+124h] slot 73
@@ -4584,7 +4584,7 @@ void RGE_Static_Object::change_ownership(
     this->owner = (TRIBE_Player*)new_owner;                                // asm 0x5500E6 mov [esi+18h],ebx (the RGE_Player* -> TRIBE_Player* family cast; the .c's own v4 cast)
     this->master_obj = new_master;                                         // asm 0x5500E9 mov [esi+14h],edi
     this->hp = (float)((double)new_master->hp * hp_ratio);                 // asm 0x5500EC-0x550101 (movsx [edi+32h]; fild; fmul ratio; fstp [esi+3Ch])
-    if (this->object_state == 2)                                           // asm 0x5500F4-0x550104 (mov al,[esi+58h] BEFORE the hp store; cmp al,2; jnz - the RE-READ after the re-registration calls)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                           // asm 0x5500F4-0x550104 (mov al,[esi+58h] BEFORE the hp store; cmp al,2; jnz - the RE-READ after the re-registration calls)
         explore_terrain((RGE_Player*)new_owner, 0, -1, 0);   // asm 0x550111 call [edx+160h] slot 88
     this->RGE_Static_Object::give_attribute_to_owner();                      // asm 0x550126-0x550172 THE INLINED give twin (flag 1-2; positive; the NEW owner)
     notify(this->id, this->id, 523,                  // asm 0x550174-0x55018D push 0/0/[ebx+0A0h]/20Bh/[esi+10h]x2; call [edx+1E0h] slot 120
@@ -4830,7 +4830,7 @@ unsigned __int8 RGE_Static_Object::find_drop_location(
 void RGE_Static_Object::copy_obj(
     RGE_Master_Static_Object* source)
 {
-    if (this->tile != 0 && this->object_state == 2)                       // asm 0x5505B9-0x5505C9 (test eax,eax; jz; cmp [esi+58h],bl; jnz)
+    if (this->tile != 0 && this->object_state == RGE_OBJECT_STATE_ACTIVE)                       // asm 0x5505B9-0x5505C9 (test eax,eax; jz; cmp [esi+58h],bl; jnz)
     {
         unexplore_terrain((RGE_Player*)this->owner,   // asm 0x5505CB-0x5505D7 slot 89 (+0x164)
             0, -1, 0);
@@ -4840,7 +4840,7 @@ void RGE_Static_Object::copy_obj(
     RGE_Master_Static_Object* old_master = this->master_obj;               // asm 0x5505F8 mov eax,[esi+14h]
     float hp_ratio = (float)((double)this->hp / (double)old_master->hp);   // asm 0x5505FF-0x550611 (fild [master+32h]; fld [esi+3Ch]; fdiv st,st(1); fstp var_4)
     this->hp = (float)old_master->hp;                                      // asm 0x550615 fstp [esi+3Ch] (the TEMP store - the old master's hp)
-    if (this->object_state == 2)                                           // asm 0x550603-0x550618 (mov al,[esi+58h]; cmp al,bl consumed after the fpu block)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                           // asm 0x550603-0x550618 (mov al,[esi+58h]; cmp al,bl consumed after the fpu block)
         check_damage_sprites();                          // asm 0x55061E call [edx+98h] slot 38 (+0x98)
     RGE_Sprite* swap_sprite = 0;                                            // asm 0x5505B6 xor ebp,ebp
     if (this->sprite == old_master->vfptr->get_sprite(old_master, (RGE_Static_Object*)this))              // asm 0x550624-0x550630 slot 1 (+4)

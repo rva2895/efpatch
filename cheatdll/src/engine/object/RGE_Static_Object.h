@@ -11,6 +11,22 @@
 // - the member order = the IDB order (idb_types.h:1447-1501); the
 //   compiler's implicit vfptr occupies offset 0 exactly where the IDB's
 //   vfptr field was; sizeof == 180; no RTTI (/GR-).
+//
+// RGE_OBJECT_STATE - the object_state byte @+0x58 (the owner-named set,
+// 2026-12-04; the semantics derived from the owned ladder - see
+// DECOMP_GAME_FACTS.md). State 1 = never observed in the owned code
+// (probably doesn't exist - the owner ruling).
+enum RGE_OBJECT_STATE
+{
+    RGE_OBJECT_STATE_CONSTRUCTING = 0,   // the Building construction site; the pre-ACTIVE notify filter
+    RGE_OBJECT_STATE_ACTIVE       = 2,   // the full-simulation state (the shields, the notifies, the decay, the work)
+    RGE_OBJECT_STATE_KILLED       = 3,   // hp < 1.0 set by the update; the death sprite/sound (transient for Animated+)
+    RGE_OBJECT_STATE_DYING        = 4,   // the death animation playing (the Animated override; no base-update work)
+    RGE_OBJECT_STATE_DECAYING     = 5,   // the carcass window: attribute_amount_held decays by attribute_rot
+    RGE_OBJECT_STATE_UNDEAD       = 6,   // terminal inert: the master undead_flag; no update case
+    RGE_OBJECT_STATE_DESTROYED    = 7,   // destroy_obj; >= 7 = non-scannable/non-drawable; one tick -> Cleanup
+    RGE_OBJECT_STATE_CLEANUP      = 8,   // update returns (recyclable != 0) + 1 to the game's object-list loop
+};
 // - the vtable slot order = the DD-list order; the slot contents =
 //   the STATIC tier's implementations: ~99 real procs (our hooks) +
 //   120 shared empty defaults (the nullsub family + `function`

@@ -631,7 +631,7 @@ void TRIBE_Building_Object::destroy_obj()
         RGE_Visible_Object_Updator__RemoveObject(this->owner->visible_object_updator,
             (RGE_Combat_Object *)this);                               // asm 0x55452B-0x554535 (owner+0x94)
     }
-    if (this->object_state == 2)                                      // asm 0x55453A-0x55453E (+0x58 == 2)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                      // asm 0x55453A-0x55453E (+0x58 == 2)
         take_building_attribute_from_owner();       // asm 0x554540-0x554544 (slot 256 = +0x400, the named dispatch; the vtbl has 258 slots)
     RGE_Action_Object::destroy_obj();        // asm 0x55454C (the base constant; ecx = this)
     RGE_Doppleganger_Creator__remove_doppleganger_check(this->owner->doppleganger_creator,
@@ -1329,8 +1329,8 @@ void TRIBE_Building_Object::cancel_build()
     RGE_Static_Object::set_sleep_flag(0);   // asm 0x556276-0x556278
     if ((this->selected & 1) != 0)                                    // asm 0x55627D-0x556281 (selected@70; test byte [esi+46h],1)
         RGE_Player__unselect_one_object((RGE_Player *)this->owner, (RGE_Static_Object *)this);   // asm 0x556283-0x556287 (:2619; the TRIBE_Player/RGE_Player boundary cast)
-    float fraction = 0.0f;                                             // asm loc_556301 (object_state >= 2 -> 0.0; cmp/jnb = the u8 unsigned)
-    if (this->object_state < 2
+    float fraction = 0.0f;                                             // asm loc_556301 (object_state >= RGE_OBJECT_STATE_ACTIVE -> 0.0; cmp/jnb = the u8 unsigned)
+    if (this->object_state < RGE_OBJECT_STATE_ACTIVE
         && !X87_LT_NAN(this->hp, 1.0f))                               // asm 0x556292-0x5562A0 (fld hp@60; fcomp const_f_one; test ah,1 = the C0-only {<, NaN} - the update_new drain precedent)
     {
         fraction = (float)(((double)((TRIBE_Master_Building_Object *)this->master_obj)->build_pts_required - (double)this->build_pts)
@@ -1753,7 +1753,7 @@ void TRIBE_Building_Object::save(int outfile)
 void TRIBE_Building_Object::change_ownership(RGE_Player *new_owner)
 {
 
-    if (this->object_state == 2)                                        // 0x555C9C-A0 (byte @+0x58; the ACTIVE state)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                        // 0x555C9C-A0 (byte @+0x58; the ACTIVE state)
     {
         for (size_t i = 0; i < _countof(((TRIBE_Master_Building_Object *)this->master_obj)->attribute_flag); ++i)   // 0x555CB1-CFA (the 3-iteration walk; edi < 140)
         {
@@ -1773,7 +1773,7 @@ void TRIBE_Building_Object::change_ownership(RGE_Player *new_owner)
             this->owner->vfptr->add_attribute_num(this->owner, 4, negated_amount, 0);   // 0x555D12-13
         }
     }
-    if (this->object_state == 0)                                        // 0x555D36-1E (test al,al; jnz skips)
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING)                                        // 0x555D36-1E (test al,al; jnz skips)
         unexplore_terrain(// 0x555D20-2E (slot 89 = +0x164; the idb member 89 = the binary slot 89)
             (RGE_Player *)this->owner, 1, -1, 0);
     RGE_Action_List__delete_list(this->actions);                        // 0x555D34-3A (actions @+0x13C; :62, 0x4064C0)
@@ -1798,10 +1798,10 @@ void TRIBE_Building_Object::change_ownership(RGE_Player *new_owner)
         this->DoppleInstalled = RGE_Doppleganger_Creator__add_doppleganger_check(    // 0x555DD6-E3 (:1492, 0x470770)
             new_owner->doppleganger_creator, (RGE_Static_Object *)this, umv_addr);   // the ladder-prefix downcast
     }
-    if (this->object_state == 0)                                        // 0x555DE9-EE
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING)                                        // 0x555DE9-EE
         explore_terrain(// 0x555DF0-FE (slot 88 = +0x160; the POST-transfer dispatch)
             (RGE_Player *)this->owner, 1, -1, 0);
-    if (this->object_state == 2)                                        // 0x555E04-08 (the outer gate)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                        // 0x555E04-08 (the outer gate)
     {
         const __int16 make_obj_id = ((TRIBE_Master_Building_Object *)this->master_obj)->on_build_make_obj;   // 0x555E0E-11 (i16 @+0x1DA = 474)
         if (make_obj_id >= 0)                                            // 0x555E18-1C (cmp 0FFFFh; jle skips the negatives)
@@ -1815,7 +1815,7 @@ void TRIBE_Building_Object::change_ownership(RGE_Player *new_owner)
         if (make_tech_id >= 0)                                           // 0x555E46-4A
             TRIBE_Player_Tech__do_tech(                                  // 0x555E4F-56 (:5021, 0x5BFEC9)
                 ((TRIBE_Player *)this->owner)->tech_tree, make_tech_id);   // tech_tree @+0x1D94 (the .c names the field)
-        if (this->object_state == 2)                                    // 0x555E48-5F (THE FAITHFUL LIVE RE-CHECK before walker2)
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                    // 0x555E48-5F (THE FAITHFUL LIVE RE-CHECK before walker2)
         {
             for (size_t i = 0; i < _countof(((TRIBE_Master_Building_Object *)this->master_obj)->attribute_flag); ++i)   // 0x555E70-B4
             {
@@ -1889,8 +1889,8 @@ int TRIBE_Building_Object::setup(TRIBE_Master_Building_Object *tobj, RGE_Player 
     TRIBE_Combat_Object::setup(// 0x553CD0-E7 (0x55A110 - OWNED, routes; the ladder-prefix downcast)
         (TRIBE_Master_Combat_Object *)tobj, obj_owner, x, y, z);
     this->type = 80;                                                    // 0x553CF1 (byte @+0x5E)
-    this->object_state = 0;                                             // 0x553CF5 (byte @+0x58)
-    set_object_state(0);                            // 0x553CEC-F8 (slot 53 = +0xD4)
+    this->object_state = RGE_OBJECT_STATE_CONSTRUCTING;                                             // 0x553CF5 (byte @+0x58)
+    set_object_state(RGE_OBJECT_STATE_CONSTRUCTING);                            // 0x553CEC-F8 (slot 53 = +0xD4)
     RGE_Player__update_built_object_count((RGE_Player *)this->owner,    // 0x553CFE-0B (:2661, 0x4C4350; the dual-naming cast)
         ((TRIBE_Master_Building_Object *)this->master_obj)->id, -1);
     if (((TRIBE_Master_Building_Object *)this->master_obj)->object_group == 34                            // 0x553D10-17 (jz -> the prebuilt)
@@ -2137,7 +2137,7 @@ int TRIBE_Building_Object::setup_read(int infile, RGE_Game_World *gworld)
 // Vftable-dispatched (the DATA XREF :574190 - the entry hook covers the
 // dispatch).
 // The BUILDING DRAW GATE (shared with shadow_draw/normal_draw - the same
-// 4-branch preamble): the building draws when ACTIVE (object_state != 0),
+// 4-branch preamble): the building draws when ACTIVE (object_state != RGE_OBJECT_STATE_CONSTRUCTING),
 // or UNDER CONSTRUCTION (build_pts ordered != 0 - the asm's fcomp
 // const_f_zero + test ah,40h + jz at 0x557F6A-0x557F7B is the C3-only
 // {==,NaN} partition; the written X87_NE_ORD = the ordered-nonzero set -
@@ -2162,7 +2162,7 @@ int TRIBE_Building_Object::setup_read(int infile, RGE_Game_World *gworld)
 void TRIBE_Building_Object::draw(TDrawArea *render_area, __int16 x, __int16 y, RGE_Color_Table *draw_color)
 {
 
-    if (this->object_state == 0                                           // 0x557F63-68 (jnz -> the body; the negated arm)
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING                                           // 0x557F63-68 (jnz -> the body; the negated arm)
         && !X87_NE_ORD(this->build_pts, 0.0f))                            // 0x557F6A-7B (fcomp .rdata:006545A4 = dd 0.0; test ah,40h; jz -> the body)
     {
         RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x557F80-89 (:689, 0x428750; the canonical *base_game deref)
@@ -2196,7 +2196,7 @@ void TRIBE_Building_Object::draw(TDrawArea *render_area, __int16 x, __int16 y, R
 void TRIBE_Building_Object::shadow_draw(TDrawArea *render_area, __int16 x, __int16 y, unsigned __int8 flag)
 {
 
-    if (this->object_state == 0                                           // 0x558003-08
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING                                           // 0x558003-08
         && !X87_NE_ORD(this->build_pts, 0.0f))                            // 0x55800A-1B (fcomp const_f_zero; test ah,40h; jz -> the body)
     {
         RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x55801D-29
@@ -2222,7 +2222,7 @@ void TRIBE_Building_Object::shadow_draw(TDrawArea *render_area, __int16 x, __int
 void TRIBE_Building_Object::normal_draw(TDrawArea *render_area, __int16 x, __int16 y)
 {
 
-    if (this->object_state == 0                                           // 0x558083-88
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING                                           // 0x558083-88
         && !X87_NE_ORD(this->build_pts, 0.0f))                            // 0x55808A-9B (fcomp const_f_zero; test ah,40h; jz -> the body)
     {
         RGE_Player *local = RGE_Base_Game__get_player(*base_game);         // 0x55809D-A9
@@ -2252,7 +2252,7 @@ void TRIBE_Building_Object::normal_draw(TDrawArea *render_area, __int16 x, __int
 __int16 TRIBE_Building_Object::get_construction_progress()
 {
 
-    if (this->object_state != 0)                                      // 0x5566E1-E6 (jz -> the required test)
+    if (this->object_state != RGE_OBJECT_STATE_CONSTRUCTING)                                      // 0x5566E1-E6 (jz -> the required test)
         return 100;                                                    // 0x5566E8-ED (mov ax, 64h)
     const __int16 required = ((TRIBE_Master_Building_Object *)this->master_obj)->build_pts_required;    // 0x5566EE-F1 (word @+0x18E)
     if (required == 0)                                                 // 0x5566F4-FB (jnz -> the calc)
@@ -2652,7 +2652,7 @@ unsigned __int8 TRIBE_Building_Object::gbg_is_regenerating_bldg()
 
     if (current_loaded_version >= 9)
     {
-        if (this->object_state == 2)
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)
         {
             switch (((TRIBE_Master_Building_Object *)this->master_obj)->object_group)
             {
@@ -3151,7 +3151,7 @@ unsigned __int8 TRIBE_Building_Object::find_unload_position(RGE_Master_Static_Ob
 // proportional hp gain, else the instant full hp (the .c's exact shape);
 // the master-hp cap (X87_LT_NAN - the literal < diverges on NaN);
 // build_pts += build_amount (the raw sum verbatim); the completion ->
-// set_object_state(2) (slot 53 = +0xD4) + 1, else 0.
+// set_object_state(RGE_OBJECT_STATE_ACTIVE) (slot 53 = +0xD4) + 1, else 0.
 // GATE TABLE: 7 rows. JOIN-INBOUND: loc_5564D6 x2 (the loop head),
 // loc_5564E2 x1+fall, loc_55651F x1, loc_556550 x1+fall, loc_556570
 // x1+fall, loc_55658A x2, loc_5565A7 x2, loc_5565DD x2, loc_5565A5 x1 -
@@ -3164,7 +3164,7 @@ unsigned __int8 TRIBE_Building_Object::build(float build_amount)
         if (this->linked_child[i] != 0)                               // 0x5564D6-DA
             this->linked_child[i]->TRIBE_Building_Object::build(build_amount);   // 0x5564DC-DD (the recursion - the direct constant -> the qualified plain-member call)
     }
-    if (this->object_state != 0 || X87_LT_NAN(this->hp, 1.0f))       // 0x5564E8-:0501 (mov al,[esi+58h]; test; jnz -> 1 / fld hp; fcomp const_f_one; test ah,1; jnz -> 1 - the macro: the literal < diverges on NaN hp)
+    if (this->object_state != RGE_OBJECT_STATE_CONSTRUCTING || X87_LT_NAN(this->hp, 1.0f))       // 0x5564E8-:0501 (mov al,[esi+58h]; test; jnz -> 1 / fld hp; fcomp const_f_one; test ah,1; jnz -> 1 - the macro: the literal < diverges on NaN hp)
         return 1;                                                      // loc_5565DD (mov al, 1)
     if (this->desolid_flag != 0)                                      // 0x556507-0F (byte @+0x235 = 565; jz skips)
     {
@@ -3205,7 +3205,7 @@ unsigned __int8 TRIBE_Building_Object::build(float build_amount)
     this->build_pts = (float)built_sum;                               // 0x5565B1 (fst - the m32 store; the round the field carries)
     if (built_sum >= required)                                         // 0x5565B7-CF (fild [required]; fxch; fcompp compares the UNROUNDED st0 vs required: C0 = sum < required; test ah,1; jnz -> 0 - the written >= on the UNROUNDED sum; the equality row completes: the sum == required -> C0 clear -> the fall)
     {
-        set_object_state(2);                      // 0x5565D1-D7 (slot 53 = +0xD4; 2 = ACTIVE)
+        set_object_state(RGE_OBJECT_STATE_ACTIVE);                      // 0x5565D1-D7 (slot 53 = +0xD4; 2 = ACTIVE)
         return 1;                                                      // 0x5565DD
     }
     return 0;                                                          // 0x5565E7-EE (xor al, al)
@@ -3580,7 +3580,7 @@ __declspec(safebuffers) void TRIBE_Building_Object::updateGate()
 {
 
     TRIBE_Master_Building_Object *master = (TRIBE_Master_Building_Object *)this->master_obj;          // 0x558396 (@+0x14)
-    if (master->open_close_id == -1 || this->object_state != 2)       // 0x558399-AB (word @+0x20E = 526; byte @+0x58; the 2 jz exits)
+    if (master->open_close_id == -1 || this->object_state != RGE_OBJECT_STATE_ACTIVE)       // 0x558399-AB (word @+0x20E = 526; byte @+0x58; the 2 jz exits)
         return;                                                        // loc_558511
     int units_buf[25];                                                 // the OWNED storage (the .data:0077FBC0 counterpart - the 25-entry maxNumberUnits buffer; the sole accessors)
     int number_units;                                                  // the .c: uninitialized - the callee zeroes
@@ -3679,9 +3679,9 @@ void TRIBE_Building_Object::set_object_state(char new_object_state)
         if (child != 0)                                                // 0x554730-32
             child->set_object_state(new_object_state);   // 0x55473A-3B (slot 53 = +0xD4)
     }
-    if (this->object_state == 0)                                      // 0x554747-4A
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING)                                      // 0x554747-4A
     {
-        if (new_object_state >= 2)                                     // 0x55474C-51
+        if (new_object_state >= RGE_OBJECT_STATE_ACTIVE)                                     // 0x55474C-51
         {
             RGE_Player__update_built_object_count((RGE_Player *)this->owner,   // 0x554753-60 (:2661; movsx the i16 id)
                 ((TRIBE_Master_Building_Object *)this->master_obj)->id, 1);
@@ -3689,14 +3689,14 @@ void TRIBE_Building_Object::set_object_state(char new_object_state)
                 && ((TRIBE_Master_Building_Object *)this->master_obj)->id == 109)                       // 0x554770-78
                 this->owner->cp_nomad_tc_build_lock = 0;              // 0x55477A
         }
-        if (this->object_state == 0                                   // 0x554780-83 (the re-read)
-            && new_object_state != 0)                                  // 0x554785-89
+        if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING                                   // 0x554780-83 (the re-read)
+            && new_object_state != RGE_OBJECT_STATE_CONSTRUCTING)                                  // 0x554785-89
             TRIBE_Building_Object::solidifyBuildingBeingConstructed();   // 0x55478B-8D (:3937, OWNED - routes)
     }
-    if (new_object_state == 0                                          // 0x554792-96
+    if (new_object_state == RGE_OBJECT_STATE_CONSTRUCTING                                          // 0x554792-96
         && ((TRIBE_Master_Building_Object *)this->master_obj)->building_connect_flag != 0)              // 0x554798-A1
         TRIBE_Building_Object::connect(1);                      // 0x5547A3-A7 (:3934, OWNED - routes)
-    if (this->object_state == 0 && new_object_state == 2)             // 0x5547AC-BC (the COMPLETION arm)
+    if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING && new_object_state == RGE_OBJECT_STATE_ACTIVE)             // 0x5547AC-BC (the COMPLETION arm)
     {
         built_flag = 1;                                                // 0x5547C7 (var_5)
         this->build_pts = (float)((TRIBE_Master_Building_Object *)this->master_obj)->build_pts_required;   // 0x5547C2-DD (movsx the i16; fild; fstp m32)
@@ -3823,7 +3823,7 @@ void TRIBE_Building_Object::set_object_state(char new_object_state)
                 (RGE_Combat_Object *)this);
         }
     }
-    else if (new_object_state == 3 && this->object_state == 2)        // 0x554C69-76 (the CANCEL arm; the al from 0x5547AC - fresh-equivalent, no calls on this path)
+    else if (new_object_state == RGE_OBJECT_STATE_KILLED && this->object_state == RGE_OBJECT_STATE_ACTIVE)        // 0x554C69-76 (the CANCEL arm; the al from 0x5547AC - fresh-equivalent, no calls on this path)
     {
         cancel_tech_flag = 1;                                          // 0x554C80 (var_6)
         take_building_attribute_from_owner();       // 0x554C7C-85 (slot 256 = +0x400)
@@ -3951,7 +3951,7 @@ unsigned __int8 TRIBE_Building_Object::update()
         return 0;                                                             // 0x555181-86 (xor al, al)
     }
     TRIBE_Master_Building_Object *master = (TRIBE_Master_Building_Object *)this->master_obj;                  // 0x555109 (@20)
-    if (master->object_group == 18 && this->object_state == 2)                // 0x55518E-9D (word @30 == 18; byte @88 == 2)
+    if (master->object_group == 18 && this->object_state == RGE_OBJECT_STATE_ACTIVE)                // 0x55518E-9D (word @30 == 18; byte @88 == 2)
     {
         const __int16 id = master->id;                                         // 0x5551A7 (movsx word @24)
         const bool skip_id = (id == 109 || id == 12 || id == 82                // 0x5551B4-CB (the ladders)
@@ -3995,7 +3995,7 @@ unsigned __int8 TRIBE_Building_Object::update()
         // <= 0, 0x555781 jz the list null, 0x55578A jz the sprite null)
         // share the skip target 0x5558C3 = the tail - the progress runs
         // when all hold (the multi-jcc AND form), the tail runs always.
-        if (this->object_state == 0 && master->build_pts_required > 0       // 0x55575F-8A (i16 @398)
+        if (this->object_state == RGE_OBJECT_STATE_CONSTRUCTING && master->build_pts_required > 0       // 0x55575F-8A (i16 @398)
             && this->sprite_list != 0 && this->sprite != 0)                  // 0x55577A-8A (@36/@28)
         {
             RGE_Sprite *sprite = this->sprite;                                 // 0x555785 (the load sits AFTER the guard chain in the asm)
@@ -4039,25 +4039,25 @@ unsigned __int8 TRIBE_Building_Object::update()
         }
         if (X87_LE_NAN((double)master->build_pts_required,                       // 0x5558C3-E8 (the tail serves ALL arm paths: fild required; fcomp build_pts; test ah,41h; jz skips - the {<=, NaN} completion; the literal <= diverges on NaN; the master re-read 0x5558C3)
                 (double)this->build_pts))
-            set_object_state(2);                            // 0x5558E2-E8 (slot 53 = +0xD4)
+            set_object_state(RGE_OBJECT_STATE_ACTIVE);                            // 0x5558E2-E8 (slot 53 = +0xD4)
         if (this->owner->culture == 2)                                          // 0x5558EE-F8 (culture @165)
             TRIBE_Building_Object::gbg_do_regenerate();                     // 0x5558FA-FC (:3925)
         return TRIBE_Combat_Object::update();         // 0x555901-0F (:3990, OWNED - routes)
     }
     if (this->linked_owner != 0                                               // 0x5552A8-B2 (@476)
-        && this->linked_owner->object_state >= 7)                              // 0x5552B4-B7 (byte @88; the unsigned jb form)
+        && this->linked_owner->object_state >= RGE_OBJECT_STATE_DESTROYED)                              // 0x5552B4-B7 (byte @88; the unsigned jb form)
         this->linked_owner = 0;                                               // 0x5552B9
     for (size_t i = 0; i < _countof(this->linked_child); ++i)                  // 0x5552C3-E3 (@480, the 4-walk)
     {
         TRIBE_Building_Object *child = this->linked_child[i];
-        if (child != 0 && child->object_state >= 7)                              // 0x5552D0-D7
+        if (child != 0 && child->object_state >= RGE_OBJECT_STATE_DESTROYED)                              // 0x5552D0-D7
             this->linked_child[i] = 0;                                          // 0x5552D9
     }
     if (master->object_group == 8)                                             // 0x5552E5-ED (the re-read 0x5552E5; 8 = Gate)
         TRIBE_Building_Object::updateGate();                           // 0x5552EF-F1 (OWNED - routes)
-    if (this->object_state != 0)                                              // 0x5552F6-FB
+    if (this->object_state != RGE_OBJECT_STATE_CONSTRUCTING)                                              // 0x5552F6-FB
     {
-        if (this->object_state == 2)                                          // 0x555304-07
+        if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                          // 0x555304-07
         {
             if ((double)((TRIBE_Master_Building_Object *)this->master_obj)->hp * 0.2f >= (double)this->hp)      // 0x55530D-2A (fild hp @50 i16; fmul flt_65479C = 0.2f [binary-verified]; fcomp hp @60; test ah,1; jnz skips - the literal >= MATCH row, the NaN skips; the master re-read 0x55530D)
             {
@@ -4194,12 +4194,12 @@ unsigned __int8 TRIBE_Building_Object::update()
             }
         }
         if (X87_LE_NAN((double)bmaster->build_pts_required, (double)this->build_pts))           // 0x5556C9-E6 (the {<=, NaN} completion; the literal <= diverges on NaN; the master re-read 0x5556C9)
-            set_object_state(2);                                              // 0x5556E2-E8 (slot 53)
+            set_object_state(RGE_OBJECT_STATE_ACTIVE);                                              // 0x5556E2-E8 (slot 53)
     }
     unsigned __int8 result = TRIBE_Combat_Object__update(                                               // 0x5556F4-F6 (:3990, OWNED - routes; bl = al)
         (TRIBE_Combat_Object *)this);
     RGE_Action_List *extra = this->extra_actions;                                                          // 0x5556FB (@464)
-    if (this->object_state <= 2)                                                                           // 0x555703-07 (the u8 jbe)
+    if (this->object_state <= RGE_OBJECT_STATE_ACTIVE)                                                                           // 0x555703-07 (the u8 jbe)
     {
         this->captured_unit_count =                                                                        // 0x555743 (@461)
             (unsigned __int8)TRIBE_Action_List__update_all((TRIBE_Action_List *)extra);                      // 0x555738-3D (:4187)

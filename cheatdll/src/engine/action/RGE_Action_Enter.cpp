@@ -407,7 +407,7 @@ unsigned __int8 __fastcall RGE_Action_Enter__update_new(
     if ((this_->targetID != -1                                     // asm 0x403533
          && !RGE_Game_World__object((RGE_Game_World*)obj->owner->world, this_->targetID))   // asm 0x40353B-0x40354F (:6086 @0x623DB0; the TRIBE_World* -> RGE_Game_World* dual-naming family cast, the is_idle precedent)
         || (this_->target_obj                                      // asm 0x403551
-            && (this_->target_obj->object_state >= 3               // asm 0x403558 (cmp byte @+0x58, 3; jnb - unsigned)
+            && (this_->target_obj->object_state >= RGE_OBJECT_STATE_KILLED               // asm 0x403558 (cmp byte @+0x58, 3; jnb - unsigned)
                 || (!obj->owner->vfptr->isAlly(obj->owner, this_->target_obj->owner->id)   // asm 0x403562-0x403577 (slot 9 = +0x24; target->owner->id @+0xA0)
                     && this_->target_obj->owner->id != 0))))       // asm 0x40357B-0x403589
     {

@@ -269,7 +269,7 @@ unsigned __int8 __fastcall RGE_Action_Move_To__update_new(
     RGE_Action_Move_To* this_, DWORD dummy)
 {
     // THE RETIRE GATE (asm 0x4084B4-0x4084DF)
-    if ((this_->target_obj && this_->target_obj->object_state >= 7)   // asm 0x4084B4-0x4084BF (cmp byte @+0x58, 7; jnb - unsigned)
+    if ((this_->target_obj && this_->target_obj->object_state >= RGE_OBJECT_STATE_DESTROYED)   // asm 0x4084B4-0x4084BF (cmp byte @+0x58, 7; jnb - unsigned)
         || (this_->targetID != -1                                     // asm 0x4084C1-0x4084C7
             && !RGE_Game_World__object((RGE_Game_World*)this_->obj->owner->world, this_->targetID)))   // asm 0x4084C9-0x4084DD (:6086; the family cast)
     {

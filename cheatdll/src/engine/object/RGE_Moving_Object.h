@@ -187,7 +187,7 @@ public:
     virtual unsigned int lastMoveTime() override;
     // slot 196 [0x004A3F10]  impl: OUR HOOK
     virtual void pauseMovement(float) override;
-    // slot 197 [0x004B76A0]  impl: the FORWARDER target: TPanelSystem__getTop (the ICF fold - see the header comment)
+    // slot 197 [0x004B76A0]  impl: OUR BODY (the owner-ruled reimplementation of the ICF-folded body: mov eax,[ecx+10h]; retn = return this->id; no hook - the folded address stays the game's)
     virtual int movementPriority() override;
     // slot 198 [0x004A3F30]  impl: the binary jmp-thunk @0x004A3F30 -> 0x004A47B0 (OUR HOOK)
     virtual int intelligentMovementUpdate() override;

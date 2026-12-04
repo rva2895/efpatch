@@ -1106,7 +1106,7 @@ int RGE_Combat_Object::stopAction()
 {
 
     RGE_Action_List__delete_list(this->actions);                   // asm 0x445EF3-0x445EF7 (actions @+0x13C)
-    if (this->object_state == 2)                                   // asm 0x445EF8-0x445F02 (byte @+0x58, cmp 2)
+    if (this->object_state == RGE_OBJECT_STATE_ACTIVE)                                   // asm 0x445EF8-0x445F02 (byte @+0x58, cmp 2)
     {
         RGE_Sprite* sprite = this->master_obj->vfptr->get_sprite(  // asm 0x445F0B-0x445F0D (slot 1 @+4; pushes (RGE_Static_Object*)this)
             this->master_obj, (RGE_Static_Object*)this);
