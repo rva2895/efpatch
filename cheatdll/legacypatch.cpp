@@ -128,10 +128,13 @@ void install_legacy_patch()
 #ifdef VOOBLY_EF
             setHook((void*)0x005E3EE0, (void*)0x007B2000);
             setHook((void*)0x005E3F10, (void*)0x007B2130);
-            setHook((void*)0x0041C593, (void*)0x007B2170);
+            // RETIRED owner-approved 2026-12-05: setHook((void*)0x0041C593, (void*)0x007B2170);
+            // the legacy ground-to-air chunk behavior is baked into
+            // canAttackUnit_new (groundtoair.cpp: load_ids_from_txt + is_id_in_list).
 
             writeDword(0x007B2046, (DWORD)jedi_holo_txt_file_s.c_str());
-            writeDword(0x007B21B6, (DWORD)ground_to_air_txt_file_s.c_str());
+            // RETIRED owner-approved 2026-12-05: writeDword(0x007B21B6, (DWORD)ground_to_air_txt_file_s.c_str());
+            // the legacy ground-to-air path feed is orphaned (see dataload.cpp).
 
             writeByte(0x006910F2, 0x32);
             writeByte(0x006910FA, 0x32);

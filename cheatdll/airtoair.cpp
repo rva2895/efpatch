@@ -36,8 +36,10 @@ void __cdecl air_to_air_hooks_atexit()
 
 void __cdecl air_to_air_hooks()
 {
-    setHook((void*)0x0041C658, onAirTarget);
-
+    // RETIRED owner-approved 2026-12-05: setHook((void*)0x0041C658, onAirTarget);
+    // the hook target lies inside the replaced canAttackUnit_new - dead; the
+    // category-4 force is baked into canAttackUnit_new (via
+    // get_adjusted_target_type_id, still consumed there).
     efpatch_atexit(air_to_air_hooks_atexit);
 }
 

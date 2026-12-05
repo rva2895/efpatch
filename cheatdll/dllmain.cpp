@@ -129,6 +129,7 @@
 #include "land.h"
 #include "script.h"
 #include "airtoair.h"
+#include "groundtoair.h"
 #include "conversion.h"
 #include "rmslog.h"
 #include "hunt.h"
@@ -428,6 +429,7 @@ void setHooksEF()
     setJediMasterHooks(DATA_FOLDER_PREFIX_FROM_ROOT, L"master.txt", L"padawan.txt");
     setConvertHooks(DATA_FOLDER_PREFIX_FROM_ROOT, L"unconv.txt");
     initAirToAir(DATA_FOLDER_PREFIX_FROM_ROOT, L"air-to-air.txt");
+    initGroundToAir(DATA_FOLDER_PREFIX_FROM_ROOT, L"ground-to-air.txt");
     setJediHoloHooks(DATA_FOLDER_PREFIX_FROM_ROOT, L"jedi-holo.txt");
 
     setResGenHooks();

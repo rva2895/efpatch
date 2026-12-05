@@ -7689,7 +7689,7 @@ struct UnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(UnitAIModule *);
   int (__thiscall *processOrder)(UnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(UnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(UnitAIModule *, int);
+  int (__thiscall *processIdle)(UnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(UnitAIModule *, int, int);
   int (__thiscall *processMisc)(UnitAIModule *);
   int (__thiscall *processRetryableOrder)(UnitAIModule *);
@@ -35885,7 +35885,7 @@ struct TribeFishingShipUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeFishingShipUnitAIModule *);
   int (__thiscall *processOrder)(TribeFishingShipUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeFishingShipUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeFishingShipUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeFishingShipUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeFishingShipUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeFishingShipUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeFishingShipUnitAIModule *);
@@ -36015,7 +36015,7 @@ struct TribeTradeShipUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeTradeShipUnitAIModule *);
   int (__thiscall *processOrder)(TribeTradeShipUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeTradeShipUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeTradeShipUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeTradeShipUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeTradeShipUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeTradeShipUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeTradeShipUnitAIModule *);
@@ -36145,7 +36145,7 @@ struct TribeTransportShipUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeTransportShipUnitAIModule *);
   int (__thiscall *processOrder)(TribeTransportShipUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeTransportShipUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeTransportShipUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeTransportShipUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeTransportShipUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeTransportShipUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeTransportShipUnitAIModule *);
@@ -36275,7 +36275,7 @@ struct TribePriestUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribePriestUnitAIModule *);
   int (__thiscall *processOrder)(TribePriestUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribePriestUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribePriestUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribePriestUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribePriestUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribePriestUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribePriestUnitAIModule *);
@@ -36406,7 +36406,7 @@ struct TribeMedicUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeMedicUnitAIModule *);
   int (__thiscall *processOrder)(TribeMedicUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeMedicUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeMedicUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeMedicUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeMedicUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeMedicUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeMedicUnitAIModule *);
@@ -36537,7 +36537,7 @@ struct TribeCivilianUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeCivilianUnitAIModule *);
   int (__thiscall *processOrder)(TribeCivilianUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeCivilianUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeCivilianUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeCivilianUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeCivilianUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeCivilianUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeCivilianUnitAIModule *);
@@ -36668,7 +36668,7 @@ struct TribeArtifactUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeArtifactUnitAIModule *);
   int (__thiscall *processOrder)(TribeArtifactUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeArtifactUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeArtifactUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeArtifactUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeArtifactUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeArtifactUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeArtifactUnitAIModule *);
@@ -36798,7 +36798,7 @@ struct TribeSiegeUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeSiegeUnitAIModule *);
   int (__thiscall *processOrder)(TribeSiegeUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeSiegeUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeSiegeUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeSiegeUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeSiegeUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeSiegeUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeSiegeUnitAIModule *);
@@ -36929,7 +36929,7 @@ struct TribeLionUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeLionUnitAIModule *);
   int (__thiscall *processOrder)(TribeLionUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeLionUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeLionUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeLionUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeLionUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeLionUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeLionUnitAIModule *);
@@ -37062,7 +37062,7 @@ struct TribeElephantUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeElephantUnitAIModule *);
   int (__thiscall *processOrder)(TribeElephantUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeElephantUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeElephantUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeElephantUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeElephantUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeElephantUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeElephantUnitAIModule *);
@@ -37195,7 +37195,7 @@ struct TribeHuntedAnimalUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeHuntedAnimalUnitAIModule *);
   int (__thiscall *processOrder)(TribeHuntedAnimalUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeHuntedAnimalUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeHuntedAnimalUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeHuntedAnimalUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeHuntedAnimalUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeHuntedAnimalUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeHuntedAnimalUnitAIModule *);
@@ -37325,7 +37325,7 @@ struct TribeBuildingUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeBuildingUnitAIModule *);
   int (__thiscall *processOrder)(TribeBuildingUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeBuildingUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeBuildingUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeBuildingUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeBuildingUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeBuildingUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeBuildingUnitAIModule *);
@@ -37455,7 +37455,7 @@ struct TribeTowerUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeTowerUnitAIModule *);
   int (__thiscall *processOrder)(TribeTowerUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeTowerUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeTowerUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeTowerUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeTowerUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeTowerUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeTowerUnitAIModule *);
@@ -37585,7 +37585,7 @@ struct TribeSoldierUnitAIModuleVtbl
   int (__thiscall *findAlertModeObject)(TribeSoldierUnitAIModule *);
   int (__thiscall *processOrder)(TribeSoldierUnitAIModule *, OrderEvent *, int);
   int (__thiscall *processNotify)(TribeSoldierUnitAIModule *, NotifyEvent *, unsigned int);
-  int (__thiscall *processIdle)(TribeSoldierUnitAIModule *, int);
+  int (__thiscall *processIdle)(TribeSoldierUnitAIModule *, int, int);
   int (__thiscall *processIdle_search)(TribeSoldierUnitAIModule *, int, int);
   int (__thiscall *processMisc)(TribeSoldierUnitAIModule *);
   int (__thiscall *processRetryableOrder)(TribeSoldierUnitAIModule *);

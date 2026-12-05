@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="Файлы исходного кода">
@@ -514,6 +514,9 @@
       <Filter>Заголовочные файлы\rms</Filter>
     </ClInclude>
     <ClInclude Include="airtoair.h">
+      <Filter>Заголовочные файлы\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="groundtoair.h">
       <Filter>Заголовочные файлы\engine</Filter>
     </ClInclude>
     <ClInclude Include="conversion.h">
@@ -1110,6 +1113,9 @@
       <Filter>Файлы исходного кода\rms</Filter>
     </ClCompile>
     <ClCompile Include="airtoair.cpp">
+      <Filter>Файлы исходного кода\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="groundtoair.cpp">
       <Filter>Файлы исходного кода\engine</Filter>
     </ClCompile>
     <ClCompile Include="conversion.cpp">

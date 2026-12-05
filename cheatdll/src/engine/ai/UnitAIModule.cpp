@@ -31,6 +31,8 @@
 // ----------------------------------------------------------------------------
 #include "stdafx.h"
 #include "../object/RGE_Action_Types.h"       // the RGE_UNITAI_ACTION registry (the actionRequiresLiveTarget decode)
+#include "airtoair.h"                          // get_adjusted_target_type_id (the air-to-air bake in canAttackUnit_new)
+#include "groundtoair.h"                       // is_ground_to_air_unit (the ground-to-air bake in canAttackUnit_new)
 #pragma float_control(precise, on, push)   // the file-wide x87 53-bit model (the precision census 2026-12-05)
 
 // ----------------------------------------------------------------------------
@@ -636,7 +638,8 @@ void __fastcall UnitAIModule__notifyGroup_new(
 // the unit's world_x/world_y), and when v == 3 (the NoAttack state - the
 // stateName case 3 pairing): if the unit was attacking (the current
 // order == 700 attack-order or the current action == 600 attack) ->
-// stopObject(1) (the vfptr slot 21 - UNOWNED, the dispatch stays) and
+// stopObject(1) (the vfptr slot 21 - OWNED + HOOKED, the dispatch
+// routes) and
 // the current-target reset (the same block as removeCurrentTarget,
 // guarded by the currentTargetValue != -1).
 // ----------------------------------------------------------------------------
@@ -669,7 +672,8 @@ void __fastcall UnitAIModule__setState_new(UnitAIModule* this_, DWORD dummy, uns
 // return -1; then THE CUMULATIVE ORDER CHAIN (asm 0x421A80-0x421A8B: sub
 // 2C5h; jz; sub 4; jnz) = the lastOrder set {709, 713} (the game-facts
 // ORDER registry: the gather order / the hunt order) -> the issue via
-// the vfptr slots 25/24 (gatherObject/huntObject - UNOWNED), and the
+// the vfptr slots 25/24 (gatherObject/huntObject - OWNED + HOOKED, the
+// dispatch routes), and the
 // branchless dec/neg/sbb/+8 form = 8 when the issue returned 1, else 7
 // (the process-family next-state codes - the registry candidate).
 // ----------------------------------------------------------------------------
@@ -1486,6 +1490,279 @@ int __fastcall UnitAIModule__followObject_new(
 }
 
 // ----------------------------------------------------------------------------
+// seekAndDestroy @0x0041E1A0 [0x41E1A0,0x41E227) - the seek-and-destroy
+// issue: the "already attacking" gate (skipped when unconditional), the
+// attack2 issue (the unit vfptr slot 122 - routes into the OWNED
+// attack2) must return 1; then the SEEK_AND_DESTROY (622) target block:
+// the position from the CALLER's tX/tY (the fild/fstp int->float forms),
+// the z = the literal 1.0f dword store, the lastAction/lastTarget/
+// lastTargetType saves (the fresh reads after the issue call), and the
+// master group from the world fetch.
+// ----------------------------------------------------------------------------
+int __fastcall UnitAIModule__seekAndDestroy_new(
+    UnitAIModule* this_, DWORD dummy, int targetID, int tX, int tY,
+    int unconditional)
+{
+    if (!unconditional && this_->currentActionValue != -1)   // asm 0x41E1A5-0x41E1B0 (test eax,eax; jnz skip; cmp dword ptr [esi+30h],0FFFFFFFFh; jnz fail)
+        return 0;                                            // asm loc_41E223
+    if (this_->objectValue->attack2(targetID, unconditional) != 1)   // asm 0x41E1B2-0x41E1C6 (push eax/push edi; call [edx+1E8h] - slot 122; cmp eax,1; jnz fail)
+        return 0;
+    int oldAction = this_->currentActionValue;               // asm 0x41E1CC (mov eax,[esi+30h] - the fresh read after the issue call)
+    int oldTarget = this_->currentTargetValue;               // asm 0x41E1CF (mov ecx,[esi+34h])
+    int oldType = this_->currentTargetTypeValue;             // asm 0x41E1D2 (mov edx,[esi+38h])
+    this_->lastActionValue = oldAction;                      // asm 0x41E1D5 (mov [esi+54h],eax)
+    this_->currentTargetXValue = (float)tX;                  // asm 0x41E1C8+0x41E1D8 (fild [esp+8+tX]; fstp dword ptr [esi+3Ch] - the exact-53-bit int->double then the m32 store = one int->float rounding)
+    this_->currentActionValue = RGE_UNITAI_ACTION_SEEK_AND_DESTROY;   // asm 0x41E1E2 (mov dword ptr [esi+30h],26Eh = 622)
+    this_->lastTargetValue = oldTarget;                      // asm 0x41E1E9 (mov [esi+58h],ecx)
+    this_->lastTargetTypeValue = oldType;                    // asm 0x41E1EC (mov [esi+5Ch],edx)
+    this_->currentTargetYValue = (float)tY;                  // asm 0x41E1DB+0x41E1EF (fild [esp+8+tY]; fstp dword ptr [esi+40h])
+    this_->currentTargetValue = targetID;                    // asm 0x41E1F2 (mov [esi+34h],edi)
+    this_->currentTargetZValue = 1.0f;                       // asm 0x41E1F5 (mov dword ptr [esi+44h],1.0 - the literal dword store)
+    RGE_Static_Object* obj = RGE_Game_World__object((RGE_Game_World*)this_->objectValue->owner->world, targetID);   // asm 0x41E1FC-0x41E206 (mov ecx,[eax+18h]; push edi; mov ecx,[ecx+8Ch]; call RGE_Game_World__object)
+    if (obj != 0) {                                          // asm 0x41E20B-0x41E20D (test eax,eax; jz skip)
+        this_->currentTargetTypeValue = obj->master_obj->object_group;   // asm 0x41E20F-0x41E216 (mov edx,[eax+14h]; movsx eax,word ptr [edx+1Eh]; mov [esi+38h],eax)
+    }
+    return 1;                                                // asm 0x41E219-0x41E220 (pop edi; mov eax,1; pop esi; retn 10h)
+}
+
+// ----------------------------------------------------------------------------
+// exploreAndDestroy @0x0041E230 [0x41E230,0x41E2BE) - the
+// explore-and-destroy issue: the "already attacking" gate (skipped when
+// unconditional), the explore issue (the unit vfptr slot 133 - the
+// (tX, tY, unconditional) virtual) must return 1; then the
+// EXPLORE_AND_DESTROY (623) target block: the position from the
+// CALLER's tX/tY, the z = 1.0f, NO target (currentTargetValue = -1 -
+// the explore wanders), and the group from the oID = -1 world fetch
+// (the shared-template fetch - null in practice, faithful).
+// ----------------------------------------------------------------------------
+int __fastcall UnitAIModule__exploreAndDestroy_new(
+    UnitAIModule* this_, DWORD dummy, int tX, int tY, int unconditional)
+{
+    if (!unconditional && this_->currentActionValue != -1)   // asm 0x41E235-0x41E23F (test eax,eax; jnz skip; cmp dword ptr [esi+30h],0FFFFFFFFh; jnz fail)
+        return 0;                                            // asm loc_41E2BB
+    if (this_->objectValue->explore(tX, tY, unconditional) != 1)   // asm 0x41E241-0x41E25A (push unconditional/push tY/push tX; call [edx+214h] - slot 133; cmp eax,1; jnz fail)
+        return 0;
+    int oldAction = this_->currentActionValue;               // asm 0x41E260 (mov ecx,[esi+30h])
+    int oldTarget = this_->currentTargetValue;               // asm 0x41E263 (mov edx,[esi+34h])
+    int oldType = this_->currentTargetTypeValue;             // asm 0x41E266 (mov eax,[esi+38h])
+    this_->lastActionValue = oldAction;                      // asm 0x41E269 (mov [esi+54h],ecx)
+    this_->currentTargetXValue = (float)tX;                  // asm 0x41E25C+0x41E26C (fild [esp+4+tX]; fstp dword ptr [esi+3Ch])
+    this_->currentActionValue = RGE_UNITAI_ACTION_EXPLORE_AND_DESTROY;   // asm 0x41E276 (mov dword ptr [esi+30h],26Fh = 623)
+    this_->lastTargetValue = oldTarget;                      // asm 0x41E27D (mov [esi+58h],edx)
+    this_->lastTargetTypeValue = oldType;                    // asm 0x41E280 (mov [esi+5Ch],eax)
+    this_->currentTargetYValue = (float)tY;                  // asm 0x41E26F+0x41E283 (fild [esp+4+tY]; fstp dword ptr [esi+40h])
+    this_->currentTargetValue = -1;                          // asm 0x41E286 (mov dword ptr [esi+34h],0FFFFFFFFh - NO target)
+    this_->currentTargetZValue = 1.0f;                       // asm 0x41E28D (mov dword ptr [esi+44h],1.0)
+    RGE_Static_Object* obj = RGE_Game_World__object((RGE_Game_World*)this_->objectValue->owner->world, -1);   // asm 0x41E294-0x41E29F (push 0FFFFFFFFh - the oID = -1; mov ecx,[edx+8Ch]; call - the shared-template fetch, null in practice)
+    if (obj != 0) {                                          // asm 0x41E2A4-0x41E2A6 (test eax,eax; jz skip)
+        this_->currentTargetTypeValue = obj->master_obj->object_group;   // asm 0x41E2A8-0x41E2AF (mov eax,[eax+14h]; movsx ecx,word ptr [eax+1Eh]; mov [esi+38h],ecx)
+    }
+    return 1;                                                // asm 0x41E2B2-0x41E2B8 (mov eax,1; pop esi; retn 0Ch)
+}
+
+// ----------------------------------------------------------------------------
+// processIdle @0x00420D60 [0x420D60,0x420E10) - the idle tick: the
+// retry-order gate (checkRetryableOrder == 1 and the retry machine
+// re-issued the order -> yield 6); the NoAttack state (stateValue == 3)
+// arm re-searches at the unit's position and yields 5; the scan arm:
+// position(&reference) -> bestUnitToAttack(*rec, 0.0f, idleCheck=true,
+// checkPathing=true, NULL, 0, canAttackBuildings=true,
+// inAttackWorkState=false, excludeStructures=0 - this implementation
+// IGNORES its own excludeStructures param and hardcodes 0 = walls (6)
+// and gates (8) are candidates; bestUnitToAttack maps the arg to
+// var_44 = (param == 0) and rejects 6/8 candidates when 0); best == -1
+// -> 5; attackObject(best, 1) must return 1 -> autoAttackOrderFlag =
+// AL (= 1) and 6, else 5. The trailing args are staged across the
+// position() call (it pops only its own 4 bytes - the same staging
+// pattern attackRoundupObject established).
+// ----------------------------------------------------------------------------
+int __fastcall UnitAIModule__processIdle_new(
+    UnitAIModule* this_, DWORD dummy, int checkRetryableOrder,
+    int excludeStructures)
+{
+    if (checkRetryableOrder == 1                                 // asm 0x420D60-0x420D6D (mov eax,[esp+checkRetryableOrder]; cmp eax,1; jnz skip)
+        && this_->vfptr->processRetryableOrder(this_) == 8) {    // asm 0x420D6F-0x420D7A (mov eax,[esi]; call [eax+0E8h] - slot 58, OWNED, routes; cmp eax,8; jnz)
+        return 6;                                                // asm 0x420D7C-0x420D85 (mov eax,6; add esp,0Ch; retn 8)
+    }
+    if (this_->stateValue == 3) {                                // asm 0x420D88-0x420D8F (cmp byte ptr [esi+169h],3; jnz - the NoAttack state)
+        this_->vfptr->search(this_, this_->objectValue->world_x, this_->objectValue->world_y, 1);   // asm 0x420D91-0x420DA2 (mov eax,[esi+4]; mov edx,[esi]; push 1; mov ecx,[eax+4Ch]; mov eax,[eax+48h]; push ecx; push eax; mov ecx,esi; call [edx+20h] - slot 8)
+        return 5;                                                // asm 0x420DA5-0x420DAE
+    }
+    BVector reference;                                           // asm var_C (0x420DC4 lea eax,[esp+2Ch+var_C])
+    BVector* rec = this_->objectValue->position(&reference);     // asm 0x420DB1-0x420DCB (mov ecx,[esi+4] = the unit this; mov edx,[ecx]; push 0/push 0/push 1/push 0/push 0/push 1/push 1 = the staged trailing args; lea eax; push 0; push eax; call [edx+2ACh] - the unit slot 171, 1 stack arg, pops 4)
+    int best = UnitAIModule__bestUnitToAttack(this_, *rec, 0.0f, true, true, NULL, 0, true, false, 0);   // asm 0x420DD1-0x420DE8 (sub esp,0Ch; the three dword copies off the returned record = the by-value referencePosition, idb-verified against retn 2Ch; excludeStructures = 0 hardcoded)
+    if (best == -1)                                              // asm 0x420DED-0x420DF0 (cmp eax,0FFFFFFFFh; jz)
+        return 5;                                                // asm loc_420DA5
+    int issued = this_->vfptr->attackObject(this_, best, 1);     // asm 0x420DF2-0x420DF9 (push 1; push eax; call [edx+58h] - slot 22, OWNED, routes)
+    if (issued != 1)                                             // asm 0x420DFC-0x420DFF (cmp eax,1; jnz)
+        return 5;                                                // asm loc_420DA5
+    this_->autoAttackOrderFlag = (unsigned __int8)issued;        // asm 0x420E01 (mov [esi+191h],al - AL of the attackObject return; == 1 on this path)
+    return 6;                                                    // asm 0x420E07-0x420E10 (mov eax,6; pop esi; add esp,0Ch; retn 8)
+}
+
+// ----------------------------------------------------------------------------
+// order @0x00419BB0 [0x419BB0,0x419D49) - the order entry: the dead-unit
+// gate (the unit's object_state > ACTIVE -> 0); immediate == 0 -> the
+// queued path: all 10 args forward verbatim to addToOrderQueue,
+// return 1; the IMMEDIATE path: inFront == 1 first RE-QUEUES the
+// CURRENT order (orderType = currentOrderValue, target =
+// currentTargetValue, targetOwner = -1, the position = the current
+// target snapshot, range = desiredTargetDistanceValue, priority =
+// currentOrderPriorityValue, inFront = 1 - the resume-after record;
+// the issuer = the unit's id), then the new order itself queues with
+// inFront forced 1; the teardown (skipped entirely for orderType
+// ATTACK_ROUNDUP 729): the enter order (ENTER 717) also skips it when
+// the unit has a Gather or Hunt action in state 0xF4/0xF7, or a Build
+// action in state 0xF4 (the two actionState() calls per check are the
+// asm's faithful re-reads); the target block clears (-1 / -1.0f) ONLY
+// when a current target exists - the stopObject(1) then runs on BOTH
+// paths (the shared join at loc_419D1F); the tail: purgeNotifyQueue(0) +
+// processOrder(orderQueueValue, 0), return 1.
+// ----------------------------------------------------------------------------
+int __fastcall UnitAIModule__order_new(
+    UnitAIModule* this_, DWORD dummy, int issuer, int orderType, int target,
+    int targetOwner, float targetX, float targetY, float targetZ,
+    float range, int immediate, int inFront, int priority)
+{
+    if (this_->objectValue->object_state > RGE_OBJECT_STATE_ACTIVE)   // asm 0x419BB3-0x419BBF (mov eax,[esi+4]; cmp byte ptr [eax+58h],2; jbe proceed; xor eax,eax; retn 2Ch - the dead/dying unit)
+        return 0;
+    if (immediate == 0) {                                        // asm 0x419C0C-0x419C0E (mov ecx,[esp+4+immediate]; test ecx,ecx; jnz immediate)
+        UnitAIModule__addToOrderQueue(this_, issuer, orderType, target, targetOwner, targetX, targetY, targetZ, range, inFront, priority);   // asm 0x419BD6-0x419BFE (the 10-arg verbatim forward, right-to-left)
+        return 1;                                                // asm 0x419C03-0x419C09 (mov eax,1; pop esi; retn 2Ch)
+    }
+    if (inFront == 1) {                                          // asm 0x419C0C-0x419C11 (cmp [esp+4+inFront],1; jnz skip)
+        UnitAIModule__addToOrderQueue(this_, this_->objectValue->id, this_->currentOrderValue, this_->currentTargetValue, -1, this_->currentTargetXValue, this_->currentTargetYValue, this_->currentTargetZValue, this_->desiredTargetDistanceValue, 1, this_->currentOrderPriorityValue);   // asm 0x419C13-0x419C39 (the CURRENT order re-queued in front: issuer = the unit id [eax+10h]; owner = -1; the resume-after record)
+    }
+    UnitAIModule__addToOrderQueue(this_, issuer, orderType, target, targetOwner, targetX, targetY, targetZ, range, 1, priority);   // asm 0x419C3E-0x419C71 (the new order; inFront forced 1 for immediates)
+    bool skipTeardown = false;
+    if (orderType != RGE_UNITAI_ORDER_ATTACK_ROUNDUP) {          // asm 0x419C76-0x419C7C (cmp ebx,2D9h = 729; jz tail)
+        RGE_Combat_Object* unit = this_->objectValue;
+        if (orderType == RGE_UNITAI_ORDER_ENTER) {               // asm 0x419C85-0x419C8B (cmp ebx,2CDh = 717)
+            if ((unit->hasActionOfType(RGE_ACTION_TYPE_GATHER) != 0 || unit->hasActionOfType(RGE_ACTION_TYPE_HUNT) != 0)   // asm 0x419C8D-0x419CA1 (push 5/push 6Eh; call [edx+2B8h] - slot 174 hasActionOfType)
+                && (unit->actionState() == 0xF4 || unit->actionState() == 0xF7)) {   // asm 0x419CAD-0x419CC7 (call [edx+1C0h] TWICE - slot 112 actionState, the faithful re-reads; cmp al,0F4h/0F7h)
+                skipTeardown = true;
+            }
+            if (unit->hasActionOfType(RGE_ACTION_TYPE_BUILD) != 0   // asm 0x419CD4-0x419CE2 (push 65h; hasActionOfType)
+                && unit->actionState() == 0xF4) {                // asm 0x419CE4-0x419CF0 (actionState; cmp al,0F4h)
+                skipTeardown = true;
+            }
+        }
+        if (!skipTeardown) {                                         // asm 0x419CF2-0x419D25 (the -1 check skips ONLY the clear - the stopObject runs on BOTH paths: the 0x419CF8 jz lands PAST the clear, at the shared loc_419D1F)
+            if (this_->currentTargetValue != -1) {                   // asm 0x419CF2-0x419CF8 (mov eax,[esi+34h]; cmp eax,-1; jz past-the-clear)
+                this_->lastTargetValue = this_->currentTargetValue;          // asm 0x419CFA-0x419CA0 (mov ecx,[esi+38h]; mov [esi+58h],eax)
+                this_->lastTargetTypeValue = this_->currentTargetTypeValue;  // asm 0x419D00 (mov [esi+5Ch],ecx)
+                this_->currentTargetValue = -1;                      // asm 0x419D08
+                this_->currentTargetTypeValue = -1;                  // asm 0x419D0F
+                this_->currentTargetXValue = -1.0f;                  // asm 0x419D16 (mov eax,-1.0; mov [esi+3Ch],eax)
+                this_->currentTargetYValue = -1.0f;                  // asm 0x419D19 (mov [esi+40h],eax)
+                this_->currentTargetZValue = -1.0f;                  // asm 0x419D1C (mov [esi+44h],eax)
+            }
+            this_->vfptr->stopObject(this_, 1);                      // asm 0x419D1F-0x419D25 (push 1; call [edx+54h] - slot 21, OWNED, routes - the SHARED JOIN INSTRUCTION: both the == -1 jump and the clear fall-through converge here)
+        }
+    }
+    UnitAIModule__purgeNotifyQueue(this_, 0);                    // asm 0x419D28-0x419D2C (mov ecx,esi; push 0; call UnitAIModule__purgeNotifyQueue - the DIRECT call, OWNED, routes via the idb constant)
+    this_->vfptr->processOrder(this_, this_->orderQueueValue, 0);   // asm 0x419D31-0x419D3B (mov ecx,[esi+18h]; push 0; push ecx; call [eax+0D4h] - module slot 53, the (OrderEvent*, int) form)
+    return 1;                                                    // asm 0x419D41-0x419D48 (pop edi; pop ebx; mov eax,1; pop esi; retn 2Ch)
+}
+
+// ----------------------------------------------------------------------------
+// canAttackUnit @0x0041C530 [0x41C530,0x41C6EF) - the attack-candidate
+// pre-check: the cloak gate (the target's is_invisible(owner id) vtbl
+// slot 18); the wild-animal attacker reject (the unit master group 4);
+// the unattackable targets (the target master id 696 - UNKNOWN, the
+// game-facts registry; the target master groups 21 Command Base / 28
+// Holocron); the GROUND-TO-AIR BAKE (is_ground_to_air_unit(unit master
+// id) -> 1 - the semantic replacement of the legacy .patch chunk
+// 0x007B2170/0x007B2232, installed at 0x41C593 by legacypatch.cpp and
+// fed by ground-to-air.txt); the AT-AT A-A admits (owner attributes[31]
+// Enable A-A Attack for AT-AT > 0 and the unit master id 500/603 -
+// UNKNOWN, the registry); the attacker-class category switch (the
+// group -> category map); the AIR-TO-AIR BAKE (is_id_in_list -> the
+// category forced 4 - the semantic replacement of the 0x41C658
+// onAirTarget hook, which dies inside the replaced function); the
+// verdict switch: category 4 = air-only targets; 3/15 = always; the
+// rest = ground-only (the air set rejected); -1/out-of-range -> 0. The
+// dead original block at 0x41C598-0x41C5AE (the hardcoded id admits the
+// ground-to-air patch orphaned) is dropped as unreachable. THE
+// CARGOTRADER BAKE (the cargotrader.cpp:127/128 mid-function hooks at
+// 0x41C687/0x41C6AF, retired): the cargo freighter masters {4069, 4778,
+// 5904} join the air set in BOTH verdict arms (the AA arm admits them,
+// the ground arms reject them - unconditional, no version gate in the
+// stubs), matching the gbg_is_aircraft_new freighter set.
+// ----------------------------------------------------------------------------
+int __fastcall UnitAIModule__canAttackUnit_new(
+    UnitAIModule* this_, DWORD dummy, RGE_Static_Object* target)
+{
+    RGE_Combat_Object* unit = this_->objectValue;
+    if (target->is_invisible(unit->owner->id) != 0)              // asm 0x41C53B-0x41C54E (mov edx,[ecx+18h]; mov ecx,[edx+0A0h] = the owner id; push ecx; mov ecx,edi; call [eax+48h] - the target slot 18; test al,al; jnz fail)
+        return 0;
+    int unitGroup = unit->master_obj->object_group;              // asm 0x41C554-0x41C55A (mov esi,[esi+4]; mov eax,[esi+14h]; mov cx,[eax+1Eh])
+    if (unitGroup == 4)                                          // asm 0x41C55E-0x41C562 (cmp cx,4; jz fail - the Wild Animal attacker)
+        return 0;
+    if (target->master_obj->id == 696)                           // asm 0x41C568-0x41C571 (cmp word ptr [edx+18h],2B8h = 696; jz fail - UNKNOWN, game-facts registry)
+        return 0;
+    int targetGroup = target->master_obj->object_group;          // asm 0x41C577 (mov di,[edx+1Eh])
+    if (targetGroup == 21 || targetGroup == 28)                  // asm 0x41C57B-0x41C589 (cmp di,15h = Command Base; cmp di,1Ch = Holocron; jz fail)
+        return 0;
+    short unitMasterId = (short)unit->master_obj->id;            // asm 0x41C58F (mov dx,[eax+18h])
+    if (is_ground_to_air_unit(unitMasterId))                     // THE GROUND-TO-AIR BAKE (asm 0x41C593 jmp .patch:007B2170 - the flag-gated lazy init + the ground_to_air_ptr..last id scan -> return 1 at .patch:007B2232; semantically replaced per the airtoair pattern, owner-directed)
+        return 1;
+    if (unit->owner->attributes[RGE_PLAYER_ATTRIBUTE_ENABLE_AA_ATTACK_FOR_ATAT] > 0.0f) {   // asm 0x41C5B4-0x41C5CB (mov eax,[eax+0ACh]; fld dword ptr [eax+7Ch]; fcomp zero; fnstsw; test ah,41h; jnz skip - the literal > form, NaN-false matches)
+        if (unitMasterId == 500 || unitMasterId == 603)          // asm 0x41C5CD-0x41C5DD (cmp dx,1F4h/25Bh; jz pass - UNKNOWN, game-facts registry)
+            return 1;                                            // asm jz loc_41C6E1
+    }
+    int category;
+    switch (unitGroup) {                                         // asm 0x41C5E3-0x41C5F6 (movsx cx; the switch on the group, the cases 5..64; the byte_41C72C + jpt_41C5F6 indirection - the emitted table must equal byte_41C72C byte-for-byte)
+    case 6: case 7: case 8: case 10: case 18:
+        category = 0; break;                                     // asm loc_41C604 - the structures (Wall/Farm/Gate/Turret/Building)
+    case 50: case 51:
+        category = 1; break;                                     // asm loc_41C61D - the Jedi
+    case 47: case 53:
+        category = 2; break;                                     // asm loc_41C624 - Scout/War Machine
+    case 48: case 62: case 63: case 64:
+        category = 3; break;                                     // asm loc_41C62B - the air
+    case 9: case 16: case 33: case 40: case 55:
+        category = 4; break;                                     // asm loc_41C5FD - the AA groups (Fortress/AA Destroyer 1/AA Mobile/AA Destroyer 2/AA Trooper)
+    case 5: case 11: case 13: case 15: case 37: case 38: case 39: case 52: case 60:
+        category = 5; break;                                     // asm loc_41C640 - the ships/animals (Wild Animal/Cruiser/Destroyer/Frigate 1/Frigate 2/Trooper/Dangerous Animal)
+    case 56:
+        category = 6; break;                                     // asm loc_41C639 - the mounted trooper
+    case 49:
+        category = 7; break;                                     // asm loc_41C647 - the grenade trooper
+    case 43:
+        category = 9; break;                                     // asm loc_41C632 - the bomber
+    case 32: case 34: case 35: case 36:
+        category = 10; break;                                    // asm loc_41C608 - the cannons (Artillery/Undeployed Cannon/Pummel/Cannon)
+    case 58:
+        category = 12; break;                                    // asm loc_41C60F - the worker
+    case 44:
+        category = 13; break;                                    // asm loc_41C616 - the bounty hunter
+    case 57:
+        category = 15; break;                                    // asm loc_41C64E - the fambaa shield generator
+    default:
+        category = -1; break;                                    // asm def_41C5F6 (or ecx, -1)
+    }
+    category = get_adjusted_target_type_id(category, unitMasterId);   // THE AIR-TO-AIR BAKE (asm: the 0x41C658 onAirTarget hook -> get_adjusted_target_type_id - the category forced 4 for the air-to-air-listed units; the hook target dies inside the replaced function)
+    switch (category) {                                          // asm 0x41C658-0x41C66C (cmp ecx,0Fh; ja fail; the byte_41C778 + jpt_41C66C indirection)
+    case 0: case 1: case 2: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14:
+        if (targetGroup == 43 || targetGroup == 48 || targetGroup == 59 || targetGroup == 62 || targetGroup == 63 || targetGroup == 64
+            || target->master_obj->id == 4069 || target->master_obj->id == 4778 || target->master_obj->id == 5904)
+            return 0;                                            // asm loc_41C69B/loc_41C6C3 (the air set {43 Bomber,48 Fighter,59 Air Transport,62 Air Cruiser,63 Geonosian Warrior,64 Jedi Starfighter} + the CARGOTRADER freighters {4069,4778,5904} rejected - the onTarget_ground bake)
+        return 1;
+    case 4:
+        if (targetGroup == 43 || targetGroup == 48 || targetGroup == 59 || targetGroup == 62 || targetGroup == 63 || targetGroup == 64
+            || target->master_obj->id == 4069 || target->master_obj->id == 4778 || target->master_obj->id == 5904)
+            return 1;                                            // asm loc_41C673/onTarget_air - the AA category: air-ONLY targets, extended with the CARGOTRADER freighters
+        return 0;
+    case 3: case 15:
+        return 1;                                                // asm loc_41C6E1 (the air units themselves / the fambaa shield generator)
+    default:
+        return 0;                                                // asm def_41C66C
+    }
+}
+
+
+// ----------------------------------------------------------------------------
 // the installer
 // ----------------------------------------------------------------------------
 void install_UnitAIModule()
@@ -1544,6 +1821,11 @@ void install_UnitAIModule()
     setHook((void*)0x0041C790, UnitAIModule__stopObject_new);
     setHook((void*)0x0041C940, UnitAIModule__attackRoundupObject_new);
     setHook((void*)0x0041CA20, UnitAIModule__huntObject_new);
+    setHook((void*)0x0041E1A0, UnitAIModule__seekAndDestroy_new);
+    setHook((void*)0x0041E230, UnitAIModule__exploreAndDestroy_new);
+    setHook((void*)0x00420D60, UnitAIModule__processIdle_new);
+    setHook((void*)0x00419BB0, UnitAIModule__order_new);
+    setHook((void*)0x0041C530, UnitAIModule__canAttackUnit_new);
     setHook((void*)0x0041D1A0, UnitAIModule__unload_new);
     setHook((void*)0x0041D280, UnitAIModule__moveTo_new);
     setHook((void*)0x0041DFA0, UnitAIModule__followObject_new);

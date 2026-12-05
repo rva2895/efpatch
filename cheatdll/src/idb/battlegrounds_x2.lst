@@ -47562,7 +47562,7 @@
 .text:0041A150 ; =============== S U B R O U T I N E =======================================
 .text:0041A150
 .text:0041A150
-.text:0041A150 ; int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int)
+.text:0041A150 ; int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int excludeStructures)
 .text:0041A150 UnitAIModule__bestUnitToAttack proc near
 .text:0041A150                                         ; CODE XREF: UnitAIModule__processNotify+398\u2193p
 .text:0041A150                                         ; UnitAIModule__processIdle_search+12A\u2193p ...
@@ -47585,7 +47585,7 @@
 .text:0041A150 numberAdditionalUnitsToCheck= dword ptr  20h
 .text:0041A150 canAttackBuildings= dword ptr  24h
 .text:0041A150 inAttackWorkState= dword ptr  28h
-.text:0041A150 arg_28          = dword ptr  2Ch
+.text:0041A150 excludeStructures= dword ptr  2Ch
 .text:0041A150
 .text:0041A150                 sub     esp, 50h
 .text:0041A153                 mov     edx, [esp+50h+referencePosition.x]
@@ -47727,7 +47727,7 @@
 .text:0041A315                 or      ebx, 0FFFFFFFFh
 .text:0041A318
 .text:0041A318 loc_41A318:                             ; CODE XREF: UnitAIModule__bestUnitToAttack+1C3\u2191j
-.text:0041A318                 mov     edx, [esp+60h+arg_28]
+.text:0041A318                 mov     edx, [esp+60h+excludeStructures]
 .text:0041A31F                 mov     ecx, 0Ch
 .text:0041A324                 xor     eax, eax
 .text:0041A326                 mov     edi, offset statistics.mAttackCategoryDistributions
@@ -47778,11 +47778,11 @@
 .text:0041A3ED                 mov     edx, [esi]
 .text:0041A3EF                 push    ebx
 .text:0041A3F0                 mov     ecx, esi
-.text:0041A3F2                 mov     byte ptr [esp+64h+arg_28], 1
+.text:0041A3F2                 mov     byte ptr [esp+64h+excludeStructures], 1
 .text:0041A3FA                 call    dword ptr [edx+0CCh]
 .text:0041A400                 test    eax, eax
 .text:0041A402                 jnz     short loc_41A40B
-.text:0041A404                 mov     byte ptr [esp+60h+arg_28], al
+.text:0041A404                 mov     byte ptr [esp+60h+excludeStructures], al
 .text:0041A40B
 .text:0041A40B loc_41A40B:                             ; CODE XREF: UnitAIModule__bestUnitToAttack+2B2\u2191j
 .text:0041A40B                 mov     ecx, [esi+4]
@@ -48398,7 +48398,7 @@
 .text:0041A9B0                 jnz     loc_41AA9D
 .text:0041A9B6
 .text:0041A9B6 loc_41A9B6:                             ; CODE XREF: UnitAIModule__bestUnitToAttack+848\u2191j
-.text:0041A9B6                 mov     al, byte ptr [esp+60h+arg_28]
+.text:0041A9B6                 mov     al, byte ptr [esp+60h+excludeStructures]
 .text:0041A9BD                 test    al, al
 .text:0041A9BF                 jnz     short loc_41A9D4
 .text:0041A9C1                 fld     [esp+60h+targetDistance]
@@ -56695,7 +56695,7 @@
 .text:0041F63E
 .text:0041F63E loc_41F63E:                             ; CODE XREF: UnitAIModule__processNotify+322\u2191j
 .text:0041F63E                 mov     ecx, [esi+4]
-.text:0041F641                 push    0               ; int
+.text:0041F641                 push    0               ; excludeStructures
 .text:0041F643                 push    0               ; inAttackWorkState
 .text:0041F645                 push    1               ; canAttackBuildings
 .text:0041F647                 mov     eax, [ecx]
@@ -58711,7 +58711,7 @@
 .text:00420930 ; =============== S U B R O U T I N E =======================================
 .text:00420930
 .text:00420930
-.text:00420930 ; int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int doSearch, int)
+.text:00420930 ; int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:00420930 UnitAIModule__processIdle_search proc near
 .text:00420930                                         ; DATA XREF: .rdata:UnitAIModule__vftable\u2193o
 .text:00420930                                         ; .rdata:TribeHuntedAnimalUnitAIModule__vftable\u2193o ...
@@ -58719,10 +58719,10 @@
 .text:00420930 var_24          = dword ptr -24h
 .text:00420930 var_20          = dword ptr -20h
 .text:00420930 var_C           = byte ptr -0Ch
-.text:00420930 doSearch        = dword ptr  4
-.text:00420930 arg_4           = dword ptr  8
+.text:00420930 checkRetryableOrder= dword ptr  4
+.text:00420930 excludeStructures= dword ptr  8
 .text:00420930
-.text:00420930                 mov     eax, [esp+doSearch]
+.text:00420930                 mov     eax, [esp+checkRetryableOrder]
 .text:00420934                 sub     esp, 0Ch
 .text:00420937                 cmp     eax, 1
 .text:0042093A                 push    esi
@@ -58812,9 +58812,9 @@
 .text:00420A23 ; ---------------------------------------------------------------------------
 .text:00420A23
 .text:00420A23 loc_420A23:                             ; CODE XREF: UnitAIModule__processIdle_search+45\u2191j
-.text:00420A23                 mov     eax, [esp+14h+arg_4]
+.text:00420A23                 mov     eax, [esp+14h+excludeStructures]
 .text:00420A27                 mov     edx, [ecx]
-.text:00420A29                 push    eax             ; int
+.text:00420A29                 push    eax             ; excludeStructures
 .text:00420A2A                 push    0               ; inAttackWorkState
 .text:00420A2C                 push    1               ; canAttackBuildings
 .text:00420A2E                 push    0               ; numberAdditionalUnitsToCheck
@@ -58999,7 +58999,7 @@
 .text:00420C23                 mov     ecx, [esi+4]
 .text:00420C26                 push    0
 .text:00420C28                 push    1
-.text:00420C2A                 push    1.0
+.text:00420C2A                 push    3F800000h
 .text:00420C2F                 mov     edx, [ecx+50h]
 .text:00420C32                 mov     eax, [ecx]
 .text:00420C34                 push    edx
@@ -59078,15 +59078,15 @@
 .text:00420D19                 fmul    st, st(3)
 .text:00420D1B                 faddp   st(1), st
 .text:00420D1D                 fsqrt
-.text:00420D1F                 fstp    [esp+20h+doSearch]
-.text:00420D23                 fdiv    [esp+20h+doSearch]
+.text:00420D1F                 fstp    [esp+20h+checkRetryableOrder]
+.text:00420D23                 fdiv    [esp+20h+checkRetryableOrder]
 .text:00420D27                 fmul    st, st(2)
 .text:00420D29                 fchs
 .text:00420D2B                 fadd    dword ptr [eax+4Ch]
 .text:00420D2E                 fstp    [esp+20h+var_20]
 .text:00420D31                 push    ecx
 .text:00420D32                 mov     ecx, esi
-.text:00420D34                 fdiv    [esp+24h+doSearch]
+.text:00420D34                 fdiv    [esp+24h+checkRetryableOrder]
 .text:00420D38                 fmul    st, st(1)
 .text:00420D3A                 fchs
 .text:00420D3C                 fadd    dword ptr [eax+48h]
@@ -59106,15 +59106,16 @@
 .text:00420D60 ; =============== S U B R O U T I N E =======================================
 .text:00420D60
 .text:00420D60
-.text:00420D60 ; int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int doSearch, int)
+.text:00420D60 ; int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:00420D60 UnitAIModule__processIdle proc near     ; CODE XREF: TribeMedicUnitAIModule__processIdle+69\u2193p
 .text:00420D60                                         ; TribePriestUnitAIModule__processIdle+9D\u2193p
 .text:00420D60                                         ; DATA XREF: ...
 .text:00420D60
 .text:00420D60 var_C           = byte ptr -0Ch
-.text:00420D60 doSearch        = dword ptr  4
+.text:00420D60 checkRetryableOrder= dword ptr  4
+.text:00420D60 excludeStructures= dword ptr  8
 .text:00420D60
-.text:00420D60                 mov     eax, [esp+doSearch]
+.text:00420D60                 mov     eax, [esp+checkRetryableOrder]
 .text:00420D64                 sub     esp, 0Ch
 .text:00420D67                 cmp     eax, 1
 .text:00420D6A                 push    esi
@@ -59154,7 +59155,7 @@
 .text:00420DB1
 .text:00420DB1 loc_420DB1:                             ; CODE XREF: UnitAIModule__processIdle+2F\u2191j
 .text:00420DB1                 mov     ecx, [esi+4]
-.text:00420DB4                 push    0               ; int
+.text:00420DB4                 push    0               ; excludeStructures
 .text:00420DB6                 push    0               ; inAttackWorkState
 .text:00420DB8                 push    1               ; canAttackBuildings
 .text:00420DBA                 mov     edx, [ecx]
@@ -60356,7 +60357,7 @@
 .text:004219DF                 call    dword ptr [edx+20h]
 .text:004219E2                 mov     ecx, [esi+4]
 .text:004219E5                 push    0
-.text:004219E7                 push    0               ; int
+.text:004219E7                 push    0               ; excludeStructures
 .text:004219E9                 push    1               ; inAttackWorkState
 .text:004219EB                 mov     edx, [ecx]
 .text:004219ED                 push    0               ; canAttackBuildings
@@ -725494,7 +725495,7 @@
 .text:005B2020 ; =============== S U B R O U T I N E =======================================
 .text:005B2020
 .text:005B2020
-.text:005B2020 ; int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int, int)
+.text:005B2020 ; int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B2020 TribeHuntedAnimalUnitAIModule__processIdle proc near
 .text:005B2020                                         ; DATA XREF: .rdata:TribeHuntedAnimalUnitAIModule__vftable\u2193o
 .text:005B2020
@@ -725504,6 +725505,8 @@
 .text:005B2020 var_1C          = dword ptr -1Ch
 .text:005B2020 var_8           = dword ptr -8
 .text:005B2020 var_4           = dword ptr -4
+.text:005B2020 checkRetryableOrder= dword ptr  4
+.text:005B2020 excludeStructures= dword ptr  8
 .text:005B2020
 .text:005B2020                 sub     esp, 8
 .text:005B2023                 push    esi
@@ -726031,7 +726034,7 @@
 .text:005B2510 ; =============== S U B R O U T I N E =======================================
 .text:005B2510
 .text:005B2510
-.text:005B2510 ; int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int, int)
+.text:005B2510 ; int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B2510 TribeElephantUnitAIModule__processIdle proc near
 .text:005B2510                                         ; DATA XREF: .rdata:TribeElephantUnitAIModule__vftable\u2193o
 .text:005B2510
@@ -726039,6 +726042,8 @@
 .text:005B2510 var_20          = dword ptr -20h
 .text:005B2510 var_8           = dword ptr -8
 .text:005B2510 var_4           = dword ptr -4
+.text:005B2510 checkRetryableOrder= dword ptr  4
+.text:005B2510 excludeStructures= dword ptr  8
 .text:005B2510
 .text:005B2510                 sub     esp, 8
 .text:005B2513                 push    esi
@@ -726445,11 +726450,13 @@
 .text:005B2A10 ; =============== S U B R O U T I N E =======================================
 .text:005B2A10
 .text:005B2A10
-.text:005B2A10 ; int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int, int)
+.text:005B2A10 ; int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B2A10 TribeLionUnitAIModule__processIdle proc near
 .text:005B2A10                                         ; DATA XREF: .rdata:TribeLionUnitAIModule__vftable\u2193o
 .text:005B2A10
 .text:005B2A10 var_4           = dword ptr -4
+.text:005B2A10 checkRetryableOrder= dword ptr  4
+.text:005B2A10 excludeStructures= dword ptr  8
 .text:005B2A10
 .text:005B2A10                 push    ecx
 .text:005B2A11                 push    ebx
@@ -728456,10 +728463,14 @@
 .text:005B3DC0 ; =============== S U B R O U T I N E =======================================
 .text:005B3DC0
 .text:005B3DC0
-.text:005B3DC0 ; int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int, int)
+.text:005B3DC0 ; int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B3DC0 UnitAIModule__processIdle_do_nothing proc near
 .text:005B3DC0                                         ; DATA XREF: .rdata:TribeCivilianUnitAIModule__vftable\u2193o
 .text:005B3DC0                                         ; .rdata:TribeTransportShipUnitAIModule__vftable\u2193o ...
+.text:005B3DC0
+.text:005B3DC0 checkRetryableOrder= dword ptr  4
+.text:005B3DC0 excludeStructures= dword ptr  8
+.text:005B3DC0
 .text:005B3DC0                 mov     eax, 5
 .text:005B3DC5                 retn    8
 .text:005B3DC5 UnitAIModule__processIdle_do_nothing endp
@@ -728991,7 +729002,7 @@
 .text:005B43E0 ; =============== S U B R O U T I N E =======================================
 .text:005B43E0
 .text:005B43E0
-.text:005B43E0 ; int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int, int)
+.text:005B43E0 ; int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B43E0 TribeMedicUnitAIModule__processIdle proc near
 .text:005B43E0                                         ; DATA XREF: .rdata:TribeMedicUnitAIModule__vftable\u2193o
 .text:005B43E0
@@ -729000,6 +729011,8 @@
 .text:005B43E0 var_C           = dword ptr -0Ch
 .text:005B43E0 var_8           = dword ptr -8
 .text:005B43E0 var_4           = dword ptr -4
+.text:005B43E0 checkRetryableOrder= dword ptr  4
+.text:005B43E0 excludeStructures= dword ptr  8
 .text:005B43E0
 .text:005B43E0                 sub     esp, 0Ch
 .text:005B43E3                 push    esi
@@ -729042,8 +729055,8 @@
 .text:005B4443 ; ---------------------------------------------------------------------------
 .text:005B4443
 .text:005B4443 loc_5B4443:                             ; CODE XREF: TribeMedicUnitAIModule__processIdle+28\u2191j
-.text:005B4443                 push    1               ; int
-.text:005B4445                 push    1               ; doSearch
+.text:005B4443                 push    1               ; excludeStructures
+.text:005B4445                 push    1               ; checkRetryableOrder
 .text:005B4447                 mov     ecx, esi        ; this
 .text:005B4449                 call    UnitAIModule__processIdle
 .text:005B444E                 cmp     eax, 6
@@ -730531,12 +730544,12 @@
 .text:005B53A0 ; =============== S U B R O U T I N E =======================================
 .text:005B53A0
 .text:005B53A0
-.text:005B53A0 ; int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int doSearch, int)
+.text:005B53A0 ; int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B53A0 TribePriestUnitAIModule__processIdle proc near
 .text:005B53A0                                         ; DATA XREF: .rdata:TribePriestUnitAIModule__vftable\u2193o
 .text:005B53A0
-.text:005B53A0 doSearch        = dword ptr  4
-.text:005B53A0 arg_4           = dword ptr  8
+.text:005B53A0 checkRetryableOrder= dword ptr  4
+.text:005B53A0 excludeStructures= dword ptr  8
 .text:005B53A0
 .text:005B53A0                 push    esi
 .text:005B53A1                 mov     esi, ecx
@@ -730565,8 +730578,8 @@
 .text:005B53D5                 test    eax, eax
 .text:005B53D7                 mov     eax, [esi]
 .text:005B53D9                 jnz     short loc_5B53F1
-.text:005B53DB                 mov     ecx, [esp+4+arg_4]
-.text:005B53DF                 mov     edx, [esp+4+doSearch]
+.text:005B53DB                 mov     ecx, [esp+4+excludeStructures]
+.text:005B53DF                 mov     edx, [esp+4+checkRetryableOrder]
 .text:005B53E3                 push    ecx
 .text:005B53E4                 push    edx
 .text:005B53E5                 mov     ecx, esi
@@ -730607,8 +730620,8 @@
 .text:005B5437
 .text:005B5437 loc_5B5437:                             ; CODE XREF: TribePriestUnitAIModule__processIdle+76\u2191j
 .text:005B5437                                         ; TribePriestUnitAIModule__processIdle+85\u2191j
-.text:005B5437                 push    1               ; int
-.text:005B5439                 push    1               ; doSearch
+.text:005B5437                 push    1               ; excludeStructures
+.text:005B5439                 push    1               ; checkRetryableOrder
 .text:005B543B                 mov     ecx, esi        ; this
 .text:005B543D                 call    UnitAIModule__processIdle
 .text:005B5442                 sub     eax, 6
@@ -732656,7 +732669,7 @@
 .text:005B6A20 ; =============== S U B R O U T I N E =======================================
 .text:005B6A20
 .text:005B6A20
-.text:005B6A20 ; int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int, int)
+.text:005B6A20 ; int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B6A20 TribeFishingShipUnitAIModule__processIdle proc near
 .text:005B6A20                                         ; DATA XREF: .rdata:TribeTradeShipUnitAIModule__vftable\u2193o
 .text:005B6A20                                         ; .rdata:TribeFishingShipUnitAIModule__vftable\u2193o
@@ -732664,6 +732677,8 @@
 .text:005B6A20 var_1C          = dword ptr -1Ch
 .text:005B6A20 var_18          = dword ptr -18h
 .text:005B6A20 var_4           = dword ptr -4
+.text:005B6A20 checkRetryableOrder= dword ptr  4
+.text:005B6A20 excludeStructures= dword ptr  8
 .text:005B6A20
 .text:005B6A20                 push    ecx
 .text:005B6A21                 push    esi
@@ -733584,17 +733599,17 @@
 .text:005B7440 ; =============== S U B R O U T I N E =======================================
 .text:005B7440
 .text:005B7440
-.text:005B7440 ; int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int, int)
+.text:005B7440 ; int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B7440 TribeSoldierUnitAIModule__processIdle proc near
 .text:005B7440                                         ; DATA XREF: .rdata:TribeSoldierUnitAIModule__vftable\u2193o
 .text:005B7440
-.text:005B7440 arg_0           = dword ptr  4
-.text:005B7440 arg_4           = dword ptr  8
+.text:005B7440 checkRetryableOrder= dword ptr  4
+.text:005B7440 excludeStructures= dword ptr  8
 .text:005B7440
-.text:005B7440                 mov     edx, [esp+arg_4]
+.text:005B7440                 mov     edx, [esp+excludeStructures]
 .text:005B7444                 mov     eax, [ecx]
 .text:005B7446                 push    edx
-.text:005B7447                 mov     edx, [esp+4+arg_0]
+.text:005B7447                 mov     edx, [esp+4+checkRetryableOrder]
 .text:005B744B                 push    edx
 .text:005B744C                 call    dword ptr [eax+0E0h]
 .text:005B7452                 retn    8
@@ -734009,9 +734024,13 @@
 .text:005B7940 ; =============== S U B R O U T I N E =======================================
 .text:005B7940
 .text:005B7940
-.text:005B7940 ; int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int, int)
+.text:005B7940 ; int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 .text:005B7940 TribeArtifactUnitAIModule__processIdle proc near
 .text:005B7940                                         ; DATA XREF: .rdata:TribeArtifactUnitAIModule__vftable\u2193o
+.text:005B7940
+.text:005B7940 checkRetryableOrder= dword ptr  4
+.text:005B7940 excludeStructures= dword ptr  8
+.text:005B7940
 .text:005B7940                 push    esi
 .text:005B7941                 push    0
 .text:005B7943                 mov     esi, ecx
@@ -893132,10 +893151,10 @@
 .text:00614840 var_8           = dword ptr -8
 .text:00614840 var_4           = dword ptr -4
 .text:00614840 Object_Id       = dword ptr  4
-.text:00614840 player          = dword ptr  8
-.text:00614840 x               = dword ptr  0Ch
-.text:00614840 y               = dword ptr  10h
-.text:00614840 radius          = dword ptr  14h
+.text:00614840 player_id       = dword ptr  8
+.text:00614840 Xpos            = dword ptr  0Ch
+.text:00614840 Ypos            = dword ptr  10h
+.text:00614840 Radius          = dword ptr  14h
 .text:00614840 Category        = dword ptr  18h
 .text:00614840 PriorUnifiedMap = dword ptr  1Ch
 .text:00614840 NewUnifiedMap   = dword ptr  20h
@@ -893242,13 +893261,13 @@
 .text:0061495D                 lea     eax, [ebx+eax*8]
 .text:00614960                 mov     ebx, [esp+20h+Object_Id]
 .text:00614964                 mov     [eax], ebx
-.text:00614966                 mov     bl, byte ptr [esp+20h+player]
+.text:00614966                 mov     bl, byte ptr [esp+20h+player_id]
 .text:0061496A                 mov     [eax+5], bl
-.text:0061496D                 mov     bl, byte ptr [esp+20h+x]
+.text:0061496D                 mov     bl, byte ptr [esp+20h+Xpos]
 .text:00614971                 mov     [eax+6], bl
-.text:00614974                 mov     bl, byte ptr [esp+20h+y]
+.text:00614974                 mov     bl, byte ptr [esp+20h+Ypos]
 .text:00614978                 mov     [eax+7], bl
-.text:0061497B                 mov     bl, byte ptr [esp+20h+radius]
+.text:0061497B                 mov     bl, byte ptr [esp+20h+Radius]
 .text:0061497F                 mov     [eax+4], bl
 .text:00614982                 inc     word ptr [ebp+6]
 .text:00614986                 mov     [esi], eax
@@ -1105153,7 +1105172,7 @@ THIS_COD:006539D0
 .data:007A1CA0 ; VISIBLE_UNIT_REC *VisibleUnitList[5]
 .data:007A1CA0 VisibleUnitList dd 5 dup(   ?)          ; DATA XREF: UnitAIModule__bestUnitToAttack+5F6\u2191r
 .data:007A1CA0                                         ; UnitAIModule__closestObject:loc_41BCBD\u2191r ...
-.data:007A1CB4 ; RGE_Static_Object **VIS_UNIT_objects
+.data:007A1CB4 ; RGE_Combat_Object **VIS_UNIT_objects
 .data:007A1CB4 VIS_UNIT_objects dd ?                   ; DATA XREF: Visible_Unit_Manager__Update_Unit_Info+E0\u2191r
 .data:007A1CB4                                         ; Visible_Unit_Manager__Update_Unit_Info+167\u2191r ...
 .data:007A1CB8 ; Visible_Unit_Manager *VisibleUnitManager

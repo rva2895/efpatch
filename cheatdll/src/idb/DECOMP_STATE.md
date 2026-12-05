@@ -11809,3 +11809,210 @@ state-file convention):
   per-site traces; the processMisc 279h compares at 0x42145E/
   0x4215E6 and the update 279h compare at 0x419A07 = the unowned
   RESTORE_PATROL consumers, context only).
+
+
+SESSION ADDENDUM (2026-12-05, the A7/A8 batch - appended after the
+regen): THE IDB REGEN HANDLED per the ritual: the corrections landed
+(processIdle vtbl member 2-arg at :7692; the FAMILY-WIDE param renames
+ratified - checkRetryableOrder / excludeStructures on every processIdle
+constant AND bestUnitToAttack's trailing int); inject_conversion_guards
+re-run (0/10 applied = all present, 5 fwd-decl wraps normalized); the
+rebuild green (one new benign C4099: RGE_Player struct-vs-class
+declaration mismatch idb_types.h:3733 vs rge_static_object.h:60 -
+MSVC-neutral, keyword fix optional); THE ROT CHECK: ZERO .lst drift
+(every banked citation identical: attackRoundupObject :51685,
+stopObject :51497, seekAndDestroy :54301, exploreAndDestroy :54373,
+processIdle :59110, processIdle_search :58715, bestUnitToAttack
+:47566); the UnitAIModule struct field-identical (+20 line drift; a
+walker pass mis-rounded the stopAfterTargetKilled/stateValue u8 PAIR
+- the pinned asm anchors arbitrated the originals: stateValue @+0x169,
+autoAttackOrderFlag @+0x191 - walker bug, not IDB drift).
+- THE PROCESSIDLE PARAM DERIVATION (owner-directed; the retn-8 = 2-args
+  correction caught my formula flip - retn imm pops IMM BYTES OF ARGS,
+  the retaddr is the separate +4; the vtbl member was the mis-typing,
+  :521 was correct): param1 (checkRetryableOrder, the IDA doSearch name
+  position-verified NOT swapped) gates the shared retry yield
+  (param1==1 && module slot 58 processRetryableOrder()==8 -> 6) in BOTH
+  processIdle and processIdle_search (the priest override runs the gate
+  unconditionally and forwards param1); param2 (excludeStructures)
+  DERIVED: unread by the base (hardcoded 0 into bestUnitToAttack's
+  trailing arg), forwarded 1:1 by the Soldier forwarder (slot 56) and
+  the Priest no-flag arm, and bestUnitToAttack maps it via
+  var_44 = (arg == 0) at 0x41A3BC with the force-arm (current/last
+  target type in {6 Wall, 8 Gate} && currentOrderValue == 700 ->
+  var_44 = 1) and the consumer 0x41A84C (candidates with group 6/8
+  rejected when var_44 == 0): 0 = walls/gates ARE candidates, nonzero
+  = excluded. The trailing-arg staging across the zero-pop
+  intermediate call = the attackRoundupObject pattern again.
+- THE AI BATCH A7/A8 WRITTEN (owner-approved "Approve all" 2026-12-05):
+  seekAndDestroy @0x0041E1A0 [0x41E1A0,0x41E227) (lst :54301-:54364;
+  the gate, the attack2 issue slot 122, the SEEK_AND_DESTROY 622 block
+  with the CALLER's tX/tY position via fild/fstp, the z = 1.0f literal
+  dword store, the group from the world fetch);
+  exploreAndDestroy @0x0041E230 [0x41E230,0x41E2BE) (lst :54373-:54435;
+  the explore issue slot 133 = (tX, tY, unconditional), 623, NO target
+  (currentTargetValue = -1), the oID = -1 shared-template fetch);
+  processIdle @0x00420D60 [0x420D60,0x420E10) (lst :59110-:59193; the
+  retry gate, the stateValue==3 search arm via module slot 8, the scan
+  arm: unit slot 171 position(&reference) -> bestUnitToAttack(*rec,
+  0.0f, true, true, NULL, 0, true, false, 0 - excludeStructures
+  hardcoded 0 = walls/gates are candidates) -> attackObject(best, 1)
+  -> autoAttackOrderFlag = AL). THE INSTALLER 60 HOOKS (+3: seekAndDestroy,
+  exploreAndDestroy, processIdle; attackRoundupObject was already counted
+  in the 57).
+  GATES: x86 compile 0 errors; the /Fa walk (attack2 [eax+488],
+  explore [eax+532], module slots [edx+232]/[edx+32]/[edx+88], unit
+  slot [eax+684], mov BYTE PTR [esi+401], al; the 1.0f literal dword
+  1065353216; the int->float movss = the cvtsi2ss one-rounding,
+  bit-identical to the original's fild/fstp; processIdle carries the
+  /GS security_check_cookie epilogue - the compiler's local-buffer
+  cookie, pure epilogue, no store/read delta); store_read_width_diff
+  WIDTH-VERIFIED PASS x3 (15/15, 15/15, 10/10; the single benign-CSE
+  0x4 = the unit-pointer reload CSE); the collision scan 0 actionable
+  (915 owned ranges); the link gate efpatch.dll built; defs/refs
+  60/60, 0 duplicates; CRT/base_game sweeps 0.
+  NEXT: the AI decode continues smallest-first (canAttackUnit 447B,
+  order 409B, evasiveMoveTo 656B, intelligentEvasiveMoveTo 708B,
+  processIdle_search 1060B - the param semantics banked above, the
+  patrol/resume machine, restorePatrolInformation inside,
+  runAwayFromAttackers 1233B, update 2249B, processMisc 3119B,
+  processNotify 5456B), the dump re-run owed on the rebuilt DLL, the
+  A1-A8 in-game validation.
+
+
+SESSION ADDENDUM 2 (2026-12-05, the A9 batch - the regen + the enum/
+switch corrections applied):
+
+- THE AI BATCH A9 WRITTEN (owner-approved 2026-12-05, with the
+  corrections: the enums applied - RGE_OBJECT_STATE_ACTIVE,
+  RGE_ACTION_TYPE_GATHER/HUNT/BUILD, RGE_UNITAI_ORDER_ENTER, the NEW
+  RGE_UNITAI_ORDER_ATTACK_ROUNDUP = 729, the NEW
+  RGE_PLAYER_ATTRIBUTE_ENABLE_AA_ATTACK_FOR_ATAT = 31; the switches
+  written switch(v) with the group-valued case labels - no arithmetic
+  in the switch expression):
+  order @0x00419BB0 [0x419BB0,0x419D49) (lst :46881-:47069): the
+  object_state > ACTIVE gate -> 0; the queued path (immediate == 0) =
+  the 10-arg addToOrderQueue verbatim forward -> 1; the immediate path:
+  inFront == 1 RE-QUEUES the CURRENT order first (orderType =
+  currentOrderValue, target = currentTargetValue, owner = -1, the
+  position = the current target snapshot, range =
+  desiredTargetDistanceValue, priority = currentOrderPriorityValue,
+  issuer = the unit's id - the resume-after record), then the new
+  order (inFront forced 1); the teardown skipped for 729 and for the
+  ENTER 717 + Gather/Hunt in state 0xF4/0xF7 or Build in 0xF4;
+  otherwise the target save/clear (-1/-1.0f) + stopObject(1); the
+  tail purgeNotifyQueue(0) (the DIRECT call - NOT a vtbl dispatch, the
+  compile-gate catch) + module slot 53 processOrder(orderQueueValue, 0)
+  -> 1.
+  canAttackUnit @0x41C530 [0x41C530,0x41C6EF) (lst :51217-:51448): the
+  cloak gate (the target slot 18 is_invisible(owner id) - the idb slot
+  verified against the 1-arg push; the BINARY extractor was off-by-one
+  in the low region - the idb member list is the authority); the
+  Wild-Animal attacker reject (group 4); the target master 696 reject
+  (UNKNOWN); the target groups 21/28 reject (Command Base/Holocron);
+  the GROUND-TO-AIR BAKE; the AT-AT A-A admits (attributes[31] > 0 &&
+  the unit master id 500/603); the category switch (switch(unitGroup),
+  the group-valued cases: 0 = the structures {6,7,8,10,18}, 1 = the
+  Jedi {50,51}, 2 = {47,53}, 3 = the air {48,62,63,64}, 4 = the AA
+  {9,16,33,40,55}, 5 = the ships/animals {5,11,13,15,37,38,39,52,60},
+  6 = {56}, 7 = {49}, 9 = {43}, 10 = the cannons {32,34,35,36},
+  12 = {58}, 13 = {44}, 15 = {57}, default -1); the air-to-air bake
+  (get_adjusted_target_type_id forces the category 4); the verdict
+  switch: cat 4 = air-only; 3/15 = always; the rest = ground-only;
+  default 0.
+- THE CARGOTRADER BAKE FOUND BY THE COLLISION SCAN (the scan's first
+  real catch post-ownership): cargotrader.cpp:127/128 setHook the
+  canAttackUnit mid-function points 0x41C687/0x41C6AF (inside the two
+  verdict arms). The stubs decode: the AA arm's air set and the
+  ground arms' reject set both extend with the cargo freighter masters
+  {4069, 4778, 5904} (UNCONDITIONAL - no version gate, contrast
+  gbg_is_aircraft_new's DAT v7 gate). BAKED into canAttackUnit_new's
+  two verdict arms; the two setHook sites RETIRED in place
+  (cargotrader.cpp). gbg_is_aircraft_new untouched.
+- THE GROUND-TO-AIR MODULE WRITTEN (owner-approved "baked semantically
+  exactly the same to how air-to-air is baked"): groundtoair.cpp/.h
+  (the airtoair.cpp mirror: load_ids_from_txt + is_id_in_list +
+  efpatch_atexit + initGroundToAir/is_ground_to_air_unit); the
+  vcxproj/.filters entries (the XML DOM pass - the text Replace
+  corrupted the Cyrillic filter names, caught and redone); the TU gate
+  0 errors; the calls: dataload.cpp:142 + dllmain.cpp:431 (next to
+  initAirToAir - the DAT-load re-init point per the owner directive).
+- THE RETIREMENTS (all comment-in-place): legacypatch.cpp:131
+  setHook(0x41C593, 0x7B2170) + :134 writeDword(0x7B21B6); dataload
+  .cpp:135 writeDword(0x7B21B6); airtoair.cpp:39
+  setHook(0x41C658, onAirTarget) (the dead-in-the-replacement hook;
+  get_adjusted_target_type_id STAYS LIVE - consumed by
+  canAttackUnit_new; the naked stub onAirTarget carries a dead-note);
+  cargotrader.cpp:127/128 (see above).
+- THE NEW BINDINGS/AIRTOAIR.H: get_adjusted_target_type_id declared in
+  airtoair.h; UnitAIModule.cpp includes airtoair.h + groundtoair.h.
+- GATES: the per-TU compiles 0 errors x6 touched TUs (the compile gate
+  caught 3 real defects pre-link: purgeNotifyQueue is a DIRECT call
+  not a vtbl dispatch; processOrder needs the explicit-this
+  function-pointer form; the missing airtoair/groundtoair includes);
+  the /Fa walk (the slots: hasActionOfType [eax+696], actionState
+  [eax+448], stopObject [edx+84], processOrder [eax+212],
+  is_invisible [eax+72], attack2 [eax+488], explore [eax+532],
+  module 58 [eax+232], search [edx+32], attackObject [edx+88],
+  position [eax+684], BYTE PTR [esi+401]; the 1.0f/-1.0f literal
+  dwords); store_read_width_diff: canAttackUnit PASS (9/9, 3
+  benign-CSE), order PASS-with-one-documented-SUSPICIOUS 0x48: the
+  FALSE POSITIVE resolved - the emission consumes
+  desiredTargetDistanceValue inside the compiler's movups 16-byte
+  arg-staging block (X/Y/Z/range @+0x3C..+0x48 vectorized) - the
+  script whitelist lacks movups (the tool-defect proposal, the A4
+  precedent); the collision scan 0 actionable AFTER the cargotrader
+  retirements (the scan's first real mid-function catch post-
+  ownership: the two cargotrader hooks, found + baked + retired);
+  the link gate efpatch.dll built; defs/refs 62/62, 0 duplicates;
+  CRT/base_game sweeps 0.
+- THE GAME-FACTS ADDITIONS: master 696 (the unattackable target),
+  masters 500/603 (the AT-AT A-A admits), the action states 0xF4/0xF7
+  (the enter-order teardown-skip states - the extended TRIBE action-
+  state namespace, outside the 0-15 registry), the canAttackUnit
+  attacker-category map (CONFIRMED, the composed tables), the 729
+  attack-roundup teardown-skip semantics.
+- NEXT SESSION (paste as the opening prompt): Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the AI
+  batches A1-A9 shipped (the installer = 62 hooks: +order,
+  +canAttackUnit, +seekAndDestroy, +exploreAndDestroy, +processIdle,
+  +attackRoundupObject since A6); the stopObject desync FIXED (five
+  defects); the ground-to-air + air-to-air + cargotrader patches
+  baked semantically into canAttackUnit_new (groundtoair.cpp new);
+  the two enums added (729/731-region + attributes[31]); ALL GATES
+  GREEN (compile/link/width-diffs/collision/defs-refs). THE QUEUE:
+  the AI decode continues smallest-first (processIdle_search 1060B -
+  the param semantics + the patrol/resume machinery banked, the
+  full body through lst :59101; evasiveMoveTo 656B,
+  intelligentEvasiveMoveTo 708B, runAwayFromAttackers 1233B, order
+  done, canAttackUnit done, update 2249B, processMisc 3119B,
+  processNotify 5456B), the dump re-run owed on the rebuilt DLL,
+  the A1-A9 in-game validation.
+
+
+- THE ORDER_NEW DESYNC FIXED (owner-reported desync 2026-12-05, the
+  static-analysis-first re-walk): ROOT CAUSE = THE JOIN-CONVERGENCE
+  VIOLATION at loc_419D1F. The original: the teardown block (the
+  -1 check at 0x419CF5; the save/clear 0x419CFA-0x419D1C) is followed
+  by stopObject(1) at loc_419D1F, and the == -1 check JUMPS TO
+  loc_419D1F (0x419CF8) - PAST the clear, INTO the stop. stopObject(1)
+  runs on BOTH paths whenever !skipTeardown; the clear alone is
+  target-conditional. The shipped form nested stopObject INSIDE the
+  != -1 branch - a unit with NO current target (currentTargetValue ==
+  -1) never had its current action halted on order issue = THE DESYNC.
+  The width-diff was structurally blind (a call delta, not a store
+  delta); the join inventory had IDENTIFIED loc_419D1F as the 2-inbound
+  join but the C form nested the shared instruction into one arm - THE
+  JOIN-CONVERGENCE RULE now explicitly binds SHARED INSTRUCTIONS at
+  identified joins (not only values produced before them). FIX: the
+  stopObject moved out to the shared position (the emission verified:
+  je $LN12 lands past the clear INTO the single stopObject dispatch;
+  the clear falls through to the same dispatch; the skipTeardown path
+  jumps past both - the /Fa quoted). The other order_new semantics
+  re-verified line-by-line during the re-walk and held (the gate, the
+  queued forward, the re-queue field map incl. the desiredTarget-
+  DistanceValue movups staging, the 729/717 specials, the actionState
+  re-reads, the tail). GATES: the compile 0 errors; the width-diff
+  PASS (the SUSPICIOUS 0x48 = the documented movups false positive);
+  the link gate efpatch.dll built.

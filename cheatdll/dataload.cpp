@@ -6,6 +6,7 @@
 #include "expldroid.h"
 #include "jedimaster.h"
 #include "airtoair.h"
+#include "groundtoair.h"
 #include "jediholo.h"
 #include "terrain.h"
 #include "startupload.h"
@@ -132,13 +133,17 @@ int load_game_data(TRIBE_Game* game, int version)
     snprintf(jedi_holo_path, MAX_PATH, "%sjedi-holo.txt", data_prefix_u.c_str());
 
     writeDword(0x007B2046, (DWORD)jedi_holo_path);
-    writeDword(0x007B21B6, (DWORD)ground_to_air_path);
+    // RETIRED owner-approved 2026-12-05: writeDword(0x007B21B6, (DWORD)ground_to_air_path);
+    // the legacy ground-to-air .patch chunk init is replaced by the semantic
+    // bake in canAttackUnit_new (groundtoair.cpp: load_ids_from_txt +
+    // is_id_in_list); the path feed is orphaned.
 
     initExplDroid(data_prefix, L"expl.txt");
     setJediMasterHooks(data_prefix, L"master.txt", L"padawan.txt");
     initBldgResProdList(data_prefix, L"resgen.txt");
     setConvertHooks(data_prefix, L"unconv.txt");
     initAirToAir(data_prefix, L"air-to-air.txt");
+    initGroundToAir(data_prefix, L"ground-to-air.txt");
     setJediHoloHooks(data_prefix, L"jedi-holo.txt");
     loadTerrainTxt(data_prefix, L"terrain.txt");
 

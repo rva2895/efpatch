@@ -502,7 +502,7 @@ void __thiscall UnitAIModule::notifyGroup(UnitAIModule *this, NotifyEvent *nEven
 void __thiscall UnitAIModule::search(UnitAIModule *this, float x, float y, bool allow_enemy_sighted_notify_flag);
 int __thiscall UnitAIModule::importantWhenDead(UnitAIModule *this, int objectType);
 int __thiscall UnitAIModule::actionRequiresLiveTarget(UnitAIModule *this, int aID);
-int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int);
+int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int excludeStructures);
 void __cdecl nullsub_6(); // idb
 void __thiscall BestUnitToAttackStatistics::update(BestUnitToAttackStatistics *this, RGE_Static_Object *unit, TRIBE_Combat_Object *target, float targetDistance, int targetAttackCategory);
 void __thiscall BestUnitToAttackStatistics::calculateHeuristics(BestUnitToAttackStatistics *this, float *orderHistoryInfluences);
@@ -560,8 +560,8 @@ int __thiscall UnitAIModule::alertMode(UnitAIModule *this);
 int __thiscall UnitAIModule::canMoveToAttack(UnitAIModule *this, int unitID);
 int __thiscall UnitAIModule::processOrder(UnitAIModule *this, OrderEvent *oEvent, int orderNumber);
 int __thiscall UnitAIModule::processNotify(UnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int doSearch, int);
-int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int doSearch, int);
+int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int checkRetryableOrder, int excludeStructures);
+int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 int __thiscall UnitAIModule::processMisc(UnitAIModule *this);
 int __thiscall UnitAIModule::processRetryableOrder(UnitAIModule *this);
 int __thiscall UnitAIModule::addRetargetEntry(UnitAIModule *this, int unitID, unsigned int timeout);
@@ -4974,15 +4974,15 @@ _DWORD *__stdcall sub_5B1B60(int a1, int a2, int a3);
 _DWORD *__stdcall sub_5B1B90(int a1, int a2, int a3);
 TribeHuntedAnimalUnitAIModule *__thiscall TribeHuntedAnimalUnitAIModule::TribeHuntedAnimalUnitAIModule(TribeHuntedAnimalUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __stdcall TribeHuntedAnimalUnitAIModule::processNotify(TribeHuntedAnimalUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int, int);
+int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeElephantUnitAIModule *__thiscall TribeElephantUnitAIModule::TribeElephantUnitAIModule(TribeElephantUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeElephantUnitAIModule::processNotify(TribeElephantUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int, int);
+int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeLionUnitAIModule *__thiscall TribeLionUnitAIModule::TribeLionUnitAIModule(TribeLionUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeLionUnitAIModule::canAttackUnit(TribeLionUnitAIModule *this, RGE_Static_Object *target);
 int __thiscall UnitAIModule::canAttackUnitAtNeutrality(UnitAIModule *this, int oID);
 int __thiscall TribeLionUnitAIModule::processNotify(TribeLionUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int, int);
+int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeCivilianUnitAIModule *__thiscall TribeCivilianUnitAIModule::TribeCivilianUnitAIModule(TribeCivilianUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeCivilianUnitAIModule::importantWhenDead(TribeCivilianUnitAIModule *this, int objectType);
 int __thiscall TribeCivilianUnitAIModule::attackObject(TribeCivilianUnitAIModule *this, int targetID, int unconditional);
@@ -4992,7 +4992,7 @@ int __thiscall TribeCivilianUnitAIModule::retryableOrder(TribeCivilianUnitAIModu
 int __thiscall TribeCivilianUnitAIModule::convertToLOSResourceType(TribeCivilianUnitAIModule *this, int type);
 int __thiscall TribeCivilianUnitAIModule::processNotify(TribeCivilianUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
 int __thiscall TribeCivilianUnitAIModule::shepherdObject(TribeCivilianUnitAIModule *this, int targetID, int unconditional);
-int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int, int);
+int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 int __thiscall TribeCivilianUnitAIModule::runAwayFromAttackers(TribeCivilianUnitAIModule *this, int unconditional, int secondaryUnitID);
 int __thiscall TribeCivilianUnitAIModule::processMisc(TribeCivilianUnitAIModule *this);
 TribeMedicUnitAIModule *__thiscall TribeMedicUnitAIModule::TribeMedicUnitAIModule(TribeMedicUnitAIModule *this, RGE_Static_Object *o, int iQS);
@@ -5000,7 +5000,7 @@ void __thiscall j_UnitAIModule::destructor(UnitAIModule *this);
 int __thiscall TribeMedicUnitAIModule::retryableOrder(TribeMedicUnitAIModule *this, int orderType);
 int __thiscall TribeMedicUnitAIModule::bestUnitToHeal(TribeMedicUnitAIModule *this, int idleHeal, float *allyDistance);
 int __thiscall TribeMedicUnitAIModule::processNotify(TribeMedicUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int, int);
+int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 int __thiscall TribeMedicUnitAIModule::processMisc(TribeMedicUnitAIModule *this);
 TribePriestUnitAIModule *__thiscall TribePriestUnitAIModule::TribePriestUnitAIModule(TribePriestUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribePriestUnitAIModule::attackObject(TribePriestUnitAIModule *this, int targetID, int unconditional);
@@ -5011,7 +5011,7 @@ int __thiscall TribePriestUnitAIModule::canAttackUnitAtNeutrality(TribePriestUni
 int __stdcall TribePriestUnitAIModule::findAlertModeObject(TribePriestUnitAIModule *this);
 int __thiscall TribePriestUnitAIModule::bestUnitToConvert(TribePriestUnitAIModule *this, float *distance);
 int __thiscall TribePriestUnitAIModule::processNotify(TribePriestUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int doSearch, int);
+int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeTradeShipUnitAIModule *__thiscall TribeTradeShipUnitAIModule::TribeTradeShipUnitAIModule(TribeTradeShipUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeTradeShipUnitAIModule::processNotify(TribeTradeShipUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
 TribeTransportShipUnitAIModule *__thiscall TribeTransportShipUnitAIModule::TribeTransportShipUnitAIModule(TribeTransportShipUnitAIModule *this, RGE_Static_Object *o, int iQS);
@@ -5022,15 +5022,15 @@ int __thiscall TribeFishingShipUnitAIModule::importantWhenDead(TribeFishingShipU
 int __thiscall TribeFishingShipUnitAIModule::convertToLOSResourceType(TribeFishingShipUnitAIModule *this, int oType);
 int __thiscall TribeFishingShipUnitAIModule::processNotify(TribeFishingShipUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
 int __thiscall TribeFishingShipUnitAIModule::closestResourceObject(TribeFishingShipUnitAIModule *this, int resourceType, int dropsiteID, int maxWorkers, int *dSlot);
-int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int, int);
+int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeSoldierUnitAIModule *__thiscall TribeSoldierUnitAIModule::TribeSoldierUnitAIModule(TribeSoldierUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeSoldierUnitAIModule::canAttackUnit(TribeSoldierUnitAIModule *this, RGE_Static_Object *unit);
 int __thiscall TribeSoldierUnitAIModule::findAlertModeObject(TribeSoldierUnitAIModule *this);
 int __thiscall TribeSoldierUnitAIModule::processNotify(TribeSoldierUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int, int);
+int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 TribeArtifactUnitAIModule *__thiscall TribeArtifactUnitAIModule::TribeArtifactUnitAIModule(TribeArtifactUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeArtifactUnitAIModule::processNotify(TribeArtifactUnitAIModule *this, NotifyEvent *nEvent, unsigned int uTime);
-int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int, int);
+int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int checkRetryableOrder, int excludeStructures);
 int __thiscall TribeArtifactUnitAIModule::processMisc(TribeArtifactUnitAIModule *this);
 TribeTowerUnitAIModule *__thiscall TribeTowerUnitAIModule::TribeTowerUnitAIModule(TribeTowerUnitAIModule *this, RGE_Static_Object *o, int iQS);
 int __thiscall TribeTowerUnitAIModule::canAttackUnit(TribeTowerUnitAIModule *this, RGE_Static_Object *target);
@@ -44318,7 +44318,7 @@ int dword_7A1C84; // weak
 int UC_Target_Obj; // weak
 int VisibleUnitList_Size[5];
 VISIBLE_UNIT_REC *VisibleUnitList[5];
-RGE_Static_Object **VIS_UNIT_objects;
+RGE_Combat_Object **VIS_UNIT_objects;
 Visible_Unit_Manager *VisibleUnitManager;
 int unified_map_offsets[]; // idb
 int Map_Update_Suppresion; // weak
@@ -66279,7 +66279,7 @@ int __thiscall UnitAIModule::actionRequiresLiveTarget(UnitAIModule *this, int aI
 }
 
 //----- (0041A150) --------------------------------------------------------
-int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int a10)
+int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector referencePosition, float referenceDistance, bool idleCheck, bool checkPathing, int *additionalUnitsToCheck, int numberAdditionalUnitsToCheck, bool canAttackBuildings, bool inAttackWorkState, int excludeStructures)
 {
   double v11; // st7
   int v12; // eax
@@ -66352,7 +66352,7 @@ int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector refere
   int *additionalUnitsToChecka; // [esp+E4h] [ebp+1Ch]
   char canAttackBuildingsa; // [esp+ECh] [ebp+24h]
   int canAttackBuildingsb; // [esp+ECh] [ebp+24h]
-  _BOOL1 v82; // [esp+F4h] [ebp+2Ch]
+  _BOOL1 excludeStructuresa; // [esp+F4h] [ebp+2Ch]
 
   ((void (__thiscall *)(UnitAIModule *, _DWORD, _DWORD, int))this->vfptr->search)(
     this,
@@ -66448,13 +66448,13 @@ int __thiscall UnitAIModule::bestUnitToAttack(UnitAIModule *this, BVector refere
   memset(statistics.mTargets, 0, sizeof(statistics.mTargets));
   statistics.mNumberTargets = 0;
   v20 = this->currentTargetTypeValue;
-  v69 = a10 == 0;
+  v69 = excludeStructures == 0;
   if ( v20 == 6 || (v21 = this->lastTargetTypeValue, v21 == 6) || v20 == 8 || v21 == 8 )
   {
     if ( this->currentOrderValue == 700 )
       v69 = 1;
   }
-  v82 = this->vfptr->canMoveToAttack(this, -1) != 0;
+  excludeStructuresa = this->vfptr->canMoveToAttack(this, -1) != 0;
   v66 = -1;
   v72 = this->objectValue->vfptr->weaponRange(this->objectValue);
   if ( unit2 )
@@ -66820,7 +66820,7 @@ LABEL_90:
                               if ( this->objectValue->vfptr->minimumWeaponRange(this->objectValue) <= targetDistance
                                 && (this->objectValue->vfptr->weaponRange(this->objectValue) >= targetDistance
                                  || this->objectValue->vfptr->maximumSpeed(this->objectValue) != 0.0)
-                                && (v82 || targetDistance <= (double)v72)
+                                && (excludeStructuresa || targetDistance <= (double)v72)
                                 && (referenceDistance <= 0.0 || targetDistance <= (double)referenceDistance)
                                 && v73 >= (double)targetDistance )
                               {
@@ -71423,7 +71423,7 @@ LABEL_87:
         }
         return 2;
       }
-      v71 = ((int (__thiscall *)(UnitAIModule *, _DWORD, _DWORD))this->vfptr->processIdle)(this, 0, 0);
+      v71 = this->vfptr->processIdle(this, 0, 0);
       if ( v71 != 5 )
       {
         if ( v71 != 6 )
@@ -71484,7 +71484,7 @@ LABEL_87:
       v58 = 600;
       if ( v56 == 700 && v9->p1 == 600 )
       {
-        v59 = ((int (__thiscall *)(UnitAIModule *, _DWORD, int))this->vfptr->processIdle)(this, 0, 1);
+        v59 = this->vfptr->processIdle(this, 0, 1);
         if ( v59 == 6 )
           return 13;
         if ( v59 == 5 )
@@ -71586,7 +71586,7 @@ LABEL_314:
       v58 = 600;
       if ( v83 == 700 && nEvent->p1 == 600 )
       {
-        if ( ((int (__thiscall *)(UnitAIModule *, _DWORD, int))this->vfptr->processIdle)(this, 0, 1) != 5 )
+        if ( this->vfptr->processIdle(this, 0, 1) != 5 )
           return 2;
         if ( !this->objectValue->owner->vfptr->computerPlayer(this->objectValue->owner) )
         {
@@ -71993,7 +71993,7 @@ LABEL_329:
 // 420226: conditional instruction was optimized away because of 'eax.4!=FFFFFFFF'
 
 //----- (00420930) --------------------------------------------------------
-int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int doSearch, int a3)
+int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   RGE_Combat_Object *v5; // ecx
   int v6; // eax
@@ -72017,9 +72017,9 @@ int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int doSearch
   float v24; // [esp+28h] [ebp-24h]
   float v25; // [esp+2Ch] [ebp-20h]
   BVector v26; // [esp+40h] [ebp-Ch] BYREF
-  float doSearcha; // [esp+50h] [ebp+4h]
+  float checkRetryableOrdera; // [esp+50h] [ebp+4h]
 
-  if ( doSearch == 1 && this->vfptr->processRetryableOrder(this) == 8 )
+  if ( checkRetryableOrder == 1 && this->vfptr->processRetryableOrder(this) == 8 )
     return 6;
   v5 = this->objectValue;
   if ( !v5->owner->id )
@@ -72057,7 +72057,7 @@ int __thiscall UnitAIModule::processIdle_search(UnitAIModule *this, int doSearch
     return 5;
   }
   v23 = *v5->vfptr->position(v5, &v26);
-  v8 = UnitAIModule::bestUnitToAttack(this, v23, 0.0, 1, 1, 0, 0, 1, 0, a3);
+  v8 = UnitAIModule::bestUnitToAttack(this, v23, 0.0, 1, 1, 0, 0, 1, 0, excludeStructures);
   if ( v8 == -1 )
   {
 LABEL_36:
@@ -72083,9 +72083,9 @@ LABEL_36:
               v20 = this->objectValue;
               v21 = v18->world_x - v20->world_x;
               v22 = v18->world_y - v20->world_y;
-              doSearcha = sqrt(v22 * v22 + v21 * v21);
-              v25 = v20->world_y - v22 / doSearcha * v19;
-              v24 = v20->world_x - v21 / doSearcha * v19;
+              checkRetryableOrdera = sqrt(v22 * v22 + v21 * v21);
+              v25 = v20->world_y - v22 / checkRetryableOrdera * v19;
+              v24 = v20->world_x - v21 / checkRetryableOrdera * v19;
               ((void (__thiscall *)(UnitAIModule *, _DWORD, _DWORD, _DWORD, int))this->vfptr->evasiveMoveTo)(
                 this,
                 LODWORD(v24),
@@ -72171,13 +72171,13 @@ LABEL_36:
 }
 
 //----- (00420D60) --------------------------------------------------------
-int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int doSearch, int a3)
+int __thiscall UnitAIModule::processIdle(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   int v5; // eax
   BVector v6; // [esp-2Ch] [ebp-3Ch]
   char v7[12]; // [esp+4h] [ebp-Ch] BYREF
 
-  if ( doSearch == 1 && this->vfptr->processRetryableOrder(this) == 8 )
+  if ( checkRetryableOrder == 1 && this->vfptr->processRetryableOrder(this) == 8 )
     return 6;
   if ( this->stateValue == 3 )
   {
@@ -72577,7 +72577,7 @@ LABEL_17:
           this->vfptr->attackObject(this, v38, 1);
           return 10;
         }
-        if ( ((int (__thiscall *)(UnitAIModule *, _DWORD, int))this->vfptr->processIdle)(this, 0, 1) == 6 )
+        if ( this->vfptr->processIdle(this, 0, 1) == 6 )
           return 10;
       }
     }
@@ -296964,39 +296964,39 @@ unsigned __int8 __thiscall RGE_Static_Object::gbg_isMilitaryUnit(RGE_Static_Obje
 
   switch ( this->master_obj->object_group )
   {
-    case 0xB:
-    case 0xD:
-    case 0xF:
-    case 0x10:
-    case 0x11:
-    case 0x20:
-    case 0x21:
-    case 0x22:
-    case 0x23:
-    case 0x24:
-    case 0x25:
-    case 0x26:
-    case 0x27:
-    case 0x28:
-    case 0x2B:
-    case 0x2C:
-    case 0x2E:
-    case 0x2F:
-    case 0x30:
-    case 0x31:
-    case 0x32:
-    case 0x33:
-    case 0x34:
-    case 0x35:
-    case 0x36:
-    case 0x37:
-    case 0x38:
-    case 0x39:
-    case 0x3B:
-    case 0x3D:
-    case 0x3E:
-    case 0x3F:
-    case 0x40:
+    case 11:
+    case 13:
+    case 15:
+    case 16:
+    case 17:
+    case 32:
+    case 33:
+    case 34:
+    case 35:
+    case 36:
+    case 37:
+    case 38:
+    case 39:
+    case 40:
+    case 43:
+    case 44:
+    case 46:
+    case 47:
+    case 48:
+    case 49:
+    case 50:
+    case 51:
+    case 52:
+    case 53:
+    case 54:
+    case 55:
+    case 56:
+    case 57:
+    case 59:
+    case 61:
+    case 62:
+    case 63:
+    case 64:
       result = 1;
       break;
     default:
@@ -350209,7 +350209,7 @@ LABEL_83:
         v51 = RGE_Game_World::object((RGE_Game_World *)base_game->world, *v50);
         if ( v51 )
         {
-          v52 = ((double (__thiscall *)(RGE_Static_Object *))v51->vfptr->weaponRange)(v51);
+          v52 = v51->vfptr->weaponRange(v51);
           if ( v52 < *(float *)&referenceMonkID )
             *(float *)&referenceMonkID = v51->vfptr->weaponRange(v51);
         }
@@ -374146,7 +374146,7 @@ LABEL_24:
 // 5B1EC5: variable 'v3' is possibly undefined
 
 //----- (005B2020) --------------------------------------------------------
-int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int a2, int a3)
+int __thiscall TribeHuntedAnimalUnitAIModule::processIdle(TribeHuntedAnimalUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   RGE_Combat_Object *v4; // eax
   RGE_Combat_Object *v5; // eax
@@ -374378,7 +374378,7 @@ LABEL_21:
 }
 
 //----- (005B2510) --------------------------------------------------------
-int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int a2, int a3)
+int __thiscall TribeElephantUnitAIModule::processIdle(TribeElephantUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   RGE_Combat_Object *v4; // ecx
   double v5; // st7
@@ -374553,7 +374553,7 @@ int __thiscall TribeLionUnitAIModule::processNotify(TribeLionUnitAIModule *this,
 }
 
 //----- (005B2A10) --------------------------------------------------------
-int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int a2, int a3)
+int __thiscall TribeLionUnitAIModule::processIdle(TribeLionUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   unsigned int v4; // ebx
   int v5; // edi
@@ -375413,7 +375413,7 @@ int __thiscall TribeCivilianUnitAIModule::shepherdObject(TribeCivilianUnitAIModu
 }
 
 //----- (005B3DC0) --------------------------------------------------------
-int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int a2, int a3)
+int __thiscall UnitAIModule::processIdle_do_nothing(UnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   return 5;
 }
@@ -375639,7 +375639,7 @@ LABEL_11:
 }
 
 //----- (005B43E0) --------------------------------------------------------
-int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int a2, int a3)
+int __thiscall TribeMedicUnitAIModule::processIdle(TribeMedicUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   TribeMedicUnitAIModuleVtbl *v4; // eax
   int v5; // eax
@@ -376263,7 +376263,7 @@ LABEL_13:
 // 5B51EB: variable 'v26' is possibly undefined
 
 //----- (005B53A0) --------------------------------------------------------
-int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int doSearch, int a3)
+int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   RGE_Combat_Object *v4; // eax
   _BOOL1 v6; // zf
@@ -376281,7 +376281,7 @@ int __thiscall TribePriestUnitAIModule::processIdle(TribePriestUnitAIModule *thi
   v6 = this->objectValue->owner->vfptr->computerPlayer(this->objectValue->owner) == 0;
   v7 = this->vfptr;
   if ( v6 )
-    return v7->processIdle_search(this, doSearch, a3);
+    return v7->processIdle_search(this, checkRetryableOrder, excludeStructures);
   if ( v7->processRetryableOrder(this) == 8 )
     return 6;
   v8 = this->vfptr->bestUnitToConvert(this, 0);
@@ -377157,7 +377157,7 @@ LABEL_37:
 // 5B66F0: using guessed type char var_190[400];
 
 //----- (005B6A20) --------------------------------------------------------
-int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int a2, int a3)
+int __thiscall TribeFishingShipUnitAIModule::processIdle(TribeTradeShipUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   int v4; // eax
   RGE_Static_Object *v5; // edi
@@ -377564,9 +377564,9 @@ int __thiscall TribeSoldierUnitAIModule::processNotify(TribeSoldierUnitAIModule 
 // 5B72CA: variable 'v20' is possibly undefined
 
 //----- (005B7440) --------------------------------------------------------
-int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int a2, int a3)
+int __thiscall TribeSoldierUnitAIModule::processIdle(TribeSoldierUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
-  return this->vfptr->processIdle_search(this, a2, a3);
+  return this->vfptr->processIdle_search(this, checkRetryableOrder, excludeStructures);
 }
 
 //----- (005B7460) --------------------------------------------------------
@@ -377755,7 +377755,7 @@ LABEL_29:
 // 5B7705: conditional instruction was optimized away because of 'eax.4!=FFFFFFFF'
 
 //----- (005B7940) --------------------------------------------------------
-int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int a2, int a3)
+int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule *this, int checkRetryableOrder, int excludeStructures)
 {
   int v4; // eax
   RGE_Static_Object *v5; // eax
@@ -377781,7 +377781,7 @@ int __thiscall TribeArtifactUnitAIModule::processIdle(TribeArtifactUnitAIModule 
 //----- (005B79A0) --------------------------------------------------------
 int __thiscall TribeArtifactUnitAIModule::processMisc(TribeArtifactUnitAIModule *this)
 {
-  if ( ((int (__thiscall *)(TribeArtifactUnitAIModule *, int, int))this->vfptr->processIdle)(this, 1, 1) != 6 )
+  if ( this->vfptr->processIdle(this, 1, 1) != 6 )
     return 9;
   UnitAIModule::removeCurrentTarget((UnitAIModule *)this);
   this->vfptr->stopObject(this, 1);
@@ -448151,11 +448151,11 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
   VISIBLE_UNIT_REC *v17; // eax
   int v18; // edx
   _BOOL1 v19; // cc
-  int v20; // ecx
-  int v21; // eax
+  RGE_Combat_Object *v20; // ecx
+  VISIBLE_UNIT_REC *v21; // eax
   VISIBLE_UNIT_REC *v22; // eax
   VISIBLE_UNIT_REC *v23; // edx
-  int v24; // edx
+  RGE_Combat_Object *v24; // edx
   int v25; // [esp+10h] [ebp-10h]
   int v26; // [esp+14h] [ebp-Ch]
   VISIBLE_UNIT_REC *v27; // [esp+18h] [ebp-8h]
@@ -448199,9 +448199,9 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
               {
                 do
                 {
-                  v20 = *(_DWORD *)(VIS_UNIT_objects + 4 * v17->object_id);
+                  v20 = VIS_UNIT_objects[v17->object_id];
                   if ( v20 )
-                    *(VISIBLE_UNIT_REC **)((char *)ObjectPtrs + v25 + v20) = v17;
+                    *(RGE_Combat_ObjectVtbl **)((char *)&v20->vfptr + (_DWORD)ObjectPtrs + v25) = (RGE_Combat_ObjectVtbl *)v17;
                   ++v18;
                   ++v17;
                 }
@@ -448212,14 +448212,14 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
               v10 = PriorUnifiedMapa;
               v12 = ObjectPtrs;
             }
-            v21 = (int)&v13->unit_list[v13->used];
-            *(_DWORD *)v21 = Object_Id;
-            *(_BYTE *)(v21 + 5) = player_id;
-            *(_BYTE *)(v21 + 6) = Xpos;
-            *(_BYTE *)(v21 + 7) = Ypos;
-            *(_BYTE *)(v21 + 4) = Radius;
+            v21 = &v13->unit_list[v13->used];
+            v21->object_id = Object_Id;
+            v21->player = player_id;
+            v21->pos_x = Xpos;
+            v21->pos_y = Ypos;
+            v21->distance = Radius;
             ++v13->used;
-            *v12 = (VISIBLE_UNIT_REC *)v21;
+            *v12 = v21;
           }
           else
           {
@@ -448229,9 +448229,9 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
             {
               v22->object_id = v23->object_id;
               *(_DWORD *)&v22->distance = *(_DWORD *)&v23->distance;
-              v24 = *(_DWORD *)(VIS_UNIT_objects + 4 * v22->object_id);
+              v24 = VIS_UNIT_objects[v22->object_id];
               if ( v24 )
-                *(VISIBLE_UNIT_REC **)((char *)v12 + v25 + v24) = v22;
+                *(RGE_Combat_ObjectVtbl **)((char *)&v24->vfptr + (_DWORD)v12 + v25) = (RGE_Combat_ObjectVtbl *)v22;
             }
             v10 = PriorUnifiedMapa;
             *v12 = 0;
@@ -448250,7 +448250,6 @@ void __thiscall Visible_Unit_Manager::Update_Unit_Info(Visible_Unit_Manager *thi
     }
   }
 }
-// 7A1CB4: using guessed type int VIS_UNIT_objectsValue;
 
 //----- (00614A00) --------------------------------------------------------
 int __thiscall Visible_Unit_Manager::GetVisibleUnits(Visible_Unit_Manager *this, int Xpos, int Ypos, int LOS, int player, int *DesiredTypes, int DesiredCount, int *PlayerListMap)
@@ -448593,7 +448592,7 @@ void __thiscall Visible_Resource_Manager::Process_New_Tiles(Visible_Resource_Man
 //----- (00614F10) --------------------------------------------------------
 void __thiscall Visible_Resource_Manager::AddResource(Visible_Resource_Manager *this, int Obj_Id, int ObjGroup)
 {
-  RGE_Static_Object *v4; // edi
+  RGE_Combat_Object *v4; // edi
   int v6; // eax
   VISIBLE_RESOURCE_REC *v7; // esi
   __int64 v8; // rax
@@ -453492,7 +453491,7 @@ RGE_Game_World *__thiscall RGE_Game_World::RGE_Game_World(RGE_Game_World *this)
   this->negativeObjectsValue = (RGE_Static_Object **)operator_new(4 * this->maxNumberNegativeObjectsValue);
   for ( j = 0; j < this->maxNumberNegativeObjectsValue; this->negativeObjectsValue[j - 1] = 0 )
     ++j;
-  VIS_UNIT_objects = this->objectsValue;
+  VIS_UNIT_objects = (RGE_Combat_Object **)this->objectsValue;
   this->sound_num = 0;
   this->sounds = 0;
   this->sprite_num = 0;
@@ -461067,7 +461066,7 @@ int __thiscall RGE_Game_World::addObject(RGE_Game_World *this, RGE_Static_Object
     operator_delete(this->objectsValue);
     v2 = newObject;
     this->objectsValue = v8;
-    VIS_UNIT_objects = v8;
+    VIS_UNIT_objects = (RGE_Combat_Object **)v8;
     this->maxNumberObjectsValue = v6;
 LABEL_11:
     v10 = &this->objectsValue[v2->id];

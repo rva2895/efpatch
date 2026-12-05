@@ -127,6 +127,7 @@ enum RGE_UNITAI_ORDER
     RGE_UNITAI_ORDER_TRADE              = 715,  // = TRADE 615 + 100
     RGE_UNITAI_ORDER_ENTER              = 717,  // = ENTER 617 + 100
     RGE_UNITAI_ORDER_REPAIR             = 718,  // = REPAIR 618 + 100
+    RGE_UNITAI_ORDER_ATTACK_ROUNDUP     = 729,  // = ATTACK_ROUNDUP 629 + 100 (the +100 rule; the consumer = order_new's teardown-skip gate, asm cmp ebx,2D9h)
     RGE_UNITAI_ORDER_CONTROL            = 731,  // = CONTROL 631 + 100 (derived by the same +100 rule; the consumer = TRIBE_Combat_Object__setUnitAIAction_new, asm mov ebx,277h)
     RGE_UNITAI_ORDER_SHEPHERD           = 732,  // = SHEPHERD 632 + 100 (derived; the consumer = setUnitAIAction_new, asm mov ebp,2DCh)
     RGE_UNITAI_ORDER_RESTORE_PATROL     = 733,  // = RESTORE_PATROL 633 + 100 (the +100 pair; set with its action as a pair by UnitAIModule__restorePatrolInformation, asm 0x4221E5 mov dword ptr [esi+28h],2DDh; the stopObject soft-stop set member - asm cmp ecx,2DDh)
@@ -143,6 +144,7 @@ enum RGE_PLAYER_ATTRIBUTE
     RGE_PLAYER_ATTRIBUTE_SHIELD_RECHARGE_INTERVAL = 25,  // Shield Recharge Interval (the shield pair tick interval)
     RGE_PLAYER_ATTRIBUTE_SHIELD_DROP_OFF_TIME     = 26,  // Drop-off Time of Shields (the drop-off tick amount)
     RGE_PLAYER_ATTRIBUTE_ENABLE_BUILDING_CONVERSION = 28,// Enable Building Conversion (the actionTypeIfOrdered gate)
+    RGE_PLAYER_ATTRIBUTE_ENABLE_AA_ATTACK_FOR_ATAT = 31, // Enable A-A Attack for AT-AT (the canAttackUnit_new consumer, asm fld dword ptr [eax+7Ch] at 0x41C5BD)
     RGE_PLAYER_ATTRIBUTE_FARM_FOOD_AMOUNT         = 36,  // Farm Food Amount (the Make Work timer source for the Berry Storage tasks)
     RGE_PLAYER_ATTRIBUTE_CIVILIAN_POPULATION      = 37,  // Civilian Population (the TRIBE_Combat destructor decrement)
     RGE_PLAYER_ATTRIBUTE_MILITARY_POPULATION      = 40,  // Military Population (the TRIBE_Combat destructor decrement)

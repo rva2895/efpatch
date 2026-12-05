@@ -124,11 +124,15 @@ void setCargoTraderHooks()
     c_edx[2] = 0x7B;
     writeData(0x00572E72, c_edx, 6);
 
-    setHook((void*)0x0041C687, onTarget_air);
-    setHook((void*)0x0041C6AF, onTarget_ground);
+    // RETIRED owner-approved 2026-12-05: the two canAttackUnit mid-function
+    // hooks are baked into canAttackUnit_new (the freighter masters
+    // {4069, 4778, 5904} join the air set in both verdict arms):
+    // setHook((void*)0x0041C687, onTarget_air);
+    // setHook((void*)0x0041C6AF, onTarget_ground);
 
     setHook((void*)0x005CED83, cargoTrader_1);
     setHook((void*)0x005F901A, cargoTrader_2);
+
 
     // STAYS RETIRED (the conversion ENTRY-FIGHT, 2026-11-28): 0x0054B400 = the
     // RGE_Static_Object::gbg_isAircraft entry E9 (slot 5). The handler computed the

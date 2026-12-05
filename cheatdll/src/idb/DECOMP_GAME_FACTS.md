@@ -598,6 +598,48 @@ conversion.cpp's check_meditation_and_purge tests {7 Work2, 6 Work,
   volume, civ, -1) after the get_3d_sound_info gate. The exact semantics
   (the per-building unload sound assignment) owed.
 
+- **master id 696 (0x2B8) - the unattackable target** — UNKNOWN
+  (decode-derived 2026-12-05): canAttackUnit_new rejects any target
+  whose master id == 696 outright (asm 0x41C56B cmp word ptr
+  [edx+18h],2B8h). Owner designation owed.
+
+- **master ids 500 / 603 - the AT-AT A-A admits** — UNKNOWN per-value
+  (decode-derived 2026-12-05): canAttackUnit_new returns 1 (valid
+  attack candidate) when owner attributes[31] (Enable A-A Attack for
+  AT-AT) > 0 and the ATTACKING unit's master id == 500 or == 603
+  (asm 0x41C5CD-0x41C5DD cmp dx,1F4h/25Bh). Owner designation owed.
+
+- **action states 0xF4 / 0xF7 - the enter-order teardown-skip states**
+  — UNKNOWN per-value (decode-derived 2026-12-05): order_new skips the
+  target-clear + stopObject teardown for an ENTER (717) order when the
+  unit's actionState() (unit vtbl slot 112, u8) is 0xF4 or 0xF7 while
+  holding a Gather/Hunt action, or 0xF4 with a Build action (asm
+  0x419CB7-0x419CF0). Outside the owner-supplied 0-15 RGE_ACTION_STATE
+  registry - the extended TRIBE action-state namespace. Owner
+  designation owed.
+
+- **the canAttackUnit attacker-category map** — CONFIRMED
+  (decode-derived 2026-12-05, the byte_41C72C + jpt_41C5F6 composition,
+  cross-checked against the group registry): the ATTACKER's
+  object_group -> the category -> the verdict. Cat 4 = the AA groups
+  {9 Fortress, 16 AA Destroyer 1, 33 AA Mobile, 40 AA Destroyer 2, 55
+  AA Trooper} -> air-ONLY targets; cat 3 = the air units {48, 62, 63,
+  64} and cat 15 = {57 Fambaa Shield Generator} -> always 1; cats
+  0-2/5-14 = ground-only (the air set {43 Bomber, 48 Fighter, 59 Air
+  Transport, 62 Air Cruiser, 63 Geonosian Warrior, 64 Jedi Starfighter}
+  rejected); -1 (groups 0-4, 12, 14, 17, 19-31, 41, 42, 45, 46, 54,
+  59, 61) -> 0. THE AIR SET extended with the cargo freighter masters
+  {4069, 4778, 5904} by the CARGOTRADER bake (unconditional, no
+  version gate - contrast gbg_is_aircraft_new's DAT v7 gate). The
+  target groups 21 Command Base / 28 Holocron are unattackable
+  outright; the attacker group 4 (Wild Animal) can never attack.
+
+- **the order family teardown-skip order values** — 711 patrol / 733
+  restore-patrol (the stopObject soft-stop set, see the order registry)
+  and 729 attack-roundup (order_new's full-skip: no target-clear, no
+  stopObject - asm 0x419C76 cmp ebx,2D9h) — PARTIAL: 729's semantics =
+  the roundup order (629+100) leaves the current attack untouched.
+
 ## Open вЂ” meanings not yet supplied
 
 (Folded into the registry above; entries there carry the UNKNOWN status.
