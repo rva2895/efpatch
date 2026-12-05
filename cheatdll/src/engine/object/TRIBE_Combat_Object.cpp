@@ -2592,22 +2592,23 @@ unsigned __int8 TRIBE_Combat_Object::volley_attack(float target_x, float target_
     float z = (float)((double)target_z + (double)offset_z);                // asm 0x55C10C-0x55C114
     double x_offset_sum;
     double y_offset_sum;
-    double z_offset_sum;
+    float z_offset_sum;                                                    // BOTH arms land in a FLOAT slot: the divide arm's fstp m32 @0x55C173 rounds; the raw arm's dword mov @0x55C131/0x55C13D bit-copies; the join RELOADS the slot (fld @0x55C1A7) - rule (e) store-round
+    float neg_sn = (float)(-sn);                                           // the var4 slot: fst m32 @0x55C0DE rounds -sin to float, no pop; ONLY the muzzle_x chain reloads it (fld @0x55C177, fmul @0x55C17B); the target-shift x chain (0x55C0DA-0x55C0E2) uses the UNROUNDED x87 -sin (fld st dup) - keep sn there
     if (master->volley_start_spread_adjustment > 0.0f)                     // asm 0x55C118-0x55C129 (test ah,41h; jz -> the divide arm)
     {
-        x_offset_sum = (double)offset_x / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_x;   // asm 0x55C143-0x55C14D (fdiv/fadd)
-        y_offset_sum = (double)offset_y / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_y;   // asm 0x55C153-0x55C15D
-        z_offset_sum = (double)offset_z / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_z;   // asm 0x55C163-0x55C16D; the store @0x55C173
+        x_offset_sum = (double)offset_x / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_x;   // asm 0x55C143-0x55C14D (fdiv/fadd; consumed OFF THE X87 STACK at the join - stays double, NO store-round)
+        y_offset_sum = (double)offset_y / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_y;   // asm 0x55C153-0x55C15D (same x87 class)
+        z_offset_sum = (float)((double)offset_z / (double)master->volley_start_spread_adjustment + (double)master->weapon_offset_z);   // asm 0x55C163-0x55C16D; the fstp m32 @0x55C173 = the intermediate float round
     }
     else
     {
-        x_offset_sum = master->weapon_offset_x;                            // asm 0x55C12B ([ecx+15Ch] = @348)
+        x_offset_sum = master->weapon_offset_x;                            // asm 0x55C12B ([ecx+15Ch] = @348; the raw x87 copy - stays double)
         y_offset_sum = master->weapon_offset_y;                            // asm 0x55C137 ([ecx+160h] = @352)
-        z_offset_sum = master->weapon_offset_z;                            // asm 0x55C131/0x55C13D ([ecx+164h] = @356)
+        z_offset_sum = master->weapon_offset_z;                            // asm 0x55C131/0x55C13D ([ecx+164h] = @356; the dword mov = the bit copy)
     }
-    float muzzle_x = (float)(-sn * x_offset_sum + cs * y_offset_sum + (double)this->world_x);   // asm 0x55C177-0x55C186 (+@72)
-    float muzzle_y = (float)(cs * x_offset_sum + sn * y_offset_sum + (double)this->world_y);    // asm 0x55C18A-0x55C19D (+@76)
-    float muzzle_z = (float)(z_offset_sum + (double)this->world_z);       // asm 0x55C1A7-0x55C1B2 (+@80)
+    float muzzle_x = (float)(neg_sn * x_offset_sum + cs * y_offset_sum + (double)this->world_x);   // asm 0x55C177-0x55C186 (+@72; neg_sn = the float-rounded -sin per the var4 slot reload)
+    float muzzle_y = (float)(cs * x_offset_sum + sn * y_offset_sum + (double)this->world_y);    // asm 0x55C18A-0x55C19D (+@76; cs/sn = the UNROUNDED x87 values - fxch/fmul off the stack, no reload)
+    float muzzle_z = (float)((double)z_offset_sum + (double)this->world_z);       // asm 0x55C1A7-0x55C1B2 (+@80; the fld m32 @0x55C1A7 reloads the ROUNDED z_offset_sum)
     double in_range = sqrt((double)master->radius_x * (double)master->radius_x                  // asm 0x55C1B6-0x55C1C6 (rx^2+ry^2, fsqrt)
         + (double)master->radius_y * (double)master->radius_y)
         + (double)master->weapon_range + 6.0;                              // asm 0x55C1CC (+@324) / 0x55C1DA (+flt_659F3C = 6.0f); the store @0x55C1E0

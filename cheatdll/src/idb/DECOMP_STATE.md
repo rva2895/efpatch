@@ -11368,3 +11368,155 @@ the collision-scan dupe-check refinement (the duplicate-setHook case -
 the LINK gate was the BN1 detector). PROTOCOL: the approval gate
 before every write; the state writes concise; the DIAG harness
 owner-requested only; no immediate work - read and get ready."
+
+## SESSION (2026-12-05): THE PRECISION CENSUS + ATTACK4/VOLLEY STORE MODELS + SET_TERRAIN FIX + THE AI SUBSYSTEM OPEN
+
+- THE .C-RELIABILITY RULING ABSORBED: Update_Unit_Info_new's render
+  UNRELIABLE (the owner directive) - all decode work on that function
+  grounds on the .lst/binary only until re-ruled.
+- ROOT-CAUSED + FIXED: Update_Unit_Info_new corruption - the registry
+  access dropped the slot deref (VIS_UNIT_objects[id] transcribed the
+  .c render verbatim; IDA renders globals BY VALUE; ours indexed the
+  .data globals block). FIXED: the binding re-typed RGE_Static_Object***
+  + both sites (*VIS_UNIT_objects)[id]. GATES: all closed. THE LESSON:
+  every .c global access re-derived against the binding's pointer level
+  (the rule landed in DECOMP_TEMPLATE.md).
+- ROOT-CAUSED + FIXED: set_terrain culture-2 switch - the index base
+  0xFFFFFFF9 = -7 (NOT -27; the prior fix's base wrong; the true
+  mapping 7->48 / 8->31 / 27->53 (the GUNGAN bake) / 29->30 / else
+  keep; byte_557EB8 raw-verified). Tables 23/23 + jpt 5/5. LESSON:
+  the 0xFFFFFF immediates decode by the two's-complement value.
+- ROOT-CAUSED + FIXED: attack4 527 notify - (1) the caller/recipient
+  swapped (the caller = the ATTACKER this->id, the recipient =
+  target->id); (2) p3 = the target master's __int16 hp @+0x32
+  (idb_types.h:1250 - NOT object_group; the census pin omitted the
+  type and the runtime float was the wrong borrow). The 527 game-facts
+  row corrected.
+- THE PRECISION CENSUS (owner-directed): 48 TUs /Fa-scanned, the
+  ss-chain hazard analyzer (v3: the arithmetic-only ss tagging; the
+  movss loads and the deliberate casts excluded) -> 32 functions.
+- THE FILE-WIDE PRECISE SWEEP (20 TUs): kills the /fp:fast transform
+  class (the reciprocal folds, the contractions, the literal folding);
+  INERT for the float-arithmetic class (the C float semantics wall -
+  rule (j) = the explicit casts is the only mechanism). THE WORK2
+  ORPHAN-POP fixed (the TC10-era loss; the TRIBE_Combat tail compiled
+  precise silently since 12-01 - now deliberate via the file-wide
+  bracket).
+- T1 CLOSED (the trunc tier): 20 trunc sites widened in 6 functions -
+  RMS check_placement phase-6 +-8.0 (4), RGE area_attack +-range (4),
+  TMBO check_placement +-8.0 (4), next_to_drop_off_terrain
+  +-radius-2.0 (4, the associativity trap: (a-b)-2.0 computed a-b in
+  float first), the Building dtor raze-rect +-radius-0.01 (4). THE
+  STORE-RELOAD CLASS verified faithful (the RMS scan bounds x4,
+  firstTileAlongLine x2, higher_than_target x2 - the float locals
+  stay, NO cast - the widening there would have created a divergence).
+- T2 TRACED: all remaining cmp flags = the safe classes (the
+  float-local compares via the collapse theorem; the field-reload CSE;
+  the direct loads) - no widening ("only when necessary" honored).
+- THE PROTOCOL AMENDMENTS LANDED (DECOMP_TEMPLATE.md): (1) the
+  .c-global transcription = the pointer-level re-derivation; (2) the
+  base-identity/load-chain check (the /Fa census: the holder load ->
+  the deref load(s) -> the scaled index); (3) the presentation
+  checklist (the full code + the quoted scan + the compile status
+  before any write).
+- THE AI SUBSYSTEM RATIFIED: src/engine/ai/ - UnitAIModule.cpp batch
+  A1 (13 micro hooks: the getters/setters/the trivial overrides,
+  currentAction 0x5F4D70 .. setCurrentAction 0x419210) + install_ai +
+  the install_engine/vcxproj wiring. WRITTEN + GATED (compile 0/0,
+  Rebuild 0 errors, scan exit 0). In-game owed. THE FAMILY CENSUS:
+  base 98 exports + 14 derived classes (Tribe*UnitAIModule, ctor range
+  0x5B1BC0-0x5B8710); the decode continues smallest-first.
+- ROOT-CAUSED + FIXED: TRIBE_Combat_Object::set_terrain reported
+  desyncing (the culture-2 case) - VERIFIED the switch statement per
+  the owner directive: the tables byte-identical, the arms correct.
+- DESYNC: volley_attack store model - the owner's checksum dump caught
+  the volley divergence worsening after the first "fix". THE FULL .lst
+  WALK EXPOSED: the ORIGINAL'S X87 STACK SCHEDULING CANNOT BE
+  HAND-TRACED RELIABLY (the branch join leaves the per-path-deep
+  stacks; fxch st(3) consumes the path-dependent slots; the hand
+  traces flip-flopped across passes = the proof). THE VOLLEY ATTACK
+  REVERTED TO HEAD (the tested baseline - the dumps show it diverging
+  less). THE X87 SLOT-TRACKER SCRIPT BUILT
+  (temp\opencode\x87_tracker.ps1 - the symbolic stack walk; the fst
+  no-pop fix applied) BUT THE RUN HAS AN INTERNAL DEPTH/CONTENT DESYNC
+  TO DEBUG (the d-vs-values mismatch after the fst - the ArrayList
+  handling suspected). THE NEXT SESSION: the tracker debug -> the
+  two-path run (the adj>0 / the adj<=0; the paths leave different x87
+  depths at the join) -> the store-model table -> the volley re-fix on
+  the evidence. THE ATTACK4 MUZZLE FIX UNAFFECTED (the final-round-only
+  chains, the simple store model).
+- THE BUILD: efpatch.dll - A1 + the ai wiring + the attack4 fixes + the
+  set_terrain fix + the pragma sweep + the volley revert. Rebuild
+  0 errors; the scan exit 0. IN-GAME: the culture-2 set_terrain, the
+  AI replay, the checksum dumps re-run owed on the current build.
+
+NEXT SESSION (paste as the opening prompt): "Read DECOMP_STATE.md,
+DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: volley_attack
+REVERTED to HEAD (the owner's dumps: the store-model 'fix' diverged
+worse - the x87 stack scheduling through the spread-branch join is
+beyond hand-trace; the arm-swap flip was real and is fixed; the
+reverted HEAD form = the tested baseline). THE X87 SLOT-TRACKER BUILT
+(temp\opencode\x87_tracker.ps1): the symbolic stack walk with the
+value provenance; the fst no-pop fixed; THE RUN HAS AN INTERNAL
+DEPTH/CONTENT DESYNC TO DEBUG (d=2 with 3 stack values after fst -
+the ArrayList handling suspected) - DEBUG IT FIRST. THEN THE TWO-PATH
+RUN: the adj>0 path (skip the raw arm 55C12B-55C141) and the adj<=0
+path (skip the divide arm 55C143-55C173) - the paths leave different
+x87 depths at the join; the tracker models each path linearly. THE
+DELIVERABLE: the store-model table per path -> the volley re-fix on
+the tracker evidence -> the dump re-run. ALSO QUEUED: T2's cmp-tier
+trace (TRIBE update 10, teleport 7, resolveCollisions 4, TMBO cp 4 -
+the per-site traces), the A1 in-game validation, the state entries
+(the session 2026-12-05 block) pending approval, the attack4 muzzle
+fix UNAFFECTED (the final-round-only chains). PROTOCOL: the approval
+gate before every write; the tracker = the instrument (the hand-trace
+of the x87 scheduling is DISPROVEN - do not hand-trace); the state
+writes concise."
+
+## Session 2026-12-05
+
+- X87 TRACKER DEBUGGED + THE VOLLEY RE-FIX SHIPPED (owner-approved
+  2026-12-05): the tracker's "depth/content desync" = NOT the ArrayList
+  (the probe: d= and the content print from the same list in one
+  iteration - structurally impossible; the indexer-set-at-Count throws,
+  never appends). ROOT CAUSES: (1) the handlers read the $Matches
+  automatic variable, which [regex]::Match NEVER populates (only the
+  -match operator does) - every handler consumed the line-29 filter
+  guard's captures (the mnemonic in group 1, $null in group 2) = the
+  [int]'fxch' errors, the st(k)->st(0) pairings, the empty operands;
+  (2) the dword ptr render intolerance silently dropped the no-prefix
+  'fld [mem]' and the 'fadd dword ptr [mem]' classes. THE INSTRUMENT
+  v2.2 (temp\opencode\x87_tracker.ps1): $m.Groups everywhere + the
+  render tolerance + the fst/fstp st(k) destination write + the
+  UNHANDLED note (a filtered-in line cannot advance the model
+  silently). THE TWO-PATH RUN: both paths join 55C177 at x87 depth 4
+  with the path-dependent CONTENT [y_sum, x_sum, sin, cos]; the sums
+  are consumed OFF THE X87 STACK (53-bit, never store-rounded) and die
+  at the fstp st pair @55C1A3/55C1A5; the -sin factor via the FLOAT
+  var4 slot (fst @55C0DE / fld @55C177); z_offset_sum via the FLOAT
+  slot (fstp @55C173 divide / mov @55C13D raw / fld @55C1A7 reload).
+  THE RE-FIX (TRIBE_Combat_Object.cpp volley_attack_new, rule (e) x2
+  on the tested baseline): z_offset_sum double->float with the
+  (float) round at the divide arm; neg_sn = (float)(-sn) for the
+  muzzle_x term ONLY (the target-shift x chain keeps the unrounded
+  sn - the original is asymmetric). All other HEAD semantics verified
+  faithful (the x/y sums double, muzzle_y doubles, in_range
+  double->float at the call - the init_missile2 param IS float).
+  GATES: the sln build 0 errors (efpatch.dll 838,656); the /Fa keyed
+  checks x3 PASS (neg_sn = cvtsd2ss + the slot reload + cvtps2pd
+  widen before mulsd = the fst/fld/fmul chain; the z round =
+  cvtpd2ps xmm6 in the divide arm with xmm6 = the movss float woz on
+  the raw arm - the two-arm float slot folded into one register;
+  the muzzle_z chain consumes cvtps2pd xmm6 = the ROUNDED value; the
+  gate jcc unchanged comiss/jbe); the HEAD-vs-new emission diff =
+  zero unaccounted deltas (HEAD PROVEN divergent: mulsd on the
+  UNROUNDED sn double + addsd on the UNROUNDED z register double);
+  store_read_width_diff WIDTH-VERIFIED PASS - DIFF 2 (head vs new)
+  critical=0 suspicious=0 benign-CSE=0 (the field-access multiset
+  byte-identical; the roundings are register-internal). THE DUMP
+  RE-RUN owed on the rebuilt DLL (the owner-side checksum dumps).
+  Instrument note: the /Fa gate compiles used the 14.16 cl with a
+  freshly built PCH (the tree PCH carries a foreign compiler stamp -
+  C1853); both diff sides share the command - the delta diff stays
+  valid.
