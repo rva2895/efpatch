@@ -886,11 +886,16 @@ void setMiscBugfixHooks(int ver)
         //setHook((void*)0x0055D410, useSameZoneDropsite_new);
 
         //exclude rs fort annex power droid
-        // STAYS RETIRED (the conversion ENTRY-FIGHT, 2026-11-28): 0x0054B4E0 =
-    // the RGE_Static_Object::gbg_isMilitaryUnit entry E9 (slot 8). The
-    // handler was install-order-dead since inception (setMiscBugfixHooks at
-    // dllmain:203 < install_engine at :765 - the S1 replacement owned the
-    // entry; the handler's group switch = the same predicate).
+        // BAKED 2026-12-05 (owner-directed): the handler's group-61 gate
+        // (current_loaded_version < 8 || id != 4798) is now inside the owned
+        // RGE_Static_Object::gbg_isMilitaryUnit member body
+        // (src/engine/object/RGE_Static_Object.cpp). The earlier retirement
+        // claim "the handler's group switch = the same predicate" was WRONG -
+        // the vanilla (and the owned body until the bake) returns 1 for
+        // group 61 unconditionally, so the exclusion was dead since the
+        // Static conversion owned the entry. STAYS RETIRED (the entry-fight
+        // class - re-enabling would overwrite the owned E9).
+        //setHook((void*)0x0054B4E0, RGE_Static_Object__gbg_isMilitaryUnit_new);
 
         //artillery and bomber building targeting
         setHook((void*)0x0041AAFE, targeting_classes_sort_buildings);

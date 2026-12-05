@@ -88,7 +88,10 @@ extern void __stdcall los_read_save2(UNIT_LOS_DATA** los_data, int infile);
 //      masters_hooks fires only via the load_ids_from_txt callback)
 //   casts.cpp:872 writeData 0x0054B315/0x0054B638 ctor/ctor_read  interior - GATED (applied)
 //   cargotrader.cpp:133 0x0054B400 gbg_isAircraft                    ENTRY - stays retired (the install-order-dead handler; the air-set parity verified)
-//   miscbugfix.cpp:872 0x0054B4E0 gbg_isMilitaryUnit                 ENTRY - stays retired (the install-order-dead handler)
+//   miscbugfix.cpp:888 0x0054B4E0 gbg_isMilitaryUnit                 ENTRY - BAKED 2026-12-05 into the member body
+//     (the group-61/ id-4798 fort annex power droid exclusion; the old
+//      "the same predicate" retirement claim was wrong - the vanilla's 61
+//      was unconditional and the owned body had reproduced it verbatim)
 //   mapsize.cpp (the disp32 sites)                                  MAP_SIZE - live in both legs
 //   THE APPLIED GATES (2026-11-28): the 15 interior sites = the gated
 //   un-retires in los.cpp (11), casts.cpp (stealth1 + the 2 writeData), and
@@ -1395,14 +1398,21 @@ void RGE_Static_Object::add_overlay_sprite(
 // 46-57, 59, 61-64 -> 1 (the asm case enumeration; 41/42 -> 1 is the
 // vanilla's own answer). THE SWITCH-TABLE BYTE COMPARISON at the gate
 // (the emitted DB vs byte_54B50C).
+// THE BAKE (owner-directed 2026-12-05, the miscbugfix.cpp:888 patch's
+// verbatim adoption - the entry hook retired with the conversion, and the
+// old "the same predicate" retirement claim was wrong): group 61 (Power
+// Droid) is the vanilla's unconditional 1; the patch excludes the RS fort
+// annex power droid (master id 4798) at DAT v8+.
 unsigned __int8 RGE_Static_Object::gbg_isMilitaryUnit()
 {
     switch (this->master_obj->object_group) {                         // asm movsx eax, word ptr [eax+1Eh]; add eax, 0FFFFFFF5h
     case 11: case 13: case 15: case 16: case 17:                       // jpt_54B4F7 -> loc_54B4FE
     case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40:
     case 43: case 44: case 46: case 47: case 48: case 49: case 50: case 51: case 52:
-    case 53: case 54: case 55: case 56: case 57: case 59: case 61: case 62: case 63: case 64:
+    case 53: case 54: case 55: case 56: case 57: case 59: case 62: case 63: case 64:
         return 1;                                                      // asm mov al, 1
+    case 61:                                                           // the baked patch (miscbugfix.cpp:888, verbatim): military unless the RS fort annex power droid (id 4798) at DAT v8+
+        return current_loaded_version < 8 || this->master_obj->id != 4798;
     default:
         return 0;                                                      // asm xor al, al
     }
