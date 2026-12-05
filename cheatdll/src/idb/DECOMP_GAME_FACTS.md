@@ -210,14 +210,20 @@ action names:
 | 705 | explore order |
 | 709 | gather order |
 | 710 | move order |
+| 711 | patrol order (the stopObject soft-stop set member, asm cmp ecx,2C7h; the RGE_Action_Move_To re-path gate consumer) |
 | 713 | hunt order |
 | 714 | transport order |
 | 715 | trade order |
 | 717 | enter order |
 | 718 | repair order |
+| 731 | control order (the setUnitAIAction consumer, asm mov ebx,277h) |
+| 732 | shepherd order (the setUnitAIAction consumer, asm mov ebp,2DCh) |
+| 733 | restore-patrol order (= RESTORE_PATROL 633 + 100; set WITH its action as a pair by UnitAIModule__restorePatrolInformation, asm 0x4221E5 mov [esi+28h],2DDh / 0x4221EC mov [esi+30h],279h; the stopObject soft-stop set member, asm cmp ecx,2DDh — NOT 731; the restorePatrolInformation body runs the same idle re-roll + secondaryTimer clamp as the stopObject soft path, asm 0x42220D-0x422254) |
 
 Enums: RGE_ACTION_TYPE / RGE_UNITAI_ACTION / RGE_UNITAI_ORDER in
 src/engine/object/RGE_Action_Types.h (the RGE_MASTER_TYPE precedent).
+Action 633 = RESTORE_PATROL (decode-derived 2026-12-05, the
+restorePatrolInformation pair store; added to RGE_UNITAI_ACTION).
 
 Re-verify hint: game semantics, not layout вЂ” do not rot with
 idb_types.h regenerations. The FIELD (name/type/offset @+24) re-verifies

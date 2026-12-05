@@ -101,6 +101,7 @@ enum RGE_UNITAI_ACTION
     RGE_UNITAI_ACTION_SCOUT             = 630,  // scout
     RGE_UNITAI_ACTION_CONTROL           = 631,  // control
     RGE_UNITAI_ACTION_SHEPHERD          = 632,  // shepherd
+    RGE_UNITAI_ACTION_RESTORE_PATROL    = 633,  // the patrol-restore action (the +100 pair order = 733; set with its order as a pair by UnitAIModule__restorePatrolInformation, asm 0x4221EC mov dword ptr [esi+30h],279h)
     RGE_UNITAI_ACTION_RELEASED          = 699,  // released
 };
 
@@ -128,6 +129,7 @@ enum RGE_UNITAI_ORDER
     RGE_UNITAI_ORDER_REPAIR             = 718,  // = REPAIR 618 + 100
     RGE_UNITAI_ORDER_CONTROL            = 731,  // = CONTROL 631 + 100 (derived by the same +100 rule; the consumer = TRIBE_Combat_Object__setUnitAIAction_new, asm mov ebx,277h)
     RGE_UNITAI_ORDER_SHEPHERD           = 732,  // = SHEPHERD 632 + 100 (derived; the consumer = setUnitAIAction_new, asm mov ebp,2DCh)
+    RGE_UNITAI_ORDER_RESTORE_PATROL     = 733,  // = RESTORE_PATROL 633 + 100 (the +100 pair; set with its action as a pair by UnitAIModule__restorePatrolInformation, asm 0x4221E5 mov dword ptr [esi+28h],2DDh; the stopObject soft-stop set member - asm cmp ecx,2DDh)
 };
 
 // RGE_Player::attributes (float* @+0xAC = 172; [index] = +4*index). The

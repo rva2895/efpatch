@@ -165,9 +165,14 @@ if ($LstStart -gt 0 -and $LstEnd -gt 0) {
 
 # ---- the /Fa listings: extract the PROC ranges ----
 function Get-ProcRange([string[]]$lines, [string]$procName) {
+    # the mangled-PROC line only: starts with '?', contains the name, and
+    # the PROC token as a WORD (the case-SENSITIVE anchor - the pre-fix
+    # unanchored form matched the PUBLIC lines of the proc-named functions
+    # (processRetryableOrder etc.) and landed on the wrong range)
+    $procRe = [regex]('^\?' + [regex]::Escape($procName) + '.*\bPROC\b')
     $s = -1; $e = -1
     for ($i = 0; $i -lt $lines.Length; $i++) {
-        if ($s -lt 0 -and $lines[$i] -match [regex]::Escape($procName) -and $lines[$i] -match 'PROC') { $s = $i }
+        if ($s -lt 0 -and $procRe.Match($lines[$i]).Success) { $s = $i }
         elseif ($s -ge 0 -and $lines[$i] -match 'ENDP') { $e = $i; break }
     }
     if ($s -lt 0 -or $e -lt 0) { Write-Error "the PROC '$procName' not found in the listing"; exit 2 }

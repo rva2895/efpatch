@@ -1725,7 +1725,13 @@ void setMapSizeHooks(int ver)
 
     //edit all references to array:
     writeDword(0x41C30E, (DWORD)mapptr);
-    writeDword(0x41E3DA, (DWORD)mapptr);
+    // retired 2026-12-05 (the A2 batch): the disp32 target 0x41E3DA sits inside
+    // the OWNED UnitAIModule::visibleStatus replacement
+    // (src/engine/ai/UnitAIModule.cpp - the entry hook makes this write dead
+    // code). NOT baked per the owner-directed MAP_SIZE rule - the
+    // replacement keeps the original unified_map_offsets base read with the
+    // // MAP_SIZE marker at the access (the update precedent).
+    //writeDword(0x41E3DA, (DWORD)mapptr);
     writeDword(0x420EB0, (DWORD)mapptr);
     // retired 2026-11-24 (owner-approved): NOT baked (owner-directed MAP_SIZE
     // rule) - the update replacement keeps the original unified_map_offsets

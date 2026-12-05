@@ -11559,3 +11559,253 @@ writes concise."
   benign-CSE=0 - DIFF 1's two entries = the pre-existing HEAD classes
   (the object_flags byte-fold + the REGENFIX bake's attributes[212]
   read). The dump re-run owed on the rebuilt DLL.
+- THE AI BATCH A2 SHIPPED (owner-approved 2026-12-05): 17 base-class
+  micro exports written into UnitAIModule.cpp (the 27-57B smallest-first
+  tier): the vector_deleting_destructor thunk, the two notify forwarders
+  (the vfptr slot 6 notifyCommander_2 + the owner-vtbl slot 76 notify -
+  the game-facts owner-notify chain CONFIRMED at the decode; the notify
+  return = the literal 1, the callee's discarded), the importantWhenDead
+  gatherable-group switch {4,5,27,29,30,31,60} (the game-facts
+  registry), the target-block pair (removeCurrentTarget /
+  setCurrentTarget2 - the lastTarget mirror), the two linear scans, the
+  two rand-timer rolls (the clamp 1000 = 3E8h; the t*3>>2 +
+  rand()%(t>>1) forms), stateName (the 4-case table:
+  Aggressive/Defend/StandGround/NoAttack/Unknown), alertMode
+  (alertModeValue==1 && attackingUnits.numberValue==0 &&
+  currentActionValue==-1), lookupObject (the 3-guard world lookup),
+  zeroPatrolInformation, getPatrolOneWay/getPatrolLinear (THE CONSTANTS
+  RESOLVED per the owner's ruling: dword_656484 = 0x20 = the BPath
+  one-way-patrol flag selector, dword_656474 = 2 = the linear-patrol
+  selector - the BBitVector dword @BPath+0x20 bits; the PARTIAL inferred
+  meanings recorded). THE OFFSETS PROVEN by the compile-time
+  static_assert probe (23 asserts). THE MAP_SIZE COLLISION dispositioned
+  (the mapsize.cpp:1728 disp32 @41E3DA inside the visibleStatus body -
+  retired with the comment; the unified_map_offsets base read + the
+  // MAP_SIZE marker per the owner rule). GATES: the rebuild 0 errors;
+  the /Fa census 17 PROCs + the emission spot-checks (the forwarders
+  byte-exact, the stateName table order, the visibleStatus mask forms,
+  the sete int-equality); the collision scan 0 actionable;
+  store_read_width_diff 15/17 clean + 2 documented (the vtbl-slot
+  call-displacement asymmetry) + 2 documented (the flags byte-fold -
+  bit-exact for the sub-byte masks). THE INSTALLER 30 hooks. The dump
+  re-run owed on the rebuilt DLL.
+- THE RAND_INTERNAL CORRECTION (owner-directed 2026-12-05, the A2
+  round): the two A2 timer rolls (setAdjustedIdleTimeout /
+  setRandomizedRetargetTimer) shipped with the DLL-side rand() -
+  corrected to rand_internal() (the common.h:154 wrapper -> the game CRT
+  _rand @0x632BDD, the shared seed state - the A1-era RAND RULE
+  precedent). GATES: the rebuild 0 errors; the /Fa emission = call
+  DWORD PTR ?rand_internal@@3Q6AHXZA at both sites; the width diffs
+  0/0/0 both.
+- THE AI BATCH A5 SHIPPED (owner-approved 2026-12-05): the order-dispatch
+  family decoded - the uniform template (the "already doing it" gate, the
+  issue-virtual return-1 check, the two-arm target block: the null -> the
+  type -1 + the position 0.0, else the master group + the target
+  world_x/y/z) - attackObject (the PRE-GUARDED variant: the
+  autoAttackOrderFlag @+0x191 cleared before the gate, the canAttackUnit
+  pre-check slot 19, the attack2 issue slot 122 -> routes into the OWNED
+  attack2; the unconditional target block), convert/heal/gather/repair/
+  build/trade (the issue slots 129/64/128/130/131/132; the codes 604/603/
+  609/618/602/615), moveTo3 (the moveTo issue slot 123 -> MOVE 610),
+  purgeNotifyQueue (the 506-notify purge: the mType 506 && p1 != 610 &&
+  orderless && the MOVE action -> the target clear + stopObject(1) + the
+  single-purge break; the tail: the size = 0, lastUpdateTimeValue
+  @+0x130 = uTime). THE 7XX ENUM APPLIED (owner-directed):
+  RGE_UNITAI_ORDER_ATTACK/GATHER/HUNT replace the literals. THE INSTALLER
+  51 hooks. GATES: the rebuild 0 errors; the /Fa emission walk x9 (the
+  issue slots 122/123/128-132 verified); the collision scan clean; the
+  width diffs 9/9 clean with the exact endp ranges. The dump re-run
+  owed.
+- THE AI BATCH A3 SHIPPED (owner-approved 2026-12-05): findOrderTarget,
+  actionRequiresLiveTarget (stopAfterTargetKilled==1 OR the aID in
+  {600,601,603,604,612,618} - the RGE_UNITAI_ACTION enum applied),
+  addToWaypointQueue (the circular 8-slot append), setCurrentTarget (the
+  4-arg setter with the master-group fetch through the world lookup -
+  the A2 setCurrentTarget2 = the raw 5-arg sibling), notifyGroup (the
+  mGroupID -1 guard -> getUnitGroup -> the mType set {500, 527} ->
+  BUnitGroup__notify). THE INSTALLER 35 hooks. GATES: the rebuild 0
+  errors; the collision scan clean; the width diffs clean. The dump
+  re-run owed.
+- THE AI BATCH A4 SHIPPED (owner-approved 2026-12-05): setState (the
+  NoAttack entry: the position snapshot; the v==3 attack-teardown ->
+  stopObject(1) + the target clear), processRetryableOrder
+  (retryableOrder -> closestObject -> the order chain {709 gather, 713
+  hunt} -> gatherObject/huntObject; the 8-iff-1 next-state form),
+  defendPosition/defendObject (the DEFEND position/target forms;
+  defendTargetValue @+0x4C = the target id), enterObject/
+  explore/transportObject (the order-issue gates + the unit virtuals
+  enter/explore/transport + the ENTER/EXPLORE/TRANSPORT blocks). THE
+  INSTALLER 42 hooks. GATES: the rebuild 0 errors; the /Fa emission walk
+  x7; the collision scan clean; the width diffs 0 critical (the
+  extraction asymmetries documented). TOOL DEFECT PROPOSED: the
+  store_read_width_diff Get-ProcRange matches the proc name
+  case-insensitively/unanchored - the proc-named functions
+  (processRetryableOrder now, the processIdle/processMisc/processNotify
+  decodes next) land on the wrong range - the fix = the anchored
+  mangled-PROC match. The dump re-run owed.
+- THE PURGENOTIFYQUEUE DESYNC FIXED (the owner's dump catch, 2026-12-05):
+  the A5 entry's purge predicate above is the MISREAD (the jz/jnz compound
+  chain). The faithful form: the purge fires when the CURRENT ACTION
+  MATCHES THE EVENT's p1 (the edx register compare - NOT the MOVE
+  constant), with two entry paths into that compare: the p1 == MOVE path
+  passes only when the current action == MOVE or == EVASIVE_MOVE (616);
+  the p1 != MOVE path passes when the current action == p1 directly;
+  both then require currentOrderValue == -1. Fixed in the shipped
+  UnitAIModule.cpp; verified by the /Fa emission walk and the width diff
+  (0/0/0).
+- THE AI BATCH A6 SHIPPED (owner-approved 2026-12-05): stopObject, hunt-
+  Object, unload, moveTo, followObject written. THE INSTALLER 56 hooks
+  (attackRoundupObject excluded, see below). GATES: the rebuild 0 errors;
+  the collision scan clean; the width diffs clean.
+- attackRoundupObject @0x0041C940 [0x41C940,0x41CA1C) = NOT DECODED.
+  Owner-directed 2026-12-05: the .c render for this function is
+  UNRELIABLE - the Hex-Rays render misattributes the indirect-call
+  arguments (it grouped the adjacent stack pushes into the rendered
+  weaponRange and canQuickPath calls), and that render poisoned my decode
+  (I shipped a fabricated middle-block placeholder derived from it; the
+  owner caught it; the implementation was removed). THE DECODE RESTARTS
+  FROM THE .lst/binary ONLY per the .c-unreliability override
+  (DECOMP_TEMPLATE.md); the .c is not to be opened for this function.
+  Known so far (the verified asm facts only): the gate (the same-target
+  skip; the target fetch; the canAttackUnit pre-check slot 19; the busy
+  module enters the probe pair - the unit vtbl slots 101 and 139), the
+  attack2 issue (slot 122) with the unconditional=1, the ATTACK (600)
+  target block. The middle probe pair's argument mapping is NOT settled.
+NEXT SESSION (paste as the opening prompt): Read DECOMP_STATE.md,
+DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the AI
+batches A1-A6 shipped (the UnitAIModule installer = 56 hooks;
+attackRoundupObject excluded and NOT DECODED). attackRoundupObject
+@0x0041C940 [0x41C940,0x41CA1C): the .c render for this function is
+UNRELIABLE (owner-directed: the Hex-Rays render misattributes the
+indirect-call arguments - it grouped the adjacent stack pushes into the
+rendered weaponRange and canQuickPath calls - and that render poisoned a
+decode attempt: a fabricated middle-block placeholder was shipped and
+caught; the implementation was removed). RESTART THE DECODE FROM THE
+.lst/binary ONLY: the .c-unreliability override (DECOMP_TEMPLATE.md)
+applies - do not open the .c for this function. The verified asm facts
+(the state entry): the gate (the same-target skip, the target fetch,
+the canAttackUnit pre-check slot 19, the busy module enters the probe
+pair - the unit vtbl slots 101 and 139), the attack2 issue (slot 122,
+unconditional = 1), the ATTACK (600) target block. The middle probe
+pair's argument mapping is NOT settled (the pushes at 0x41C987-0x41C992
+and 0x41C998-0x41C9A0). ALSO SHIPPED AND VERIFIED: the
+purgeNotifyQueue desync fix (the CURRENT ACTION MATCHES THE EVENT's p1
+- the edx compare - with the two entry paths; the A5 entry's predicate
+was the misread). PROTOCOL: the approval gate before every write; the
+state entries concise; the .lst/binary = the authority. THE QUEUE: the
+attackRoundupObject restart (the asm-only decode), the AI decode
+continues smallest-first (the remaining unowned base exports: 200B+
+followObject done... the next tier: seekAndDestroy, exploreAndDestroy,
+evasiveMoveTo, intelligentEvasiveMoveTo, runAwayFromAttackers,
+processIdle_search, processIdle, processMisc, processNotify, order,
+update, canAttackUnit - the per-site traces), the dump re-run owed on
+the rebuilt DLL, the A1-A6 in-game validation.
+
+NEXT SESSION BLOCK (2026-12-05, session closeout - appended per the
+state-file convention):
+
+- THE STOPOBJECT DESYNC FIXED (owner-reported desync + "Approve all",
+  2026-12-05): the A6-shipped stopObject_new carried FIVE defects,
+  all asm-cited and fixed in UnitAIModule.cpp: (D1) the order save
+  REVERSED + the orderless store MISSING - asm 0x41C826-0x41C836 =
+  lastOrderValue = currentOrderValue; currentOrderValue = -1;
+  priority = -1; the shipped wrote currentOrderValue = lastOrderValue
+  with no -1 store (every soft stop resurrected the stale
+  lastOrderValue as the live order - the desync); (D2) the FULL-STOP
+  path was never decoded - asm 0x41C7B9 jnz loc_41C859: arg != 0 AND
+  the order live AND not in {action+100, 711, 733} -> ONLY stopAction
+  + action = -1 + stopAfterTargetKilled = 0 (the order fields and the
+  position snapshot untouched); the shipped ran the clear+save on
+  every path; (D3) the 0x2DD literal shipped as 731
+  (RGE_UNITAI_ORDER_CONTROL) - 0x2DD = 733 = the RESTORE_PATROL order
+  (a hex-to-decimal slip; 731 = the CONTROL order from
+  setUnitAIAction's asm mov ebx,277h - a different constant); (D4)
+  the timers-arm missed the absolute-order case (order 711/733 arms
+  the timers regardless of arg/pair); (D5) the secondaryTimer clamp
+  is a SIGNED compare (jle, asm 0x41C81E) - now written (int)x > 2000.
+  Correct in the shipped: rand_internal (the A2 rule), the roll math
+  (rand % (t>>1)) + ((t*3)>>2), the adjusted==10000 gate, the Jedi
+  group-50 skip, stopAction slot 137, the statePositionX/Y @+0x16C/
+  0x170 mapping (mechanically verified: Waypoint = {x,y,z,u8} = 16B,
+  UnitAIOrderHistory = 52B, ManagedArray_int_ = 16B; the walk hits
+  BOTH A5 anchors exactly: lastUpdateTimeValue @+0x130,
+  autoAttackOrderFlag @+0x191; stopAfterTargetKilledValue @+0x168).
+  GATES: x86 compile 0 errors; the /Fa walk (the 711/733 gate with
+  the je-soft/jmp-full partition, jle signed, call rand_internal,
+  stopAction [eax+548]); store_read_width_diff WIDTH-VERIFIED PASS
+  (17/17 distinct keys; 1 benign-CSE 0x28 = the documented single
+  local for the two call-free asm reads); the collision scan 0
+  actionable; the link gate efpatch.dll built.
+- THE ATTACKROUNDUPOBJECT DECODE COMPLETE (owner-approved + WRITTEN
+  2026-12-05): @0x0041C940 [0x41C940,0x41CA1C) (lst :51685-:51780) ->
+  UnitAIModule__attackRoundupObject_new; the installer 56 -> 57 hooks.
+  THE .C-UNRELIABILITY OVERRIDE EXECUTED: transcribed from the
+  .lst/binary only; the .c never opened. THE MIDDLE-BLOCK PROOF (the
+  previously-unsettled pushes at 0x41C987-0x41C9A0, SETTLED): the
+  four staged pushes 0/-1/-1/0 (0x41C988-0x41C990) SURVIVE the
+  zero-pop weaponRange call and are canPath's args 3-6 - weaponRange
+  (slot 101, +194h; both RGE_Combat and TRIBE_Combat vftables) has
+  the whole body mov eax,[ecx+14h]/fld dword ptr [eax+144h]/BARE retn
+  (lst :121804-:121809; the master weapon_range float @+324, 0 stack
+  args, 53-bit st0); canPath (slot 139, +22Ch = RGE_Moving_Object__
+  canPath @0x004A1DD0) ends retn 18h = the 6-arg pop = its declared
+  prototype (int targetID, float range, float* pathDistance, int
+  unobstructiblePlayerID, int unobstructibleGroupID, bool
+  useHulledArea - idb_functions.h:2147); the float slot = push ecx
+  (the dead-value reservation) + fstp [esp] - the m32 store rounds
+  the 53-bit st0 (the explicit (float) cast, rule (e)); push ebp =
+  the callee-saved save (the unit vfptr across both indirect calls).
+  THE ROOT CAUSE OF THE POISONED RENDER: IDA's esp anchor at the
+  fstp ([esp+14h+var_14], K=14h) encodes a 16-byte pop for slot 101,
+  contradicted by the callee's own retn - the esp-walk error behind
+  the .c's "weaponRange"/"canQuickPath" argument misattribution.
+  BODY: the same-target skip (currentTargetValue == targetID ->
+  0); the world->object fetch; canAttackUnit (module vtbl slot 19)
+  == 0 -> 0; a BUSY module (currentActionValue != -1) must pass
+  canPath(targetID, (float)weaponRange(), NULL, -1, -1, false) != 0;
+  attack2(targetID, 1) (slot 122) must return 1; then the ATTACK
+  (600) target block: lastAction/lastTarget/lastTargetType saves
+  (the FRESH re-reads after the probe calls), the position snapshot
+  from the FIRST fetch (world_x/y/z via fld/fstp - bit-safe float
+  forms), currentTargetValue = targetID, the SECOND fetch for the
+  master group (conditional). The vftable walks validated on the
+  slot-29 recycle_in_to_game anchor. GATES: x86 compile 0 errors;
+  the /Fa walk (slots [edx+76] module 19, [eax+404] weaponRange,
+  [eax+556] canPath, [eax+488] attack2; the store set
+  0x30/0x34/0x38/0x3C/0x40/0x44/0x54/0x58/0x5C); store_read_width_
+  diff WIDTH-VERIFIED PASS (20/20 distinct keys, 0 deltas);
+  collision scan 0 actionable (0x41C940 previously unhooked; the
+  only other reference = the dead profiler table functionlist.cpp
+  :644); the link gate efpatch.dll built.
+- THE ENUM ADDITIONS (owner-directed "don't forget enum values";
+  RGE_Action_Types.h): RGE_UNITAI_ACTION_RESTORE_PATROL = 633 and
+  RGE_UNITAI_ORDER_RESTORE_PATROL = 733 - GROUNDED, not invented:
+  UnitAIModule__restorePatrolInformation (@0x422090) sets the PAIR
+  order 2DDh (733) + action 279h (633) at asm 0x4221E5/0x4221EC, and
+  its body runs the SAME idle re-roll + secondaryTimer clamp as the
+  stopObject soft path (0x42220D-0x422254) - hence 733 in the
+  soft-stop set. RGE_UNITAI_ORDER_PATROL (711) used in the
+  stopObject gate; the CONTROL (731) entry untouched (its own
+  consumer verified separately). DECOMP_GAME_FACTS.md updated: the
+  order registry rows 711/731/732/733 + the action-633 note.
+- NEXT SESSION (paste as the opening prompt): Read DECOMP_STATE.md,
+  DECOMP_TEMPLATE.md, DECOMP_HIERARCHY.md, DECOMP_GAME_FACTS.md,
+  DECOMP_CPP_MIGRATION.md in cheatdll/src/idb/ first. STATE: the AI
+  batches A1-A6 shipped + the stopObject desync FIXED (five defects:
+  the reversed order save/missing -1 store, the undecoded FULL-STOP
+  path, the 733-shipped-as-731 literal, the timers-arm miss, the
+  jle signedness) + attackRoundupObject WRITTEN AND HOOKED (the
+  asm-only restart; the middle probe pair SETTLED: the staged pushes
+  are canPath args 3-6 threaded across the zero-pop weaponRange
+  call; the installer = 57 hooks; the enums RESTORE_PATROL 633/733
+  added). ALL GATES GREEN (compile/link/width-diffs/collision);
+  the in-game re-test owed for BOTH fixes. THE QUEUE: the A1-A6
+  in-game validation, the dump re-run on the rebuilt DLL, then the
+  AI decode continues smallest-first (seekAndDestroy,
+  exploreAndDestroy, evasiveMoveTo, intelligentEvasiveMoveTo,
+  runAwayFromAttackers, processIdle_search, processIdle,
+  processMisc, processNotify, order, update, canAttackUnit - the
+  per-site traces; the processMisc 279h compares at 0x42145E/
+  0x4215E6 and the update 279h compare at 0x419A07 = the unowned
+  RESTORE_PATROL consumers, context only).
