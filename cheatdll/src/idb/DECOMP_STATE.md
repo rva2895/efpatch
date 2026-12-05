@@ -11520,3 +11520,42 @@ writes concise."
   freshly built PCH (the tree PCH carries a foreign compiler stamp -
   C1853); both diff sides share the command - the delta diff stays
   valid.
+- THE GBG_ISMILITARYUNIT BAKE (owner-directed 2026-12-05, the owner's
+  dump found the loss): the miscbugfix.cpp:888 patch (setHook 0x0054B4E0,
+  "exclude rs fort annex power droid", commit 2651984a) was behaviorally
+  dead since the Static conversion owned the entry - the 2026-11-28
+  retirement comment claimed predicate parity WRONGLY (the vanilla
+  byte_54B50C returns 1 for group 61 unconditionally; the patch gates
+  it: current_loaded_version < 8 || master id != 4798 at DAT v8+).
+  BAKED verbatim into RGE_Static_Object::gbg_isMilitaryUnit (case 61
+  split out of the return-1 list). GATES: rebuild 0 errors; the /Fa
+  switch-table comparison vs byte_54B50C = 53/54 bytes identical, the
+  g61 flip = the bake; the emitted 61-arm = the cmp 8/jl + the
+  4798(12BE)/cmp word @+24/jne chain. The retired site's comment
+  corrected + the //setHook line restored per the comment-don't-delete
+  convention. IN-GAME CLEAN (the owner's tests, 2026-12-05).
+- T2 CMP-TIER TRACE COMPLETE + THE UPDATE COMPARE-ON-ROUNDED FIX
+  (owner-approved 2026-12-05): the four queued functions traced per-site
+  (the original's fcomp/fcom/fild sites + the test-mask partitions vs
+  the /Fa comiss/comisd emissions + the operand provenance). VERDICTS:
+  teleport clean (the frac/constant compares = the collapse-theorem
+  class, all comiss); resolveCollisions clean (the mul/div chains =
+  comisd with the exact widened-constant pool 3e7ad7f2a0000000 = the
+  widened flt_6565F4; the var-reload sites = comiss, rule (e)); TMBO cp
+  clean (the comisd = the T1-widened scan bounds; the |dy|-vs-zero
+  family = the collapse theorem; ucomiss+jp = the sanctioned != idiom;
+  the arg_24 pair = the verified rule-(e) exemplar). TRIBE update =
+  4 FLAGS: the fst-does-not-pop chains (55A79B fld[35]*delta+held
+  fst[+84] fcomp 100.0; 55A907/55A9EB/55AAEF fld delta+fadd timer
+  fst[+448] fcomp 2.0/[attr]) compare the UNROUNDED 53-bit st0 - the
+  shipped form compared the rounded field (the build_new class
+  verbatim). FIXED in all four (the double sum held, the float stored,
+  the compare on the unrounded double; the NaN rows unchanged). GATES:
+  rebuild 0 errors; the /Fa accounting comisd 3->7 / comiss 20->16 /
+  total 23 unchanged, the partitions preserved; the operands proven
+  (the widened constant pools 4059000000000000/4000000000000000, the
+  cvtps2pd attribute fields, comisd BEFORE cvtpd2ps);
+  store_read_width_diff DIFF 2 (head vs fix) critical=0 suspicious=0
+  benign-CSE=0 - DIFF 1's two entries = the pre-existing HEAD classes
+  (the object_flags byte-fold + the REGENFIX bake's attributes[212]
+  read). The dump re-run owed on the rebuilt DLL.

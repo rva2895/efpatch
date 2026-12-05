@@ -4037,11 +4037,12 @@ unsigned __int8 TRIBE_Combat_Object::update()
 
     if (((TRIBE_Master_Combat_Object*)this->master_obj)->object_group == 50 && this->object_state == RGE_OBJECT_STATE_ACTIVE)   // asm 0x55A76E-0x55A778 (word cmp 32h = 50; cmp [esi+58h] @88, bl = 2)
     {
-        this->attribute_amount_held = (float)((double)this->owner->attributes[35]   // asm 0x55A783-0x55A798 (fld [edx+8Ch] = [35]; fmul [eax+0A8h] = the delta; fadd/fst [esi+54h] @84 - the double feeds)
+        double held53 = (double)this->owner->attributes[35]   // asm 0x55A783-0x55A795 (fld [edx+8Ch] = [35]; fmul [eax+0A8h] = the delta; fadd - the 53-bit chain)
             * (double)this->owner->world->world_time_delta_seconds
-            + (double)this->attribute_amount_held);
-        if (this->attribute_amount_held >= 100.0f)         // asm 0x55A79B-0x55A7A6 (fcomp flt_6565EC = 100.0; test ah,1; jnz skips - the literal >= MATCH row, NaN skips)
-            this->attribute_amount_held = 100.0f;          // asm 0x55A7A8 (mov dword ptr [esi+54h], 100.0)
+            + (double)this->attribute_amount_held;
+        this->attribute_amount_held = (float)held53;          // asm 0x55A798 (fst [esi+54h] @84 - the m32 store, no pop)
+        if (held53 >= 100.0)                                  // asm 0x55A79B-0x55A7A6 (fcomp flt_6565EC = 100.0 - the UNROUNDED st0 compare, the fst-does-not-pop class; test ah,1; jnz skips)
+            this->attribute_amount_held = 100.0f;             // asm 0x55A7A8 (mov dword ptr [esi+54h], 100.0)
         this->attribute_type_held = 34;                    // asm 0x55A7AF (mov word [esi+5Ch] @92, 22h = 34 Force)
     }
     if (((TRIBE_Master_Combat_Object*)this->master_obj)->special_attack_flag == 2         // asm 0x55A7B5-0x55A7BB (cmp [ecx+1C0h] @448, bl = 2)
@@ -4081,9 +4082,10 @@ unsigned __int8 TRIBE_Combat_Object::update()
         if (this->hp >= 1.0f                               // asm 0x55A8BE-0x55A8CC (fcomp one; C0 = below -> skip; the literal >= MATCH)
             && (double)((TRIBE_Master_Combat_Object*)this->master_obj)->hp > (double)this->hp)   // asm 0x55A8D2-0x55A8E6 (movsx the i16 hp @+0x32; fild; fcomp hp; test ah,41h = {<=, NaN} -> skip)
         {
-            this->berserker_timer = (float)((double)this->owner->world->world_time_delta_seconds   // asm 0x55A8EC-0x55A901 (fld delta @+0xA8; fadd/fst [esi+1C0h] @448)
-                + (double)this->berserker_timer);
-            if (this->berserker_timer >= 2.0f)             // asm 0x55A907-0x55A912 (fcomp flt_6635AC = 2.0; C0 = below -> done)
+            double timer53 = (double)this->owner->world->world_time_delta_seconds   // asm 0x55A8EC-0x55A8FB (fld delta @+0xA8; fadd - the 53-bit sum)
+                + (double)this->berserker_timer;
+            this->berserker_timer = (float)timer53;                        // asm 0x55A901 (fst [esi+1C0h] @448 - the m32 store, no pop)
+            if (timer53 >= 2.0)                                    // asm 0x55A907-0x55A912 (fcomp flt_6635AC = 2.0 - the UNROUNDED st0 compare, the fst-does-not-pop class; C0 = below -> done)
             {
                 do                                          // asm loc_55A914
                 {
@@ -4114,9 +4116,10 @@ unsigned __int8 TRIBE_Combat_Object::update()
                 && this->hp >= 1.0f                        // asm 0x55AAA3-0x55AAB1
                 && (double)((TRIBE_Master_Combat_Object*)this->master_obj)->hp > (double)this->hp)   // asm 0x55AAB7-0x55AACB
             {
-                this->berserker_timer = (float)((double)this->owner->world->world_time_delta_seconds   // asm 0x55AAD1-0x55AAE3
-                    + (double)this->berserker_timer);
-                if (this->berserker_timer >= this->owner->attributes[96])   // asm 0x55AAE9-0x55AB00 (fcomp [eax+180h]; lea ecx = the interval ptr; C0 = below -> done)
+                double timer53 = (double)this->owner->world->world_time_delta_seconds   // asm 0x55AAD7-0x55AAE3 (fld delta; fadd - the 53-bit sum)
+                    + (double)this->berserker_timer;
+                this->berserker_timer = (float)timer53;                        // asm 0x55AAE3-ish (fst [esi+1C0h] - the m32 store, no pop)
+                if (timer53 >= this->owner->attributes[96])   // asm 0x55AAEF-0x55AB00 (fcomp [eax+180h] - the UNROUNDED st0 compare, the fst-does-not-pop class; C0 = below -> done)
                 {
                     do                                      // asm loc_55AB02
                     {
@@ -4138,9 +4141,10 @@ unsigned __int8 TRIBE_Combat_Object::update()
             && this->hp >= 1.0f                            // asm 0x55A99C-0x55A9AA
             && (double)((TRIBE_Master_Combat_Object*)this->master_obj)->hp > (double)this->hp)   // asm 0x55A9B0-0x55A9C7
         {
-            this->berserker_timer = (float)((double)this->owner->world->world_time_delta_seconds   // asm 0x55A9CD-0x55A9DF
-                + (double)this->berserker_timer);
-            if (this->berserker_timer >= this->owner->attributes[49])   // asm 0x55A9E5-0x55A9FC (fcomp [eax+0C4h]; lea ecx; C0 = below -> done)
+            double timer53 = (double)this->owner->world->world_time_delta_seconds   // asm 0x55A9D1-0x55A9DF (fld delta; fadd - the 53-bit sum)
+                + (double)this->berserker_timer;
+            this->berserker_timer = (float)timer53;                        // asm 0x55A9DF (fst [esi+1C0h] - the m32 store, no pop)
+            if (timer53 >= this->owner->attributes[49])   // asm 0x55A9E5-0x55A9FC (fcomp [eax+0C4h] - the UNROUNDED st0 compare, the fst-does-not-pop class; C0 = below -> done)
             {
                 do                                          // asm loc_55AA02
                 {
