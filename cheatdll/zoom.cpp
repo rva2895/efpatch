@@ -1,5 +1,5 @@
-#define NOMINMAX
-#define WINDOWS_IGNORE_PACKING_MISMATCH
+#include "stdafx.h"
+
 #include <Windows.h>
 #include <windowsx.h>
 
@@ -18,49 +18,57 @@ namespace {
 
 // Addresses for the supported x2 executable.
 constexpr std::uintptr_t kDrawViewCall = 0x0060BC64;
-constexpr std::uintptr_t kDrawView = 0x0060BF40;
 constexpr std::uintptr_t kPeekMessageCall = 0x00425EEF;
 constexpr std::uintptr_t kPeekMessageIat = 0x00654348;
 constexpr std::uintptr_t kFinalizeViewFrame = 0x0060BC6E;
 constexpr std::uintptr_t kSurfaceLock = 0x00472A70;
 constexpr std::uintptr_t kSurfaceUnlock = 0x00472B20;
 constexpr std::uintptr_t kApplicationInstance = 0x006A3684;
+// RGE_Base_Game::get_mouse_pos (00428700) call sites are split by consumer:
+// the world-space ones (TRIBE_Main_View::draw_object_outline,
+// RGE_View::draw_object_outline, RGE_View::draw_paint_brush) are redirected to
+// the zoom-aware transcription, while the UI hover consumer
+// (TRIBE_Screen_Game::handle_mouse_pointing_at) keeps the raw transcription.
+constexpr std::uintptr_t kPointingAtGetMousePosCall = 0x00500813;
+constexpr std::uintptr_t kTribeOutlineGetMousePosCall = 0x005FBE9B;
+constexpr std::uintptr_t kViewOutlineGetMousePosCall = 0x0060C149;
+constexpr std::uintptr_t kPaintBrushGetMousePosCall = 0x0060CAFE;
+// RGE_View::Get_Cursor_Position; replaced with a zoom-aware implementation.
+constexpr std::uintptr_t kGetCursorPosition = 0x00610D80;
+// RGE_Diamond_Map::draw_view_rect; minimap viewport rect, replaced with a zoom-aware transcription.
+constexpr std::uintptr_t kDrawViewRect = 0x00456F90;
 constexpr std::size_t kPopupActiveOffset = 0xB44;
-constexpr UINT kMaximumScale = 2;
-constexpr DWORD kZoomTransitionMilliseconds = 180;
-// Uses 16.16 fixed point for smooth zoom interpolation.
+// Zoom range and wheel response, in 16.16 fixed point.
 constexpr std::uint32_t kScaleOne = 1u << 16;
+constexpr std::uint32_t kMaximumScale = 4u << 16;
+constexpr std::uint32_t kMinimumScale = kScaleOne / 2;  // 0.5x floor
+constexpr std::uint32_t kWheelStepScale = 81920;        // 1.25x per wheel notch
+constexpr DWORD kZoomTransitionMilliseconds = 180;
 
-using PeekMessageAProc = BOOL (WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
-using DrawViewProc = void (__thiscall*)(void*, int, void*);
-using SurfaceLockProc = int (__thiscall*)(void*, const char*, int);
-using SurfaceUnlockProc = void (__thiscall*)(void*, const char*);
-
-struct CodePatch {
-    std::uint8_t* address = nullptr;
-    std::size_t size = 0;
-    std::uint8_t original[7]{};
-    DWORD protection = 0;
-    bool installed = false;
-};
-
-PeekMessageAProc g_peekMessageA = nullptr;
-CodePatch g_inputPatch;
-CodePatch g_viewPatch;
-CodePatch g_finalizerPatch;
-UINT g_targetScale = 1;
+std::uint32_t g_targetScale = kScaleOne;
+std::int32_t g_wheelRemainder = 0;
 std::uint32_t g_transitionStartScale = kScaleOne;
 DWORD g_transitionStartTime = 0;
-std::atomic<LONG> g_focusX{-1};
-std::atomic<LONG> g_focusY{-1};
-std::atomic<LONG> g_viewLeft{0};
-std::atomic<LONG> g_viewTop{0};
-std::atomic<LONG> g_viewWidth{0};
-std::atomic<LONG> g_viewHeight{0};
+// Set while a scale transition runs; once CurrentScale() reaches the target,
+// the relocated viewport shrinks back to the target extent.
+bool g_settlePending = false;
+
+int g_viewLeft;
+int g_viewTop;
+int g_viewWidth;
+int g_viewHeight;
+
 char g_logPath[MAX_PATH]{};
-bool g_zoomDirtiedWorld = false;
-bool g_lastWorldFrameWasFull = false;
-bool g_initialized = false;
+//bool g_zoomDirtiedWorld = false;
+//bool g_lastWorldFrameWasFull = false;
+// Sub-1x viewport extension state: the main view relocates to an enlarged rect and
+// renders into a system-memory alt surface; the present resamples it into the
+// visible viewport.
+bool g_altActive = false;
+TDrawArea* g_altArea = nullptr;
+TDrawArea* g_screenArea = nullptr;
+LONG g_viewportW = 0;
+LONG g_viewportH = 0;
 
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove);
 
@@ -86,7 +94,7 @@ void SetLogPath(HMODULE module) {
 // Calculates the current zoom scale.
 std::uint32_t CurrentScale() {
     const DWORD elapsed = GetTickCount() - g_transitionStartTime;
-    const std::uint32_t target = g_targetScale * kScaleOne;
+    const std::uint32_t target = g_targetScale;
     if (elapsed >= kZoomTransitionMilliseconds) return target;
     const std::uint32_t t = static_cast<std::uint32_t>(
         static_cast<std::uint64_t>(elapsed) * kScaleOne / kZoomTransitionMilliseconds);
@@ -98,129 +106,9 @@ std::uint32_t CurrentScale() {
         static_cast<std::int64_t>(g_transitionStartScale) + distance * eased / kScaleOne);
 }
 
-// Keeps the point under the cursor in place.
-LONG CalculateOrigin(LONG focus, LONG extent, LONG cropExtent, std::uint32_t scale) {
-    const LONG sampledFocus = static_cast<LONG>(
-        static_cast<std::int64_t>(focus) * kScaleOne / scale);
-    return std::clamp(focus - sampledFocus, 0L, extent - cropExtent);
-}
-
-// Installs a patch and saves the original bytes.
-bool InstallPatch(CodePatch& patch, std::uintptr_t address,
-                  const std::uint8_t* expected, const std::uint8_t* replacement,
-                  std::size_t size) {
-    if (size > sizeof(patch.original)) return false;
-    auto* instruction = reinterpret_cast<std::uint8_t*>(address);
-    if (std::memcmp(instruction, expected, size) != 0) return false;
-
-    patch.address = instruction;
-    patch.size = size;
-    std::memcpy(patch.original, instruction, size);
-    if (!VirtualProtect(instruction, size, PAGE_EXECUTE_READWRITE, &patch.protection)) return false;
-    std::memcpy(instruction, replacement, size);
-
-    DWORD ignored = 0;
-    if (!VirtualProtect(instruction, size, patch.protection, &ignored)) {
-        std::memcpy(instruction, patch.original, size);
-        FlushInstructionCache(GetCurrentProcess(), instruction, size);
-        if (!VirtualProtect(instruction, size, patch.protection, &ignored))
-            Log("[GB Gameplay Zoom] Failed to restore code-page protection after patch rollback.\r\n");
-        return false;
-    }
-    FlushInstructionCache(GetCurrentProcess(), instruction, size);
-    patch.installed = true;
-    return true;
-}
-
-bool RollbackPatch(CodePatch& patch) {
-    if (!patch.installed) return true;
-    DWORD oldProtection = 0;
-    if (!VirtualProtect(patch.address, patch.size, PAGE_EXECUTE_READWRITE, &oldProtection)) return false;
-    std::memcpy(patch.address, patch.original, patch.size);
-    FlushInstructionCache(GetCurrentProcess(), patch.address, patch.size);
-    DWORD ignored = 0;
-    const bool restored = VirtualProtect(patch.address, patch.size, oldProtection, &ignored) != FALSE;
-    patch.installed = false;
-    return restored;
-}
-
-bool RollbackInstalledHooks() {
-    bool restored = true;
-    if (!RollbackPatch(g_finalizerPatch)) restored = false;
-    if (!RollbackPatch(g_viewPatch)) restored = false;
-    if (!RollbackPatch(g_inputPatch)) restored = false;
-    if (!g_inputPatch.installed) g_peekMessageA = nullptr;
-    return restored;
-}
-
-bool PatchRelativeCall(std::uintptr_t address, const void* replacement) {
-    const auto expected = static_cast<std::int32_t>(kDrawView - (kDrawViewCall + 5));
-    const auto target = reinterpret_cast<std::uintptr_t>(replacement);
-    const auto displacement = static_cast<std::int32_t>(target - (address + 5));
-    std::uint8_t expectedBytes[5]{0xE8};
-    std::uint8_t replacementBytes[5]{0xE8};
-    std::memcpy(expectedBytes + 1, &expected, sizeof(expected));
-    std::memcpy(replacementBytes + 1, &displacement, sizeof(displacement));
-    return InstallPatch(g_viewPatch, address, expectedBytes, replacementBytes, sizeof(expectedBytes));
-}
-
-bool PatchPeekMessageCall() {
-    auto* instruction = reinterpret_cast<std::uint8_t*>(kPeekMessageCall);
-    static constexpr std::uint8_t expected[] = {0xFF, 0x15, 0x48, 0x43, 0x65, 0x00};
-    if (std::memcmp(instruction, expected, sizeof(expected)) != 0) return false;
-    g_peekMessageA = *reinterpret_cast<PeekMessageAProc*>(kPeekMessageIat);
-    if (!g_peekMessageA) return false;
-
-    const auto target = reinterpret_cast<std::uintptr_t>(&HookedPeekMessageA);
-    const auto displacement = static_cast<std::int32_t>(target - (kPeekMessageCall + 5));
-    std::uint8_t replacement[sizeof(expected)]{0xE8};
-    std::memcpy(replacement + 1, &displacement, sizeof(displacement));
-    replacement[5] = 0x90;
-    if (InstallPatch(g_inputPatch, kPeekMessageCall, expected, replacement, sizeof(expected))) return true;
-    g_peekMessageA = nullptr;
-    return false;
-}
-
-// Disables partial redraw while the view is zoomed.
-void __fastcall FinalizeWorldFrameImpl(void* view, void*) {
-    auto* incremental = reinterpret_cast<std::uint8_t*>(view) + 0x146;
-    if (g_targetScale > 1 || CurrentScale() > kScaleOne) {
-        g_zoomDirtiedWorld = true;
-        *incremental = 0;
-        return;
-    }
-    if (g_zoomDirtiedWorld && !g_lastWorldFrameWasFull) {
-        *incremental = 0;
-        return;
-    }
-    g_zoomDirtiedWorld = false;
-    *incremental = 1;
-}
-
-// Calls the frame finalizer with the current view.
-__declspec(naked) void FinalizeWorldFrameThunk() {
-    __asm {
-        pushfd
-        pushad
-        mov ecx, ebp
-        call FinalizeWorldFrameImpl
-        popad
-        popfd
-        ret
-    }
-}
-
-bool PatchViewFrameFinalizer() {
-    auto* instruction = reinterpret_cast<std::uint8_t*>(kFinalizeViewFrame);
-    static constexpr std::uint8_t expected[] = {0xC6, 0x85, 0x46, 0x01, 0x00, 0x00, 0x01};
-    if (std::memcmp(instruction, expected, sizeof(expected)) != 0) return false;
-    const auto target = reinterpret_cast<std::uintptr_t>(&FinalizeWorldFrameThunk);
-    const auto displacement = static_cast<std::int32_t>(target - (kFinalizeViewFrame + 5));
-    std::uint8_t replacement[sizeof(expected)]{0xE8};
-    std::memcpy(replacement + 1, &displacement, sizeof(displacement));
-    replacement[5] = 0x90;
-    replacement[6] = 0x90;
-    return InstallPatch(g_finalizerPatch, kFinalizeViewFrame, expected, replacement, sizeof(expected));
+// Centered crop origin for the current zoom scale.
+LONG CalculateOrigin(LONG extent, LONG cropExtent) {
+    return (extent - cropExtent) / 2;
 }
 
 // Checks whether a popup is open.
@@ -230,157 +118,469 @@ bool IsPopupActive() {
         && *reinterpret_cast<const std::uint32_t*>(application + kPopupActiveOffset) != 0;
 }
 
+void RelocViewportForScale(std::uint32_t targetScale);
+
 void ResetZoomForPopup() {
-    if (g_targetScale == 1 && CurrentScale() <= kScaleOne) return;
-    g_targetScale = 1;
+    if (g_targetScale <= kScaleOne && CurrentScale() <= kScaleOne) return;
+    g_targetScale = kScaleOne;
     g_transitionStartScale = kScaleOne;
     g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
+    g_settlePending = false;
+    RelocViewportForScale(kScaleOne);
     Log("[GB Gameplay Zoom] Reset to 1x for popup UI.\r\n");
 }
 
-// Scales the world before drawing the HUD.
-void ScaleView(void* view) {
-    if (IsPopupActive()) ResetZoomForPopup();
+// Presents the composed alt frame into the visible viewport, resampled about the
+// viewport centre: 1:1 at 1x, magnified above, minified below. The engine renders
+// terrain and objects into the alt surface (use_alt_render_area), so this only
+// resamples what already exists. The enclosing screen draw holds the screen lock.
+void PresentZoomedFrame(RGE_View* view) {
+    if (!g_altActive) return;
+    TDrawArea* alt = view->alt_render_area;
+    if (!alt) return;
     const std::uint32_t scale = CurrentScale();
-    auto* fields = static_cast<std::uint32_t*>(view);
-    const LONG left = static_cast<LONG>(fields[3]);
-    const LONG top = static_cast<LONG>(fields[4]);
-    const LONG width = static_cast<LONG>(fields[5]);
-    const LONG height = static_cast<LONG>(fields[6]);
-    g_viewLeft.store(left, std::memory_order_relaxed);
-    g_viewTop.store(top, std::memory_order_relaxed);
-    g_viewWidth.store(width, std::memory_order_relaxed);
-    g_viewHeight.store(height, std::memory_order_relaxed);
-    if (scale <= kScaleOne || width <= 0 || height <= 0) return;
 
-    void* surface = reinterpret_cast<void*>(fields[8]);
-    if (!surface) return;
-    const auto lock = reinterpret_cast<SurfaceLockProc>(kSurfaceLock);
-    const auto unlock = reinterpret_cast<SurfaceUnlockProc>(kSurfaceUnlock);
-    static constexpr char label[] = "zoom::scale_view";
-    if (!lock(surface, label, 1)) return;
+    const LONG visW = g_viewportW;
+    const LONG visH = g_viewportH;
+    if (visW <= 0 || visH <= 0) return;
+    const LONG cropW = std::clamp<LONG>(
+        static_cast<LONG>(static_cast<std::int64_t>(visW) * kScaleOne / scale), 1, alt->Width);
+    const LONG cropH = std::clamp<LONG>(
+        static_cast<LONG>(static_cast<std::int64_t>(visH) * kScaleOne / scale), 1, alt->Height);
+    const LONG cropX = (alt->Width - cropW) / 2;
+    const LONG cropY = (alt->Height - cropH) / 2;
 
-    auto* surfaceFields = static_cast<std::uint32_t*>(surface);
-    auto** rows = reinterpret_cast<std::uint8_t**>(surfaceFields[0x30]);
-    const LONG surfaceWidth = static_cast<LONG>(surfaceFields[6]);
-    const LONG surfaceHeight = static_cast<LONG>(surfaceFields[7]);
-    if (!rows || left < 0 || top < 0 || left + width > surfaceWidth || top + height > surfaceHeight) {
-        unlock(surface, label);
+    // The alt surface's Bits/row pointers are only valid while it is locked.
+    if (!TDrawArea__Lock(alt, "zoom::present_alt", 1)) return;
+    TDrawArea* screen = g_screenArea;
+    if (!screen) {
+        TDrawArea__Unlock(alt, "zoom::present_alt");
         return;
     }
 
-    static thread_local std::vector<std::uint8_t> source;
-    source.resize(static_cast<std::size_t>(width) * height);
-    for (LONG y = 0; y < height; ++y)
-        std::memcpy(source.data() + static_cast<std::size_t>(y) * width, rows[top + y] + left, width);
-
-    LONG focusX = g_focusX.load(std::memory_order_relaxed) - left;
-    LONG focusY = g_focusY.load(std::memory_order_relaxed) - top;
-    if (focusX < 0 || focusX >= width) focusX = width / 2;
-    if (focusY < 0 || focusY >= height) focusY = height / 2;
-    const LONG cropWidth = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(width) * kScaleOne / scale));
-    const LONG cropHeight = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(height) * kScaleOne / scale));
-    const LONG originX = CalculateOrigin(focusX, width, cropWidth, scale);
-    const LONG originY = CalculateOrigin(focusY, height, cropHeight, scale);
-
-    for (LONG y = 0; y < height; ++y) {
-        const LONG sourceY = std::min(originY + static_cast<LONG>(
-            static_cast<std::int64_t>(y) * kScaleOne / scale), height - 1);
-        auto* destination = rows[top + y] + left;
-        const auto* sourceRow = source.data() + static_cast<std::size_t>(sourceY) * width;
-        for (LONG x = 0; x < width; ++x) {
-            destination[x] = sourceRow[std::min(originX + static_cast<LONG>(
-                static_cast<std::int64_t>(x) * kScaleOne / scale), width - 1)];
+    // CurDisplayOffsets is the row-pointer table Update_Render_Pointers fills
+    // with one row per Height line while the surface is locked.
+    
+    auto** srcRows = reinterpret_cast<std::uint8_t**>(alt->CurDisplayOffsets);
+    auto** dstRows = reinterpret_cast<std::uint8_t**>(screen->CurDisplayOffsets);
+    if (srcRows && dstRows) {
+        for (LONG y = 0; y < visH; ++y) {
+            const LONG sy = cropY + std::min<LONG>(
+                static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
+            const std::uint8_t* src = srcRows[sy] + cropX;
+            std::uint8_t* dst = dstRows[y];
+            for (LONG x = 0; x < visW; ++x) {
+                // Crop-relative column: src already points at the crop origin,
+                // so adding cropX here would sample the anchor twice.
+                const LONG sx = std::min<LONG>(
+                    static_cast<LONG>(static_cast<std::int64_t>(x) * kScaleOne / scale), cropW - 1);
+                dst[x] = src[sx];
+            }
         }
     }
-    unlock(surface, label);
+
+    // The screen surface stays locked by the enclosing screen draw; only the alt
+    // lock is ours to release.
+    TDrawArea__Unlock(alt, "zoom::present_alt");
 }
 
-void __fastcall HookedDrawView(void* view, void*, int mode, void* surface) {
-    g_lastWorldFrameWasFull = *(reinterpret_cast<std::uint8_t*>(view) + 0x146) == 0;
-    reinterpret_cast<DrawViewProc>(kDrawView)(view, mode, surface);
-    ScaleView(view);
+void __fastcall HookedDrawView(RGE_View* view, void*, unsigned __int8 function_mode_in, TDrawArea* draw_area_in)
+{
+    g_viewLeft = view->pnl_x;
+    g_viewTop = view->pnl_y;
+    g_viewWidth = view->pnl_wid;
+    g_viewHeight = view->pnl_hgt;
+    RGE_View__draw_view(view, function_mode_in, draw_area_in);
+    PresentZoomedFrame(view);
 }
 
-// Maps mouse coordinates to the unscaled world.
-void RemapPoint(MSG* message) {
+// Maps a screen-space point through the centered zoom crop to render-buffer space.
+// Below 1x the view rect is relocated larger, so the crop (viewport-sized) is
+// centered within it and the mapped point may land outside the vanilla viewport.
+bool mapZoomedPoint(LONG* x, LONG* y)
+{
+    if (!x || !y) return false;
     const std::uint32_t scale = CurrentScale();
-    if (scale <= kScaleOne) return;
-    const LONG left = g_viewLeft.load(std::memory_order_relaxed);
-    const LONG top = g_viewTop.load(std::memory_order_relaxed);
-    const LONG width = g_viewWidth.load(std::memory_order_relaxed);
-    const LONG height = g_viewHeight.load(std::memory_order_relaxed);
-    LONG x = GET_X_LPARAM(message->lParam);
-    LONG y = GET_Y_LPARAM(message->lParam);
-    if (x < left || y < top || x >= left + width || y >= top + height) return;
+    if (scale == kScaleOne) return false;
+    const LONG left = g_viewLeft;
+    const LONG top = g_viewTop;
+    const LONG width = g_viewWidth;
+    const LONG height = g_viewHeight;
+    if (width <= 0 || height <= 0) return false;
+    if (*x < left || *y < top || *x >= left + width || *y >= top + height) return false;
     const LONG cropWidth = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(width) * kScaleOne / scale));
+        static_cast<std::int64_t>(g_viewportW) * kScaleOne / scale));
     const LONG cropHeight = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(height) * kScaleOne / scale));
-    const LONG focusX = std::clamp(g_focusX.load() - left, 0L, width - 1);
-    const LONG focusY = std::clamp(g_focusY.load() - top, 0L, height - 1);
-    const LONG originX = CalculateOrigin(focusX, width, cropWidth, scale);
-    const LONG originY = CalculateOrigin(focusY, height, cropHeight, scale);
-    x = left + originX + static_cast<LONG>(
-        static_cast<std::int64_t>(x - left) * kScaleOne / scale);
-    y = top + originY + static_cast<LONG>(
-        static_cast<std::int64_t>(y - top) * kScaleOne / scale);
-    message->lParam = MAKELPARAM(static_cast<short>(x), static_cast<short>(y));
+        static_cast<std::int64_t>(g_viewportH) * kScaleOne / scale));
+    const LONG originX = CalculateOrigin(width, cropWidth);
+    const LONG originY = CalculateOrigin(height, cropHeight);
+    *x = left + originX + static_cast<LONG>(
+        static_cast<std::int64_t>(*x - left) * kScaleOne / scale);
+    *y = top + originY + static_cast<LONG>(
+        static_cast<std::int64_t>(*y - top) * kScaleOne / scale);
+    return true;
+}
+
+// Vanilla-exact RGE_Base_Game::get_mouse_pos (00428700): raw window
+// coordinates, used by the UI hover path (handle_mouse_pointing_at).
+void __fastcall RGE_Base_Game__get_mouse_pos_raw(RGE_Base_Game* game, void*, tagPOINT* point)
+{
+    GetCursorPos(point);
+    if (!game || !game->prog_info) return;
+    if (!game->prog_info->full_screen) {
+        ScreenToClient(game->prog_window, point);
+        if (point->x > 60000) point->x -= 0x10000;
+        if (point->y > 60000) point->y -= 0x10000;
+    }
+}
+
+// Zoom-aware RGE_Base_Game::get_mouse_pos (00428700): the placement ghost
+// outlines, the wall build outline and the terrain paint brush pick world
+// tiles with these coordinates, so they must go through the active crop.
+void __fastcall RGE_Base_Game__get_mouse_pos_zoom(RGE_Base_Game* game, void*, tagPOINT* point)
+{
+    RGE_Base_Game__get_mouse_pos_raw(game, nullptr, point);
+    // Exclusive fullscreen client space equals screen space, so the crop applies to both branches.
+    mapZoomedPoint(&point->x, &point->y);
+}
+
+// Zoom-aware replacement for RGE_View::Get_Cursor_Position (00610D80).
+int __fastcall RGE_View__Get_Cursor_Position_zoom(RGE_View* view, void*, tagPOINT* point, int adjustX, int adjustY)
+{
+    GetCursorPos(point);
+    const TDrawArea* area = view ? view->render_area : nullptr;
+    if (area && area->DrawSystem && area->DrawSystem->ScreenMode == 1) {
+        ScreenToClient(area->Wnd, point);
+        if (point->x > 0x7FFF) point->x -= 0x10000;
+        if (point->y > 0x7FFF) point->y -= 0x10000;
+    }
+    // Crop in client space, before the render-rect offset, so the math matches the panel-space zoom rect.
+    mapZoomedPoint(&point->x, &point->y);
+    point->x += adjustX;
+    point->y += adjustY;
+    if (!view) return 0;
+    return point->x >= view->render_rect.left && point->x <= view->render_rect.right
+        && point->y >= view->render_rect.top && point->y <= view->render_rect.bottom;
+}
+
+// The main view's mouse actions are the only panel-tree consumers that need
+// crop-mapped coordinates: every other panel (HUD buttons, minimap, dialogs)
+// hit-tests window-space rects, so mouse messages keep their raw coordinates
+// and the remap happens here, at the view boundary. Slot indices follow the
+// RGE_Main_View vtable layout.
+constexpr int kViewMouseLeftDown = 40;
+constexpr int kViewMouseLeftMove = 42;
+constexpr int kViewMouseLeftUp = 43;
+constexpr int kViewMouseLeftDblClick = 44;
+constexpr int kViewMouseRightDown = 45;
+constexpr int kViewMouseRightMove = 47;
+constexpr int kViewMouseRightUp = 48;
+constexpr int kViewMouseSlotCount = 7;
+
+using ViewMouseAction = int (__thiscall*)(void*, int, int, int, int);
+using ViewMouseHook = int (__fastcall*)(void*, void*, int, int, int, int);
+
+ViewMouseAction g_viewMouseOriginals[kViewMouseSlotCount] = {};
+bool g_viewMouseHooksInstalled = false;
+
+int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int shift_key) {
+    mapZoomedPoint(&x, &y);  // identity at 1x
+    return g_viewMouseOriginals[slot](view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseLeftDownHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(0, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseLeftMoveHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(1, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseLeftUpHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(2, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseLeftDblClickHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(3, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseRightDownHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(4, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseRightMoveHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(5, view, x, y, ctrl_key, shift_key);
+}
+
+int __fastcall ViewMouseRightUpHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
+    return CallZoomedViewMouse(6, view, x, y, ctrl_key, shift_key);
+}
+
+// Swaps the main view's mouse action slots for the zoom-aware wrappers. The
+// vtable is per-class, so one install covers every instance and stays valid
+// across games.
+void InstallViewMouseHooks(TRIBE_Main_View* view)
+{
+    if (g_viewMouseHooksInstalled || !view) return;
+    ViewMouseHook* vtable = reinterpret_cast<ViewMouseHook*>(*reinterpret_cast<void**>(view));
+    if (!vtable) return;
+    constexpr int kSlots[kViewMouseSlotCount] = {
+        kViewMouseLeftDown, kViewMouseLeftMove, kViewMouseLeftUp, kViewMouseLeftDblClick,
+        kViewMouseRightDown, kViewMouseRightMove, kViewMouseRightUp};
+    constexpr ViewMouseHook kWrappers[kViewMouseSlotCount] = {
+        ViewMouseLeftDownHook, ViewMouseLeftMoveHook, ViewMouseLeftUpHook,
+        ViewMouseLeftDblClickHook, ViewMouseRightDownHook, ViewMouseRightMoveHook,
+        ViewMouseRightUpHook};
+    DWORD protection = 0;
+    if (!VirtualProtect(vtable, 0x1000, PAGE_EXECUTE_READWRITE, &protection)) return;
+    for (int i = 0; i < kViewMouseSlotCount; ++i) {
+        ViewMouseHook* slot = vtable + kSlots[i];
+        if (*slot != kWrappers[i]) {
+            g_viewMouseOriginals[i] = reinterpret_cast<ViewMouseAction>(*slot);
+            *slot = kWrappers[i];
+        }
+    }
+    VirtualProtect(vtable, 0x1000, protection, &protection);
+    FlushInstructionCache(GetCurrentProcess(), vtable, 0x1000);
+    g_viewMouseHooksInstalled = true;
+}
+
+// Zoom-aware replacement for RGE_Diamond_Map::draw_view_rect (00456F90).
+// Recomputes the cached minimap viewport rect when the camera or the zoom scale
+// changes; the rect reflects the visible crop rather than the full viewport.
+void __fastcall RGE_Diamond_Map__draw_view_rect_zoom(RGE_Diamond_Map* map, void*)
+{
+    if (!map || !map->player) return;
+    RGE_Player* player = map->player;
+    const std::uint32_t scale = CurrentScale();
+
+    // The camera tracks the visible crop centre, so it anchors the rect directly.
+    const int anchorX = static_cast<int>(player->view_x);
+    const int anchorY = static_cast<int>(player->view_y);
+
+    static std::uint32_t cachedScale = 0;
+    static const void* cachedMap = nullptr;
+    if (static_cast<__int16>(anchorX) != map->view_col
+        || static_cast<__int16>(anchorY) != map->view_row
+        || scale != cachedScale
+        || (scale > kScaleOne && cachedMap != map)) {
+        if ((anchorX & 0x8000u) != 0) return;
+        RGE_Map* world = map->map;
+        if (!world || static_cast<__int16>(anchorX) >= world->map_width) return;
+        if ((anchorY & 0x8000u) != 0 || static_cast<__int16>(anchorY) >= world->map_height) return;
+
+        RGE_Map_Tile_Row* row = &map->map_tile_rows[static_cast<__int16>(anchorY) - 1
+            + map->map_wid - static_cast<__int16>(anchorX)];
+        __int16 top = static_cast<__int16>(anchorY);
+        if (static_cast<__int16>(anchorX) < top)
+            top = static_cast<__int16>(anchorX);
+        const double anchorPxY = static_cast<double>(top)
+            * (row->ratio >= 1.0 ? row->draw_step : row->ratio);
+        const __int16 anchorMinimapY = static_cast<__int16>(
+            row->image_line + map->pnl_y + map->map_image_start_y);
+        const __int16 anchorMinimapX = static_cast<__int16>(static_cast<std::int64_t>(anchorPxY)
+            + map->pnl_x + map->map_image_lines[row->image_line].start_x);
+
+        __int16 cols = 0;
+        __int16 rows = 0;
+        RGE_View__get_max_size(map->main_view, &cols, &rows);
+        if (scale > kScaleOne) {
+            cols = static_cast<__int16>(std::max<LONG>(1,
+                static_cast<LONG>(static_cast<int>(cols) * kScaleOne / scale)));
+            rows = static_cast<__int16>(std::max<LONG>(1,
+                static_cast<LONG>(static_cast<int>(rows) * kScaleOne / scale)));
+        }
+
+        const double anchorPxX = anchorMinimapX;
+        const int halfCols = cols / 2;
+        map->view_rect.left = static_cast<LONG>(
+            anchorPxX - static_cast<double>(halfCols) * map->map_col_ratio);
+        map->view_rect.top = static_cast<LONG>(
+            static_cast<double>(anchorMinimapY) - static_cast<double>(rows) * map->map_row_ratio);
+        map->view_rect.right = static_cast<LONG>(
+            static_cast<double>(halfCols + 2) * map->map_col_ratio + anchorPxX);
+        map->view_rect.bottom = static_cast<LONG>(
+            static_cast<double>(rows + 4) * map->map_row_ratio + static_cast<double>(anchorMinimapY));
+        map->view_col = static_cast<__int16>(anchorX);
+        map->view_row = static_cast<__int16>(anchorY);
+        cachedScale = scale;
+        cachedMap = map;
+    }
+
+    int yRow = map->view_rect.top;
+    int yShadow = yRow + 1;
+    const LONG yBottom = map->view_rect.bottom;
+    for (; yRow <= yBottom; ++yRow, ++yShadow) {
+        const int imageTop = map->pnl_y + map->map_image_start_y;
+        if (yRow < imageTop || yRow > map->pnl_y + map->map_image_hgt + map->map_image_start_y - 1)
+            continue;
+        const int right = map->view_rect.right;
+        const int left = map->view_rect.left;
+        RGE_Map_Image_Line* line = &map->map_image_lines[yRow - map->pnl_y - map->map_image_start_y];
+        if (yRow == map->view_rect.top || yRow == map->view_rect.bottom) {
+            const int lineStart = line->start_x + map->pnl_x;
+            const int lineEnd = lineStart + line->line_len;
+            if (left < lineEnd && right >= lineStart) {
+                int x0 = left < lineStart ? lineStart : left;
+                int x1 = right >= lineEnd ? lineEnd - 1 : right;
+                const int count = x1 - x0 + 1;
+                TDrawArea__DrawHorzLine(map->render_area, x0 + 1, yShadow, count, 0);
+                TDrawArea__DrawHorzLine(map->render_area, x0, yRow, count, 0xFF);
+            }
+        } else {
+            const int lineStart = line->start_x + map->pnl_x;
+            const int lineEnd = lineStart + line->line_len;
+            if (left < lineEnd && left >= lineStart) {
+                TDrawArea__SetPixel(map->render_area, left + 1, yShadow, 0);
+                TDrawArea__SetPixel(map->render_area, left, yRow, 0xFF);
+            }
+            if (right < lineEnd && right >= lineStart) {
+                TDrawArea__SetPixel(map->render_area, right + 1, yShadow, 0);
+                TDrawArea__SetPixel(map->render_area, right, yRow, 0xFF);
+            }
+        }
+    }
+}
+
+// Relocates the main view (and its buffers) so the render extent matches the
+// visible window at the target scale: enlarged for sub-1x, back to the window
+// size at 1x and above. Idempotent per size; the camera is untouched (the
+// present resamples the buffer centre, where the camera always renders).
+void RelocViewportForScale(std::uint32_t targetScale) {
+    TRIBE_Screen_Game* game_screen = static_cast<TRIBE_Screen_Game*>(((TRIBE_Game*)(*base_game))->game_screen);
+    if (!game_screen) return;
+    TRIBE_Main_View* view = game_screen->main_view;
+    if (!view || !view->save_area1 || !view->render_area) return;
+
+    // The view's mouse actions must exist before the first zoomed frame so
+    // world clicks map through the active crop.
+    InstallViewMouseHooks(view);
+
+    if (!g_viewportW) {
+        g_viewportW = view->render_rect.right - view->render_rect.left + 1;
+        g_viewportH = view->render_rect.bottom - view->render_rect.top + 1;
+        g_screenArea = view->render_area;
+    }
+    if (!g_viewportW || !g_viewportH) return;
+
+    // While a transition is running, the buffers must cover the whole animated
+    // range: zooming in reveals progressively less world, so the extent is
+    // sized for the smaller of the target and the transition start scale.
+    // Once settled (or when snapping for a popup), the target alone applies.
+    const std::uint32_t sizingScale = CurrentScale() != targetScale
+        ? std::min<std::uint32_t>(targetScale, g_transitionStartScale)
+        : targetScale;
+    const LONG neededW = std::max<LONG>(g_viewportW,
+        static_cast<LONG>((static_cast<std::int64_t>(g_viewportW) * kScaleOne + sizingScale - 1) / sizingScale));
+    const LONG neededH = std::max<LONG>(g_viewportH,
+        static_cast<LONG>((static_cast<std::int64_t>(g_viewportH) * kScaleOne + sizingScale - 1) / sizingScale));
+
+    // The alt composition surface must exist before any use_alt frame; create it on
+    // first use and keep it resized with the view thereafter.
+    if (!g_altArea) {
+        g_altArea = (TDrawArea*)operator_new_internal(sizeof(TDrawArea));
+        TDrawArea__TDrawArea(g_altArea, "ZoomAltBuffer", 1);
+        if (!g_screenArea) g_screenArea = view->render_area;
+        TDrawArea__Init(g_altArea, view->render_area->DrawSystem, neededW, neededH, 1, 0);
+        view->alt_render_area = g_altArea;
+        view->use_alt_render_area = 1;
+        g_altActive = true;
+    }
+    if (g_altArea->Width != neededW || g_altArea->Height != neededH)
+        TDrawArea__SetSize(g_altArea, neededW, neededH, 0);
+    if (!g_screenArea) g_screenArea = view->render_area;
+    view->alt_render_area = g_altArea;
+    view->use_alt_render_area = 1;
+    g_altActive = true;
+
+    if (view->pnl_wid != neededW || view->pnl_hgt != neededH) {
+        char line[128]{};
+        std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld\r\n",
+                      static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
+        Log(line);
+        view->vfptr->set_rect_1(view, 0, 0, neededW, neededH);   // panel + buffers + spans + camera cache
+    }
 }
 
 // Handles wheel zoom and mouse coordinates.
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove) {
-    const BOOL result = g_peekMessageA(message, window, minimum, maximum, remove);
+    const BOOL result = PeekMessageA(message, window, minimum, maximum, remove);
     if (!result || !message) return result;
     if (IsPopupActive()) {
         ResetZoomForPopup();
         return result;
     }
+    // Once a zoom-in transition finishes, shrink the relocated viewport back to
+    // the target extent; it stays sized for the start scale meanwhile so the
+    // animated crop never exceeds the buffer. Done here (outside the draw) for
+    // the same reason wheel relocations are.
+    if (g_settlePending && CurrentScale() == g_targetScale) {
+        g_settlePending = false;
+        RelocViewportForScale(g_targetScale);
+    }
     if (message->message == WM_MOUSEWHEEL) {
         POINT point{GET_X_LPARAM(message->lParam), GET_Y_LPARAM(message->lParam)};
         if (!message->hwnd || !ScreenToClient(message->hwnd, &point)) return result;
-        const LONG left = g_viewLeft.load(std::memory_order_relaxed);
-        const LONG top = g_viewTop.load(std::memory_order_relaxed);
-        const LONG width = g_viewWidth.load(std::memory_order_relaxed);
-        const LONG height = g_viewHeight.load(std::memory_order_relaxed);
+        const LONG left = g_viewLeft;
+        const LONG top = g_viewTop;
+        const LONG width = g_viewWidth;
+        const LONG height = g_viewHeight;
         if (width <= 0 || height <= 0 || point.x < left || point.y < top ||
             point.x >= left + width || point.y >= top + height) return result;
         const short delta = GET_WHEEL_DELTA_WPARAM(message->wParam);
-        const UINT scale = delta > 0 ? std::min(g_targetScale + 1, kMaximumScale)
-                                     : (delta < 0 ? std::max(g_targetScale - 1, 1u) : g_targetScale);
+        g_wheelRemainder += delta;
+        const int notches = g_wheelRemainder / WHEEL_DELTA;
+        g_wheelRemainder -= notches * WHEEL_DELTA;
+        std::uint32_t scale = g_targetScale;
+        for (int i = 0; i < notches; ++i) {  // zoom in
+            const std::uint64_t next = static_cast<std::uint64_t>(scale) * kWheelStepScale / kScaleOne;
+            scale = next > kMaximumScale ? kMaximumScale : static_cast<std::uint32_t>(next);
+        }
+        for (int i = 0; i < -notches; ++i) {  // zoom out
+            const std::uint64_t next = static_cast<std::uint64_t>(scale) * kScaleOne / kWheelStepScale;
+            scale = next < kMinimumScale ? kMinimumScale : static_cast<std::uint32_t>(next);
+        }
         if (scale != g_targetScale) {
-            if (scale > g_targetScale) {
-                g_focusX.store(point.x, std::memory_order_relaxed);
-                g_focusY.store(point.y, std::memory_order_relaxed);
-            }
             g_transitionStartScale = CurrentScale();
             g_targetScale = scale;
             g_transitionStartTime = GetTickCount();
+            g_settlePending = true;
+            RelocViewportForScale(scale);
             char line[96]{};
-            std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] Scale changed to %ux.\r\n", scale);
+            std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] Scale changed to %.2fx.\r\n",
+                          static_cast<double>(scale) / kScaleOne);
             Log(line);
         }
         message->message = WM_NULL;
-    } else if (message->message >= WM_MOUSEFIRST && message->message <= WM_MOUSELAST) {
-        RemapPoint(message);
     }
+    // Other mouse messages keep their raw window coordinates: the panel tree
+    // (HUD buttons, minimap, dialogs) hit-tests window-space rects. The zoom
+    // crop is applied at the view boundary instead (InstallViewMouseHooks and
+    // the Get_Cursor_Position hook).
     return result;
 }
-
 }
 
-bool initializeGameplayZoom(HMODULE module) {
-    if (g_initialized) return true;
+bool remapZoomPoint(LONG* x, LONG* y) {
+    return mapZoomedPoint(x, y);
+}
+
+#pragma optimize( "s", on )
+void initializeGameplayZoom(HMODULE module) {
     SetLogPath(module);
-    g_initialized = PatchPeekMessageCall()
-        && PatchRelativeCall(kDrawViewCall, &HookedDrawView)
-        && PatchViewFrameFinalizer();
-    if (!g_initialized && !RollbackInstalledHooks())
-        Log("[GB Gameplay Zoom] Hook rollback failed; executable code protection may be inconsistent.\r\n");
-    Log(g_initialized
-            ? "[GB Gameplay Zoom] Wheel and view hooks installed.\r\n"
-            : "[GB Gameplay Zoom] Hook installation failed; executable version is not supported.\r\n");
-    return g_initialized;
+    setHookCall((void*)kDrawViewCall, HookedDrawView);
+    setHookCall((void*)kPeekMessageCall, HookedPeekMessageA);
+    writeNops(static_cast<DWORD>(kPeekMessageCall + 5), 1);
+    //writeNops(static_cast<DWORD>(kFinalizeViewFrame + 5), 2);
+    // World-space get_mouse_pos consumers pick world tiles with these
+    // coordinates, so their call sites get the crop-mapped transcription; the
+    // UI hover path tests window-space panel rects and keeps the raw one.
+    setHookCall((void*)kTribeOutlineGetMousePosCall, RGE_Base_Game__get_mouse_pos_zoom);
+    setHookCall((void*)kViewOutlineGetMousePosCall, RGE_Base_Game__get_mouse_pos_zoom);
+    setHookCall((void*)kPaintBrushGetMousePosCall, RGE_Base_Game__get_mouse_pos_zoom);
+    setHookCall((void*)kPointingAtGetMousePosCall, RGE_Base_Game__get_mouse_pos_raw);
+    setHook((void*)kGetCursorPosition, RGE_View__Get_Cursor_Position_zoom);
+    setHook((void*)kDrawViewRect, RGE_Diamond_Map__draw_view_rect_zoom);
+    Log("[GB Gameplay Zoom] Gameplay and minimap hooks installed.\r\n");
 }
+#pragma optimize( "", on )

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "wallbuild.h"
 #include "registry.h"
+#include "zoom.h"
 
 int sign(int a)
 {
@@ -112,6 +113,7 @@ void __fastcall TRIBE_Main_View__draw_multi_object_outline_new(TRIBE_Main_View* 
         POINT pt;
         RGE_Pick_Info pick_info;
         RGE_Base_Game__get_mouse_pos(*base_game, &pt);
+        remapZoomPoint(&pt.x, &pt.y);  // pick in the zoomed crop the player sees
         if (!main_view->vfptr->is_inside(main_view, pt.x, pt.y)
             || RGE_Main_View__pick1(
                 (RGE_Main_View*)main_view,

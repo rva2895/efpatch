@@ -1,5 +1,5 @@
-#define NOMINMAX
-#define WINDOWS_IGNORE_PACKING_MISMATCH
+#include "stdafx.h"
+
 #include <Windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -204,7 +204,7 @@ HRESULT presentD3D11Frame(HWND window, DWORD width, DWORD height,
     g_context->UpdateSubresource(g_indexTexture, 0, nullptr, pixels, pitch, 0);
     g_context->UpdateSubresource(g_paletteTexture, 0, nullptr, colors, sizeof(colors), 0);
 
-    const float scale = std::min(static_cast<float>(g_outputWidth) / width,
+    const float scale = min(static_cast<float>(g_outputWidth) / width,
                                  static_cast<float>(g_outputHeight) / height);
     const float viewportWidth = width * scale;
     const float viewportHeight = height * scale;

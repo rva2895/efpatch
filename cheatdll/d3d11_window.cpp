@@ -1,4 +1,5 @@
-#define WINDOWS_IGNORE_PACKING_MISMATCH
+#include "stdafx.h"
+
 #include "d3d11_window.h"
 #include <windowsx.h>
 

@@ -150,6 +150,7 @@
 #include "databank.h"
 #include "personinfo.h"
 #include "mods.h"
+#include "zoom.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -375,6 +376,9 @@ void setHooksCC()
 
     setLanguageDllHooks();
     setUTF8Hooks();
+
+    //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
+    initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }
