@@ -69,6 +69,11 @@ TDrawArea* g_altArea = nullptr;
 TDrawArea* g_screenArea = nullptr;
 LONG g_viewportW = 0;
 LONG g_viewportH = 0;
+// Screen-x -> crop-relative-x remap table for the present: the mapping is
+// row-invariant, so it is built once per scale instead of per pixel.
+std::vector<std::uint16_t> g_presentColLut;
+std::uint32_t g_presentColLutScale = 0;
+LONG g_presentColLutAltW = 0;
 
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove);
 
@@ -160,10 +165,33 @@ void PresentZoomedFrame(RGE_View* view) {
 
     // CurDisplayOffsets is the row-pointer table Update_Render_Pointers fills
     // with one row per Height line while the surface is locked.
-    
     auto** srcRows = reinterpret_cast<std::uint8_t**>(alt->CurDisplayOffsets);
     auto** dstRows = reinterpret_cast<std::uint8_t**>(screen->CurDisplayOffsets);
-    if (srcRows && dstRows) {
+    if (!srcRows || !dstRows) {
+        TDrawArea__Unlock(alt, "zoom::present_alt");
+        return;
+    }
+
+    if (scale == kScaleOne) {
+        // Identity at 1x: the crop spans the buffer, so rows copy 1:1.
+        for (LONG y = 0; y < visH; ++y) {
+            const LONG sy = cropY + std::min<LONG>(y, cropH - 1);
+            std::memcpy(dstRows[y], srcRows[sy] + cropX, static_cast<std::size_t>(visW));
+        }
+    } else {
+        // The screen-x -> crop-x mapping is row-invariant: remap it once per
+        // scale into a table (same math the per-pixel loop used) so the row
+        // loop is a division-free gather.
+        if (scale != g_presentColLutScale || alt->Width != g_presentColLutAltW
+            || static_cast<LONG>(g_presentColLut.size()) != visW) {
+            g_presentColLutScale = scale;
+            g_presentColLutAltW = alt->Width;
+            g_presentColLut.resize(static_cast<std::size_t>(visW));
+            for (LONG x = 0; x < visW; ++x) {
+                g_presentColLut[x] = static_cast<std::uint16_t>(std::min<LONG>(
+                    static_cast<LONG>(static_cast<std::int64_t>(x) * kScaleOne / scale), cropW - 1));
+            }
+        }
         for (LONG y = 0; y < visH; ++y) {
             const LONG sy = cropY + std::min<LONG>(
                 static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
@@ -172,9 +200,7 @@ void PresentZoomedFrame(RGE_View* view) {
             for (LONG x = 0; x < visW; ++x) {
                 // Crop-relative column: src already points at the crop origin,
                 // so adding cropX here would sample the anchor twice.
-                const LONG sx = std::min<LONG>(
-                    static_cast<LONG>(static_cast<std::int64_t>(x) * kScaleOne / scale), cropW - 1);
-                dst[x] = src[sx];
+                dst[x] = src[g_presentColLut[x]];
             }
         }
     }
@@ -244,6 +270,22 @@ void __fastcall RGE_Base_Game__get_mouse_pos_zoom(RGE_Base_Game* game, void*, ta
     mapZoomedPoint(&point->x, &point->y);
 }
 
+// True when the view's render rect extends past the visible viewport: the
+// sub-1x relocation stretches it over the UI band, which the vanilla rect
+// (from the screen_coords spreadsheet) never covered, so acceptance tests
+// against the rect must clamp to the viewport.
+bool ViewRectStretched(const RGE_View* view) {
+    return g_viewportW > 0
+        && (view->render_rect.right - view->render_rect.left + 1 > g_viewportW
+            || view->render_rect.bottom - view->render_rect.top + 1 > g_viewportH);
+}
+
+// True when a window point lands in the visible viewport.
+bool PointInViewport(const RGE_View* view, LONG x, LONG y) {
+    return x >= view->render_rect.left && x < view->render_rect.left + g_viewportW
+        && y >= view->render_rect.top && y < view->render_rect.top + g_viewportH;
+}
+
 // Zoom-aware replacement for RGE_View::Get_Cursor_Position (00610D80).
 int __fastcall RGE_View__Get_Cursor_Position_zoom(RGE_View* view, void*, tagPOINT* point, int adjustX, int adjustY)
 {
@@ -254,11 +296,15 @@ int __fastcall RGE_View__Get_Cursor_Position_zoom(RGE_View* view, void*, tagPOIN
         if (point->x > 0x7FFF) point->x -= 0x10000;
         if (point->y > 0x7FFF) point->y -= 0x10000;
     }
+    if (!view) return 0;
+    // Sub-1x: the visible world is the viewport rect in window space (the UI
+    // band lies outside it), so refuse out-of-viewport points *before* mapping
+    // them into the crop.
+    if (ViewRectStretched(view) && !PointInViewport(view, point->x, point->y)) return 0;
     // Crop in client space, before the render-rect offset, so the math matches the panel-space zoom rect.
     mapZoomedPoint(&point->x, &point->y);
     point->x += adjustX;
     point->y += adjustY;
-    if (!view) return 0;
     return point->x >= view->render_rect.left && point->x <= view->render_rect.right
         && point->y >= view->render_rect.top && point->y <= view->render_rect.bottom;
 }
@@ -284,8 +330,40 @@ ViewMouseAction g_viewMouseOriginals[kViewMouseSlotCount] = {};
 bool g_viewMouseHooksInstalled = false;
 
 int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int shift_key) {
-    mapZoomedPoint(&x, &y);  // identity at 1x
-    return g_viewMouseOriginals[slot](view, x, y, ctrl_key, shift_key);
+    auto* rge_view = static_cast<RGE_View*>(view);
+    // Sub-1x: the stretched panel rect accepts the whole window, but the world
+    // may only react inside the visible viewport (the vanilla rect excludes the
+    // UI). In-flight captured drags keep flowing across the UI band.
+    if (ViewRectStretched(rge_view) && !rge_view->mouse_captured
+        && !PointInViewport(rge_view, x, y)) {
+        return 1;  // swallowed so the panel walk does not fall through
+    }
+    LONG mappedX = x;
+    LONG mappedY = y;
+    if (!mapZoomedPoint(&mappedX, &mappedY) && rge_view->mouse_captured) {
+        // A captured drag crossing the UI band / viewport edge: vanilla pins
+        // the live corner at the world edge (bound_point into clip_rect).
+        // Clamp in window space and map, so the corner rides that edge instead
+        // of jumping to raw coordinates mid-drag.
+        LONG clampedX = std::clamp<LONG>(x, rge_view->render_rect.left,
+                                         rge_view->render_rect.left + g_viewportW - 1);
+        LONG clampedY = std::clamp<LONG>(y, rge_view->render_rect.top,
+                                         rge_view->render_rect.top + g_viewportH - 1);
+        mapZoomedPoint(&clampedX, &clampedY);
+        mappedX = clampedX;
+        mappedY = clampedY;
+    }
+    int result = g_viewMouseOriginals[slot](view, mappedX, mappedY, ctrl_key, shift_key);
+    // TPanel::handle_mouse_down stored the raw dispatch coordinates into
+    // mouse_down_x/y before this action ran, but everything downstream of the
+    // down (the drag-select box anchored by start_scroll_view, the move
+    // tolerance, the up action's corners) works in crop space. Re-sync the
+    // anchor so the rectangle is pinned to the cursor.
+    if (slot == 0 || slot == 4) {
+        rge_view->mouse_down_x = static_cast<int>(mappedX);
+        rge_view->mouse_down_y = static_cast<int>(mappedY);
+    }
+    return result;
 }
 
 int __fastcall ViewMouseLeftDownHook(void* view, void*, int x, int y, int ctrl_key, int shift_key) {
@@ -316,6 +394,26 @@ int __fastcall ViewMouseRightUpHook(void* view, void*, int x, int y, int ctrl_ke
     return CallZoomedViewMouse(6, view, x, y, ctrl_key, shift_key);
 }
 
+// RGE_View::pointing_at (hover/tooltip): calc_pointing_at tests it before the
+// HUD button panels, so over the UI band it must refuse, and its coordinates
+// are world picks, so they go through the crop like the actions above.
+constexpr int kViewPointingAt = 64;
+using ViewPointingAtAction = int (__thiscall*)(void*, int, int, int*, int*, int*, int*, char*, int);
+ViewPointingAtAction g_viewPointingAtOriginal = nullptr;
+
+int __fastcall ViewPointingAtHook(void* view, void*, int x, int y, int* item, int* sub_item,
+                                  int* extended, int* string_id, char* text, int max_text)
+{
+    auto* rge_view = static_cast<RGE_View*>(view);
+    if (ViewRectStretched(rge_view) && !PointInViewport(rge_view, x, y)) {
+        return 0;  // over the UI band: the panel tooltips handle it
+    }
+    // Raw coordinates: pointing_at only gates the point against the panel rect
+    // and reports the per-frame hover cache, which is already crop-correct via
+    // the Get_Cursor_Position hook.
+    return g_viewPointingAtOriginal(view, x, y, item, sub_item, extended, string_id, text, max_text);
+}
+
 // Swaps the main view's mouse action slots for the zoom-aware wrappers. The
 // vtable is per-class, so one install covers every instance and stays valid
 // across games.
@@ -339,6 +437,12 @@ void InstallViewMouseHooks(TRIBE_Main_View* view)
             g_viewMouseOriginals[i] = reinterpret_cast<ViewMouseAction>(*slot);
             *slot = kWrappers[i];
         }
+    }
+    ViewPointingAtAction* pointingSlot =
+        reinterpret_cast<ViewPointingAtAction*>(vtable + kViewPointingAt);
+    if (*pointingSlot != reinterpret_cast<ViewPointingAtAction>(ViewPointingAtHook)) {
+        g_viewPointingAtOriginal = *pointingSlot;
+        *pointingSlot = reinterpret_cast<ViewPointingAtAction>(ViewPointingAtHook);
     }
     VirtualProtect(vtable, 0x1000, protection, &protection);
     FlushInstructionCache(GetCurrentProcess(), vtable, 0x1000);
@@ -499,7 +603,24 @@ void RelocViewportForScale(std::uint32_t targetScale) {
                       static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
         Log(line);
         view->vfptr->set_rect_1(view, 0, 0, neededW, neededH);   // panel + buffers + spans + camera cache
+        // The rect setup propagates the view rect into the mouse pointer's game
+        // window; without this the custom cursor (with its stale world facet)
+        // keeps drawing over the UI band at sub-1x. Keep it on the visible
+        // viewport, matching the vanilla rect.
+        if (TMousePointer* mouse_pointer = (*base_game)->mouse_pointer) {
+            TMousePointer__set_game_window(mouse_pointer, view->render_rect.left, view->render_rect.top,
+                                           view->render_rect.left + g_viewportW,
+                                           view->render_rect.top + g_viewportH);
+        }
     }
+    // The panel clip must follow the needed extent unconditionally: zooming in
+    // past 1x lands on a viewport-sized extent where no relocation runs, and a
+    // stale widened clip from a previous sub-1x state would let drags cross the
+    // UI band (bound_point clamps into this rect).
+    view->clip_rect.left = 0;
+    view->clip_rect.top = 0;
+    view->clip_rect.right = neededW - 1;
+    view->clip_rect.bottom = neededH - 1;
 }
 
 // Handles wheel zoom and mouse coordinates.
@@ -553,6 +674,7 @@ BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT ma
         }
         message->message = WM_NULL;
     }
+
     // Other mouse messages keep their raw window coordinates: the panel tree
     // (HUD buttons, minimap, dialogs) hit-tests window-space rects. The zoom
     // crop is applied at the view boundary instead (InstallViewMouseHooks and
