@@ -35,6 +35,15 @@ constexpr std::uintptr_t kViewOutlineGetMousePosCall = 0x0060C149;
 constexpr std::uintptr_t kPaintBrushGetMousePosCall = 0x0060CAFE;
 // RGE_View::Get_Cursor_Position; replaced with a zoom-aware implementation.
 constexpr std::uintptr_t kGetCursorPosition = 0x00610D80;
+// The TRIBE_Main_View vftable (from the constructor's vfptr store): the copy
+// source for our own table...
+constexpr std::uintptr_t kTribeMainViewVftable = 0x6691A4;
+// ...and the immediate of `mov dword ptr [esi], 0x6691A4` inside
+// TRIBE_Main_View::TRIBE_Main_View (C7 06 A4 91 66 00), which gets patched to
+// store our table instead. The table itself is 83 slots (from the IDA
+// initializer).
+constexpr std::uintptr_t kTribeMainViewVftableStore = 0x5FA8FA;
+constexpr int kViewVtableSlots = 83;
 // RGE_Diamond_Map::draw_view_rect; minimap viewport rect, replaced with a zoom-aware transcription.
 constexpr std::uintptr_t kDrawViewRect = 0x00456F90;
 constexpr std::size_t kPopupActiveOffset = 0xB44;
@@ -69,6 +78,10 @@ TDrawArea* g_altArea = nullptr;
 TDrawArea* g_screenArea = nullptr;
 LONG g_viewportW = 0;
 LONG g_viewportH = 0;
+// Set when a main view is deleted: its replacement must be relocated to the
+// persisted zoom level once it is laid out (armed by the first draw, executed
+// by the settle block in the message pump).
+bool g_viewReattachPending = false;
 // Screen-x -> crop-relative-x remap table for the present: the mapping is
 // row-invariant, so it is built once per scale instead of per pixel.
 std::vector<std::uint16_t> g_presentColLut;
@@ -116,24 +129,7 @@ LONG CalculateOrigin(LONG extent, LONG cropExtent) {
     return (extent - cropExtent) / 2;
 }
 
-// Checks whether a popup is open.
-bool IsPopupActive() {
-    const auto application = *reinterpret_cast<std::uintptr_t*>(kApplicationInstance);
-    return application
-        && *reinterpret_cast<const std::uint32_t*>(application + kPopupActiveOffset) != 0;
-}
-
 void RelocViewportForScale(std::uint32_t targetScale);
-
-void ResetZoomForPopup() {
-    if (g_targetScale <= kScaleOne && CurrentScale() <= kScaleOne) return;
-    g_targetScale = kScaleOne;
-    g_transitionStartScale = kScaleOne;
-    g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
-    g_settlePending = false;
-    RelocViewportForScale(kScaleOne);
-    Log("[GB Gameplay Zoom] Reset to 1x for popup UI.\r\n");
-}
 
 // Presents the composed alt frame into the visible viewport, resampled about the
 // viewport centre: 1:1 at 1x, magnified above, minified below. The engine renders
@@ -210,12 +206,26 @@ void PresentZoomedFrame(RGE_View* view) {
     TDrawArea__Unlock(alt, "zoom::present_alt");
 }
 
+// Captures the visible viewport extent (and the screen area) from the view's
+// vanilla render rect. Runs on the first drawn frame, not on the first zoom
+// event: the captured-drag clamp in CallZoomedViewMouse compares against these
+// extents, and before the first zoom they were still zero, so every captured
+// mouse event clamped into the inverted empty rect [left, left-1] and the drag
+// anchor landed on the view corner.
+void CaptureViewport(const RGE_View* view) {
+    if (!view || g_viewportW) return;
+    g_viewportW = view->render_rect.right - view->render_rect.left + 1;
+    g_viewportH = view->render_rect.bottom - view->render_rect.top + 1;
+    g_screenArea = view->render_area;
+}
+
 void __fastcall HookedDrawView(RGE_View* view, void*, unsigned __int8 function_mode_in, TDrawArea* draw_area_in)
 {
     g_viewLeft = view->pnl_x;
     g_viewTop = view->pnl_y;
     g_viewWidth = view->pnl_wid;
     g_viewHeight = view->pnl_hgt;
+    CaptureViewport(view);
     RGE_View__draw_view(view, function_mode_in, draw_area_in);
     PresentZoomedFrame(view);
 }
@@ -328,6 +338,19 @@ using ViewMouseHook = int (__fastcall*)(void*, void*, int, int, int, int);
 
 ViewMouseAction g_viewMouseOriginals[kViewMouseSlotCount] = {};
 bool g_viewMouseHooksInstalled = false;
+// Our own TRIBE_Main_View vftable: a full copy of the vanilla table with the
+// zoom-aware wrappers written over the wrapped slots. The constructor's vtable
+// store is patched to hand this out, so every constructed instance is born
+// with it; nothing is ever written to the vanilla .rdata table.
+DWORD g_viewVtable[kViewVtableSlots];
+
+// Vector deleting destructor (slot 0): the main view destructor destroys and
+// deletes alt_render_area in place, so the owned alt buffer dies with the view.
+constexpr int kViewVecDelDtor = 0;
+using ViewVecDelDtorAction = void* (__thiscall*)(void*, unsigned int);
+using ViewVecDelDtorHook = void* (__fastcall*)(void*, void*, unsigned int);
+ViewVecDelDtorAction g_viewDeleteOriginal = nullptr;
+void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags);
 
 int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int shift_key) {
     auto* rge_view = static_cast<RGE_View*>(view);
@@ -340,7 +363,10 @@ int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int 
     }
     LONG mappedX = x;
     LONG mappedY = y;
-    if (!mapZoomedPoint(&mappedX, &mappedY) && rge_view->mouse_captured) {
+    // The clamp is only defined against a captured viewport; without one
+    // (no draw yet) keep the vanilla raw coordinates.
+    if (!mapZoomedPoint(&mappedX, &mappedY) && rge_view->mouse_captured
+        && g_viewportW > 0 && g_viewportH > 0) {
         // A captured drag crossing the UI band / viewport edge: vanilla pins
         // the live corner at the world edge (bound_point into clip_rect).
         // Clamp in window space and map, so the corner rides that edge instead
@@ -362,6 +388,14 @@ int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int 
     if (slot == 0 || slot == 4) {
         rge_view->mouse_down_x = static_cast<int>(mappedX);
         rge_view->mouse_down_y = static_cast<int>(mappedY);
+        // Diagnostic: what the world actually received for this click.
+        char line[160]{};
+        std::snprintf(line, sizeof(line),
+                      "[GB Zoom] down slot %d raw %ld,%ld -> mapped %ld,%ld (scale %.3f, view %ldx%ld, vp %ldx%ld)\r\n",
+                      slot, x, y, mappedX, mappedY, static_cast<double>(CurrentScale()) / kScaleOne,
+                      static_cast<LONG>(g_viewWidth), static_cast<LONG>(g_viewHeight),
+                      g_viewportW, g_viewportH);
+        Log(line);
     }
     return result;
 }
@@ -414,14 +448,17 @@ int __fastcall ViewPointingAtHook(void* view, void*, int x, int y, int* item, in
     return g_viewPointingAtOriginal(view, x, y, item, sub_item, extended, string_id, text, max_text);
 }
 
-// Swaps the main view's mouse action slots for the zoom-aware wrappers. The
-// vtable is per-class, so one install covers every instance and stays valid
-// across games.
-void InstallViewMouseHooks(TRIBE_Main_View* view)
+// Builds our own copy of the TRIBE_Main_View vftable (vanilla content with the
+// zoom-aware wrappers written over the wrapped slots) and patches the vtable
+// store inside TRIBE_Main_View::TRIBE_Main_View to hand out our table: the
+// constructor stores the vftable with `mov dword ptr [esi], imm32` — the
+// immediate sits at kTribeMainViewVftableStore. Every instance the game ever
+// constructs, past or future, is born with our vtable; the vanilla table in
+// .rdata is never touched.
+void InstallViewHooks()
 {
-    if (g_viewMouseHooksInstalled || !view) return;
-    ViewMouseHook* vtable = reinterpret_cast<ViewMouseHook*>(*reinterpret_cast<void**>(view));
-    if (!vtable) return;
+    memcpy(g_viewVtable, reinterpret_cast<const void*>(kTribeMainViewVftable),
+           sizeof(g_viewVtable));
     constexpr int kSlots[kViewMouseSlotCount] = {
         kViewMouseLeftDown, kViewMouseLeftMove, kViewMouseLeftUp, kViewMouseLeftDblClick,
         kViewMouseRightDown, kViewMouseRightMove, kViewMouseRightUp};
@@ -429,24 +466,40 @@ void InstallViewMouseHooks(TRIBE_Main_View* view)
         ViewMouseLeftDownHook, ViewMouseLeftMoveHook, ViewMouseLeftUpHook,
         ViewMouseLeftDblClickHook, ViewMouseRightDownHook, ViewMouseRightMoveHook,
         ViewMouseRightUpHook};
-    DWORD protection = 0;
-    if (!VirtualProtect(vtable, 0x1000, PAGE_EXECUTE_READWRITE, &protection)) return;
     for (int i = 0; i < kViewMouseSlotCount; ++i) {
-        ViewMouseHook* slot = vtable + kSlots[i];
-        if (*slot != kWrappers[i]) {
-            g_viewMouseOriginals[i] = reinterpret_cast<ViewMouseAction>(*slot);
-            *slot = kWrappers[i];
-        }
+        g_viewMouseOriginals[i] = reinterpret_cast<ViewMouseAction>(g_viewVtable[kSlots[i]]);
+        g_viewVtable[kSlots[i]] = reinterpret_cast<DWORD>(kWrappers[i]);
     }
-    ViewPointingAtAction* pointingSlot =
-        reinterpret_cast<ViewPointingAtAction*>(vtable + kViewPointingAt);
-    if (*pointingSlot != reinterpret_cast<ViewPointingAtAction>(ViewPointingAtHook)) {
-        g_viewPointingAtOriginal = *pointingSlot;
-        *pointingSlot = reinterpret_cast<ViewPointingAtAction>(ViewPointingAtHook);
-    }
-    VirtualProtect(vtable, 0x1000, protection, &protection);
-    FlushInstructionCache(GetCurrentProcess(), vtable, 0x1000);
+    g_viewPointingAtOriginal =
+        reinterpret_cast<ViewPointingAtAction>(g_viewVtable[kViewPointingAt]);
+    g_viewVtable[kViewPointingAt] = reinterpret_cast<DWORD>(ViewPointingAtHook);
+    g_viewDeleteOriginal =
+        reinterpret_cast<ViewVecDelDtorAction>(g_viewVtable[kViewVecDelDtor]);
+    g_viewVtable[kViewVecDelDtor] = reinterpret_cast<DWORD>(ViewDeleteHook);
+    writeDword(static_cast<DWORD>(kTribeMainViewVftableStore),
+               reinterpret_cast<DWORD>(g_viewVtable));
     g_viewMouseHooksInstalled = true;
+}
+
+void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags)
+{
+    auto* rge_view = static_cast<RGE_View*>(view);
+    // Drop ownership before the original destructor tears alt_render_area down
+    // with the view; the next wheel recreates the buffer for the active view.
+    if (rge_view->alt_render_area == g_altArea) {
+        g_altArea = nullptr;
+        g_screenArea = nullptr;
+    }
+    g_altActive = false;
+    // The world the zoom state described is gone with the view: settle at 1x so
+    // the next view starts coherent and the next wheel anchors from there.
+    g_targetScale = kScaleOne;
+    g_transitionStartScale = kScaleOne;
+    g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
+    g_settlePending = false;
+    g_wheelRemainder = 0;
+    Log("[GB Gameplay Zoom] main view deleted: zoom state reset to 1x.\r\n");
+    return g_viewDeleteOriginal(view, flags);
 }
 
 // Zoom-aware replacement for RGE_Diamond_Map::draw_view_rect (00456F90).
@@ -556,15 +609,14 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     TRIBE_Main_View* view = game_screen->main_view;
     if (!view || !view->save_area1 || !view->render_area) return;
 
-    // The view's mouse actions must exist before the first zoomed frame so
-    // world clicks map through the active crop.
-    InstallViewMouseHooks(view);
+    // Re-apply the vtable patch here, at first use: writing it at DLL init is
+    // too early — the exe's own startup patching runs after us and restores
+    // the vanilla table, silently wiping the wrappers. Idempotent.
+    //InstallViewHooks();
 
-    if (!g_viewportW) {
-        g_viewportW = view->render_rect.right - view->render_rect.left + 1;
-        g_viewportH = view->render_rect.bottom - view->render_rect.top + 1;
-        g_screenArea = view->render_area;
-    }
+    // Same capture as the first drawn frame; still needed when the first
+    // wheel beats the first draw. The structs share the TPanel layout prefix.
+    CaptureViewport(reinterpret_cast<const RGE_View*>(view));
     if (!g_viewportW || !g_viewportH) return;
 
     // While a transition is running, the buffers must cover the whole animated
@@ -621,16 +673,15 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     view->clip_rect.top = 0;
     view->clip_rect.right = neededW - 1;
     view->clip_rect.bottom = neededH - 1;
+    
+    view->vfptr->set_redraw(view, 2);
 }
 
 // Handles wheel zoom and mouse coordinates.
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove) {
     const BOOL result = PeekMessageA(message, window, minimum, maximum, remove);
     if (!result || !message) return result;
-    if (IsPopupActive()) {
-        ResetZoomForPopup();
-        return result;
-    }
+
     // Once a zoom-in transition finishes, shrink the relocated viewport back to
     // the target extent; it stays sized for the start scale meanwhile so the
     // animated crop never exceeds the buffer. Done here (outside the draw) for
@@ -677,7 +728,7 @@ BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT ma
 
     // Other mouse messages keep their raw window coordinates: the panel tree
     // (HUD buttons, minimap, dialogs) hit-tests window-space rects. The zoom
-    // crop is applied at the view boundary instead (InstallViewMouseHooks and
+    // crop is applied at the view boundary instead (the view vtable hooks and
     // the Get_Cursor_Position hook).
     return result;
 }
@@ -702,6 +753,7 @@ void initializeGameplayZoom(HMODULE module) {
     setHookCall((void*)kPaintBrushGetMousePosCall, RGE_Base_Game__get_mouse_pos_zoom);
     setHookCall((void*)kPointingAtGetMousePosCall, RGE_Base_Game__get_mouse_pos_raw);
     setHook((void*)kGetCursorPosition, RGE_View__Get_Cursor_Position_zoom);
+    InstallViewHooks();
     setHook((void*)kDrawViewRect, RGE_Diamond_Map__draw_view_rect_zoom);
     Log("[GB Gameplay Zoom] Gameplay and minimap hooks installed.\r\n");
 }
