@@ -18,8 +18,9 @@ namespace {
 
 // Addresses for the supported x2 executable.
 constexpr std::uintptr_t kDrawViewCall = 0x0060BC64;
+// PeekMessage call site in the game's main loop: hosts the per-frame zoom
+// settle (outside frame composition, where a mid-draw resize flickers).
 constexpr std::uintptr_t kPeekMessageCall = 0x00425EEF;
-constexpr std::uintptr_t kPeekMessageIat = 0x00654348;
 constexpr std::uintptr_t kFinalizeViewFrame = 0x0060BC6E;
 constexpr std::uintptr_t kSurfaceLock = 0x00472A70;
 constexpr std::uintptr_t kSurfaceUnlock = 0x00472B20;
@@ -46,16 +47,20 @@ constexpr std::uintptr_t kTribeMainViewVftableStore = 0x5FA8FA;
 constexpr int kViewVtableSlots = 83;
 // RGE_Diamond_Map::draw_view_rect; minimap viewport rect, replaced with a zoom-aware transcription.
 constexpr std::uintptr_t kDrawViewRect = 0x00456F90;
-constexpr std::size_t kPopupActiveOffset = 0xB44;
-// Zoom range and wheel response, in 16.16 fixed point.
+// Zoom range, in 16.16 fixed point.
 constexpr std::uint32_t kScaleOne = 1u << 16;
 constexpr std::uint32_t kMaximumScale = 4u << 16;
 constexpr std::uint32_t kMinimumScale = kScaleOne / 2;  // 0.5x floor
-constexpr std::uint32_t kWheelStepScale = 81920;        // 1.25x per wheel notch
 constexpr DWORD kZoomTransitionMilliseconds = 180;
+// Wheel zoom ladder bounds, in 1.25x rungs from 1x. The end rungs snap to the
+// floor and ceiling: level -4 rounds below 0.5x, level +7 rounds above 4x.
+constexpr int kZoomLevelMin = -4;
+constexpr int kZoomLevelMax = 7;
 
 std::uint32_t g_targetScale = kScaleOne;
-std::int32_t g_wheelRemainder = 0;
+// Ladder level behind g_targetScale (0 = 1x); the scale is recomputed from the
+// level, never chained off the previous scale.
+int g_zoomLevel = 0;
 std::uint32_t g_transitionStartScale = kScaleOne;
 DWORD g_transitionStartTime = 0;
 // Set while a scale transition runs; once CurrentScale() reaches the target,
@@ -76,6 +81,8 @@ char g_logPath[MAX_PATH]{};
 bool g_altActive = false;
 TDrawArea* g_altArea = nullptr;
 TDrawArea* g_screenArea = nullptr;
+LONG g_viewportX = 0;
+LONG g_viewportY = 0;
 LONG g_viewportW = 0;
 LONG g_viewportH = 0;
 // Set when a main view is deleted: its replacement must be relocated to the
@@ -129,13 +136,28 @@ LONG CalculateOrigin(LONG extent, LONG cropExtent) {
     return (extent - cropExtent) / 2;
 }
 
+// Zoom ladder rung for a level: 1.25^level in 16.16 fixed point, computed from
+// the level index with integer math instead of chained off the previous scale,
+// so every visit to a level yields the identical scale and zooming out then
+// back in lands on the exact same rung (no accumulated rounding).
+std::uint32_t ScaleForZoomLevel(int level) {
+    if (level <= kZoomLevelMin) return kMinimumScale;
+    if (level >= kZoomLevelMax) return kMaximumScale;
+    std::uint32_t scale = kScaleOne;
+    for (int i = 0; i < level; ++i)   // up-rungs: *5/4 divides exactly here
+        scale = static_cast<std::uint32_t>(scale * 5u / 4u);
+    for (int i = 0; i > level; --i)   // down-rungs: *4/5, rounded to nearest
+        scale = static_cast<std::uint32_t>((scale * 8u + 5u) / 10u);
+    return scale;
+}
+
 void RelocViewportForScale(std::uint32_t targetScale);
 
 // Presents the composed alt frame into the visible viewport, resampled about the
 // viewport centre: 1:1 at 1x, magnified above, minified below. The engine renders
 // terrain and objects into the alt surface (use_alt_render_area), so this only
 // resamples what already exists. The enclosing screen draw holds the screen lock.
-void PresentZoomedFrame(RGE_View* view) {
+void PresentZoomedFrame(RGE_Main_View* view) {
     if (!g_altActive) return;
     TDrawArea* alt = view->alt_render_area;
     if (!alt) return;
@@ -144,6 +166,12 @@ void PresentZoomedFrame(RGE_View* view) {
     const LONG visW = g_viewportW;
     const LONG visH = g_viewportH;
     if (visW <= 0 || visH <= 0) return;
+    // The visible viewport sits at the captured vanilla origin in the screen
+    // area, not at the window corner: the editor offsets the view (toolbars,
+    // status bars), so the crop must land there — while the panel itself is
+    // relocated to (0,0) for the renderer frame.
+    const LONG visX = g_viewportX;
+    const LONG visY = g_viewportY;
     const LONG cropW = std::clamp<LONG>(
         static_cast<LONG>(static_cast<std::int64_t>(visW) * kScaleOne / scale), 1, alt->Width);
     const LONG cropH = std::clamp<LONG>(
@@ -172,7 +200,7 @@ void PresentZoomedFrame(RGE_View* view) {
         // Identity at 1x: the crop spans the buffer, so rows copy 1:1.
         for (LONG y = 0; y < visH; ++y) {
             const LONG sy = cropY + std::min<LONG>(y, cropH - 1);
-            std::memcpy(dstRows[y], srcRows[sy] + cropX, static_cast<std::size_t>(visW));
+            std::memcpy(dstRows[visY + y] + visX, srcRows[sy] + cropX, static_cast<std::size_t>(visW));
         }
     } else {
         // The screen-x -> crop-x mapping is row-invariant: remap it once per
@@ -192,7 +220,7 @@ void PresentZoomedFrame(RGE_View* view) {
             const LONG sy = cropY + std::min<LONG>(
                 static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
             const std::uint8_t* src = srcRows[sy] + cropX;
-            std::uint8_t* dst = dstRows[y];
+            std::uint8_t* dst = dstRows[visY + y] + visX;
             for (LONG x = 0; x < visW; ++x) {
                 // Crop-relative column: src already points at the crop origin,
                 // so adding cropX here would sample the anchor twice.
@@ -206,28 +234,53 @@ void PresentZoomedFrame(RGE_View* view) {
     TDrawArea__Unlock(alt, "zoom::present_alt");
 }
 
-// Captures the visible viewport extent (and the screen area) from the view's
-// vanilla render rect. Runs on the first drawn frame, not on the first zoom
-// event: the captured-drag clamp in CallZoomedViewMouse compares against these
-// extents, and before the first zoom they were still zero, so every captured
-// mouse event clamped into the inverted empty rect [left, left-1] and the drag
-// anchor landed on the view corner.
-void CaptureViewport(const RGE_View* view) {
-    if (!view || g_viewportW) return;
-    g_viewportW = view->render_rect.right - view->render_rect.left + 1;
-    g_viewportH = view->render_rect.bottom - view->render_rect.top + 1;
+// Captures the visible viewport extent — and its origin — from the view's
+// vanilla render rect, refreshed on every drawn frame while no zoom is
+// active: the vanilla rect is only readable then (it is relocated to (0,0)
+// while zoomed), and the editor re-lays its view out during loading, so a
+// first-frame snapshot goes stale and leaves the alt buffer smaller than the
+// panel — the terrain scroll blits then overrun it in OverlayMemCopy.
+// Refreshing also fixes the original sin of capturing on the first zoom
+// event: the captured-drag clamp compares against these extents, and before
+// the first zoom they were still zero, so every captured mouse event clamped
+// into the inverted empty rect [left, left-1] and the drag anchor landed on
+// the view corner. The origin is captured because relocation moves the panel
+// to (0,0) for the renderer frame, while the visible viewport (present
+// destination, mouse gates) stays at the vanilla position.
+void CaptureViewport(const RGE_Main_View* view) {
+    if (!view || g_altActive) return;
+    const LONG width = view->render_rect.right - view->render_rect.left + 1;
+    const LONG height = view->render_rect.bottom - view->render_rect.top + 1;
+    if (width <= 0 || height <= 0) return;   // retried on the next drawn frame
+    g_viewportX = view->render_rect.left;
+    g_viewportY = view->render_rect.top;
+    g_viewportW = width;
+    g_viewportH = height;
     g_screenArea = view->render_area;
 }
 
-void __fastcall HookedDrawView(RGE_View* view, void*, unsigned __int8 function_mode_in, TDrawArea* draw_area_in)
+void __fastcall HookedDrawView(RGE_Main_View* view, void*, unsigned __int8 function_mode_in, TDrawArea* draw_area_in)
 {
     g_viewLeft = view->pnl_x;
     g_viewTop = view->pnl_y;
     g_viewWidth = view->pnl_wid;
     g_viewHeight = view->pnl_hgt;
     CaptureViewport(view);
-    RGE_View__draw_view(view, function_mode_in, draw_area_in);
+    // While zoomed, the renderer frame and the alt buffer must stay coherent
+    // with the panel: the editor re-lays its view out during loading and on
+    // UI changes, and either a buffer smaller than the panel or a nonzero
+    // panel origin ends in an OverlayMemCopy overrun (the terrain scroll
+    // blits bound their rects by pnl and write through the alt buffer).
+    if (g_altActive && g_altArea
+        && (g_altArea->Width < view->pnl_wid || g_altArea->Height < view->pnl_hgt
+            || view->render_rect.left != 0 || view->render_rect.top != 0)) {
+        RelocViewportForScale(CurrentScale());
+    }
+    RGE_View__draw_view((RGE_View*)view, function_mode_in, draw_area_in);
     PresentZoomedFrame(view);
+
+    if (g_settlePending)
+        view->vfptr->set_redraw(view, 2);
 }
 
 // Maps a screen-space point through the centered zoom crop to render-buffer space.
@@ -236,23 +289,32 @@ void __fastcall HookedDrawView(RGE_View* view, void*, unsigned __int8 function_m
 bool mapZoomedPoint(LONG* x, LONG* y)
 {
     if (!x || !y) return false;
+    // Keyed on the alt frame being active, not on the scale: at exactly 1x
+    // the renderer still draws into the 0-based alt buffer, so the point must
+    // drop the captured vanilla origin (identity scale) — bailing on scale
+    // == 1x left raw window coordinates there and misanchored the editor's
+    // paint brush and world picks. When the alt frame is inactive the render
+    // frame is the vanilla screen, so raw coordinates are correct.
+    if (!g_altActive) return false;
     const std::uint32_t scale = CurrentScale();
-    if (scale == kScaleOne) return false;
-    const LONG left = g_viewLeft;
-    const LONG top = g_viewTop;
-    const LONG width = g_viewWidth;
-    const LONG height = g_viewHeight;
+    // The gate works in window space against the captured vanilla viewport —
+    // the panel itself is relocated to (0,0) for the renderer frame — and the
+    // result is a 0-based alt-buffer coordinate.
+    const LONG left = g_viewportX;
+    const LONG top = g_viewportY;
+    const LONG width = g_viewportW;
+    const LONG height = g_viewportH;
     if (width <= 0 || height <= 0) return false;
     if (*x < left || *y < top || *x >= left + width || *y >= top + height) return false;
     const LONG cropWidth = std::max<LONG>(1, static_cast<LONG>(
         static_cast<std::int64_t>(g_viewportW) * kScaleOne / scale));
     const LONG cropHeight = std::max<LONG>(1, static_cast<LONG>(
         static_cast<std::int64_t>(g_viewportH) * kScaleOne / scale));
-    const LONG originX = CalculateOrigin(width, cropWidth);
-    const LONG originY = CalculateOrigin(height, cropHeight);
-    *x = left + originX + static_cast<LONG>(
+    const LONG originX = CalculateOrigin(g_viewWidth, cropWidth);
+    const LONG originY = CalculateOrigin(g_viewHeight, cropHeight);
+    *x = originX + static_cast<LONG>(
         static_cast<std::int64_t>(*x - left) * kScaleOne / scale);
-    *y = top + originY + static_cast<LONG>(
+    *y = originY + static_cast<LONG>(
         static_cast<std::int64_t>(*y - top) * kScaleOne / scale);
     return true;
 }
@@ -290,10 +352,13 @@ bool ViewRectStretched(const RGE_View* view) {
             || view->render_rect.bottom - view->render_rect.top + 1 > g_viewportH);
 }
 
-// True when a window point lands in the visible viewport.
+// True when a window point lands in the visible viewport. Anchored to the
+// captured vanilla origin: after relocation the panel (and its rect) sit at
+// the window corner, while the viewport the user sees stays in place.
 bool PointInViewport(const RGE_View* view, LONG x, LONG y) {
-    return x >= view->render_rect.left && x < view->render_rect.left + g_viewportW
-        && y >= view->render_rect.top && y < view->render_rect.top + g_viewportH;
+    (void)view;
+    return x >= g_viewportX && x < g_viewportX + g_viewportW
+        && y >= g_viewportY && y < g_viewportY + g_viewportH;
 }
 
 // Zoom-aware replacement for RGE_View::Get_Cursor_Position (00610D80).
@@ -371,10 +436,8 @@ int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int 
         // the live corner at the world edge (bound_point into clip_rect).
         // Clamp in window space and map, so the corner rides that edge instead
         // of jumping to raw coordinates mid-drag.
-        LONG clampedX = std::clamp<LONG>(x, rge_view->render_rect.left,
-                                         rge_view->render_rect.left + g_viewportW - 1);
-        LONG clampedY = std::clamp<LONG>(y, rge_view->render_rect.top,
-                                         rge_view->render_rect.top + g_viewportH - 1);
+        LONG clampedX = std::clamp<LONG>(x, g_viewportX, g_viewportX + g_viewportW - 1);
+        LONG clampedY = std::clamp<LONG>(y, g_viewportY, g_viewportY + g_viewportH - 1);
         mapZoomedPoint(&clampedX, &clampedY);
         mappedX = clampedX;
         mappedY = clampedY;
@@ -497,7 +560,13 @@ void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags)
     g_transitionStartScale = kScaleOne;
     g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
     g_settlePending = false;
-    g_wheelRemainder = 0;
+    g_zoomLevel = 0;
+    // The next view recaptures its own viewport: a gameplay-to-editor switch
+    // must not reuse the previous session's extent or origin.
+    g_viewportX = 0;
+    g_viewportY = 0;
+    g_viewportW = 0;
+    g_viewportH = 0;
     Log("[GB Gameplay Zoom] main view deleted: zoom state reset to 1x.\r\n");
     return g_viewDeleteOriginal(view, flags);
 }
@@ -599,14 +668,25 @@ void __fastcall RGE_Diamond_Map__draw_view_rect_zoom(RGE_Diamond_Map* map, void*
     }
 }
 
+TRIBE_Main_View* get_view() {
+    TPanel* top_panel = TPanelSystem__getTop(panel_system);
+    switch ((DWORD)top_panel->vfptr)
+    {
+    case 0x00661C50:
+        return ((TRIBE_Screen_Sed*)top_panel)->main_view;
+    case 0x0065FE48:
+        return ((TRIBE_Screen_Game*)top_panel)->main_view;
+    default:
+        return nullptr;
+    }
+}
+
 // Relocates the main view (and its buffers) so the render extent matches the
 // visible window at the target scale: enlarged for sub-1x, back to the window
 // size at 1x and above. Idempotent per size; the camera is untouched (the
 // present resamples the buffer centre, where the camera always renders).
 void RelocViewportForScale(std::uint32_t targetScale) {
-    TRIBE_Screen_Game* game_screen = static_cast<TRIBE_Screen_Game*>(((TRIBE_Game*)(*base_game))->game_screen);
-    if (!game_screen) return;
-    TRIBE_Main_View* view = game_screen->main_view;
+    TRIBE_Main_View* view = get_view();
     if (!view || !view->save_area1 || !view->render_area) return;
 
     // Re-apply the vtable patch here, at first use: writing it at DLL init is
@@ -616,7 +696,7 @@ void RelocViewportForScale(std::uint32_t targetScale) {
 
     // Same capture as the first drawn frame; still needed when the first
     // wheel beats the first draw. The structs share the TPanel layout prefix.
-    CaptureViewport(reinterpret_cast<const RGE_View*>(view));
+    CaptureViewport((RGE_Main_View*)view);
     if (!g_viewportW || !g_viewportH) return;
 
     // While a transition is running, the buffers must cover the whole animated
@@ -649,7 +729,17 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     view->use_alt_render_area = 1;
     g_altActive = true;
 
-    if (view->pnl_wid != neededW || view->pnl_hgt != neededH) {
+    // The panel MUST sit at (0,0) whenever the alt buffer is in play — at
+    // every scale, not only when the extent changes: the world renderer bakes
+    // the panel origin into its tile coordinates every frame (RGE_View::update
+    // reads render_rect.left/top), while the alt buffer it renders into is
+    // 0-based — a nonzero-origin panel overruns the buffer and crashes. At
+    // >=1x the extent equals the vanilla size, so without the origin check the
+    // re-anchor never ran there and the first zoom-in in the editor crashed.
+    // The visible viewport keeps its place via the captured origin instead:
+    // the present destination and the mouse gates.
+    if (view->pnl_wid != neededW || view->pnl_hgt != neededH
+        || view->render_rect.left != 0 || view->render_rect.top != 0) {
         char line[128]{};
         std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld\r\n",
                       static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
@@ -660,9 +750,9 @@ void RelocViewportForScale(std::uint32_t targetScale) {
         // keeps drawing over the UI band at sub-1x. Keep it on the visible
         // viewport, matching the vanilla rect.
         if (TMousePointer* mouse_pointer = (*base_game)->mouse_pointer) {
-            TMousePointer__set_game_window(mouse_pointer, view->render_rect.left, view->render_rect.top,
-                                           view->render_rect.left + g_viewportW,
-                                           view->render_rect.top + g_viewportH);
+            TMousePointer__set_game_window(mouse_pointer, g_viewportX, g_viewportY,
+                                           g_viewportX + g_viewportW,
+                                           g_viewportY + g_viewportH);
         }
     }
     // The panel clip must follow the needed extent unconditionally: zooming in
@@ -677,65 +767,64 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     view->vfptr->set_redraw(view, 2);
 }
 
-// Handles wheel zoom and mouse coordinates.
+// Applies a zoom ladder level: recomputes the scale from the index and starts
+// the animated transition when it differs from the active one. The zoom entry
+// points called from the game's own message handling funnel through here.
+void SetZoomLevel(int level) {
+    level = std::clamp(level, kZoomLevelMin, kZoomLevelMax);
+    const std::uint32_t scale = ScaleForZoomLevel(level);
+    g_zoomLevel = level;
+    if (scale == g_targetScale) return;
+    g_transitionStartScale = CurrentScale();
+    g_targetScale = scale;
+    g_transitionStartTime = GetTickCount();
+    g_settlePending = true;
+    RelocViewportForScale(scale);
+    char line[96]{};
+    std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] Scale changed to %.2fx.\r\n",
+                  static_cast<double>(scale) / kScaleOne);
+    Log(line);
+}
+
+// Runs the zoom settle outside frame composition: resizing the view (and its
+// buffers) mid-draw flickered, so once a transition finishes the relocation
+// lands here instead, between frames like the input-driven relocations.
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove) {
     const BOOL result = PeekMessageA(message, window, minimum, maximum, remove);
     if (!result || !message) return result;
-
-    // Once a zoom-in transition finishes, shrink the relocated viewport back to
-    // the target extent; it stays sized for the start scale meanwhile so the
-    // animated crop never exceeds the buffer. Done here (outside the draw) for
-    // the same reason wheel relocations are.
     if (g_settlePending && CurrentScale() == g_targetScale) {
         g_settlePending = false;
         RelocViewportForScale(g_targetScale);
     }
-    if (message->message == WM_MOUSEWHEEL) {
-        POINT point{GET_X_LPARAM(message->lParam), GET_Y_LPARAM(message->lParam)};
-        if (!message->hwnd || !ScreenToClient(message->hwnd, &point)) return result;
-        const LONG left = g_viewLeft;
-        const LONG top = g_viewTop;
-        const LONG width = g_viewWidth;
-        const LONG height = g_viewHeight;
-        if (width <= 0 || height <= 0 || point.x < left || point.y < top ||
-            point.x >= left + width || point.y >= top + height) return result;
-        const short delta = GET_WHEEL_DELTA_WPARAM(message->wParam);
-        g_wheelRemainder += delta;
-        const int notches = g_wheelRemainder / WHEEL_DELTA;
-        g_wheelRemainder -= notches * WHEEL_DELTA;
-        std::uint32_t scale = g_targetScale;
-        for (int i = 0; i < notches; ++i) {  // zoom in
-            const std::uint64_t next = static_cast<std::uint64_t>(scale) * kWheelStepScale / kScaleOne;
-            scale = next > kMaximumScale ? kMaximumScale : static_cast<std::uint32_t>(next);
-        }
-        for (int i = 0; i < -notches; ++i) {  // zoom out
-            const std::uint64_t next = static_cast<std::uint64_t>(scale) * kScaleOne / kWheelStepScale;
-            scale = next < kMinimumScale ? kMinimumScale : static_cast<std::uint32_t>(next);
-        }
-        if (scale != g_targetScale) {
-            g_transitionStartScale = CurrentScale();
-            g_targetScale = scale;
-            g_transitionStartTime = GetTickCount();
-            g_settlePending = true;
-            RelocViewportForScale(scale);
-            char line[96]{};
-            std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] Scale changed to %.2fx.\r\n",
-                          static_cast<double>(scale) / kScaleOne);
-            Log(line);
-        }
-        message->message = WM_NULL;
-    }
-
-    // Other mouse messages keep their raw window coordinates: the panel tree
-    // (HUD buttons, minimap, dialogs) hit-tests window-space rects. The zoom
-    // crop is applied at the view boundary instead (the view vtable hooks and
-    // the Get_Cursor_Position hook).
     return result;
 }
 }
 
 bool remapZoomPoint(LONG* x, LONG* y) {
     return mapZoomedPoint(x, y);
+}
+
+// Zoom entry points for the game's input handling (rundll.cpp wndproc):
+// Ctrl+wheel steps one ladder rung, Ctrl+Backspace snaps back to the default.
+void zoom_in() {
+    SetZoomLevel(g_zoomLevel + 1);
+}
+
+void zoom_out() {
+    SetZoomLevel(g_zoomLevel - 1);
+}
+
+// Snaps to the default 1x without the animated transition, mirroring the
+// view-delete reset.
+void zoom_default() {
+    if (g_zoomLevel == 0) return;
+    g_zoomLevel = 0;
+    g_targetScale = kScaleOne;
+    g_transitionStartScale = kScaleOne;
+    g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
+    g_settlePending = false;
+    RelocViewportForScale(kScaleOne);
+    Log("[GB Gameplay Zoom] Scale reset to default 1x.\r\n");
 }
 
 #pragma optimize( "s", on )

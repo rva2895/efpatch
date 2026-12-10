@@ -4,6 +4,7 @@
 #include "harbor.h"
 #include "playeroptions.h"
 #include "overlay.h"
+#include "zoom.h"
 
 const char hotkeys[] = {
      1,  7,  6, //monitor
@@ -107,13 +108,13 @@ __declspec(naked) void hotkeyTestBldg() //005625D0
     }
 }
 
-void __stdcall TRIBE_Hotkey_Handler__setup_new(TRIBE_Hotkey_Handler* hh_t, TRIBE_World* world)
+void __fastcall TRIBE_Hotkey_Handler__setup_new(TRIBE_Hotkey_Handler* hh_t, DWORD dummy, TRIBE_World* world)
 {
     RGE_Hotkey_Handler* hh = (RGE_Hotkey_Handler*)hh_t;
     RGE_Hotkey_Handler__set_num_hotkey_groups(hh, set_ef_hotkeys ? 20 : 19);
     RGE_Hotkey_Handler__set_hotkey_groups(hh, 0, 17);   //unit commands
     RGE_Hotkey_Handler__set_hotkey_groups(hh, 1, set_ef_hotkeys ? 101 : 100); //game commands
-    RGE_Hotkey_Handler__set_hotkey_groups(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2);
+    RGE_Hotkey_Handler__set_hotkey_groups(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 3);
     RGE_Hotkey_Handler__set_hotkey_groups(hh, 3, set_ef_hotkeys ? 18 : 17); //build economic
     RGE_Hotkey_Handler__set_hotkey_groups(hh, 4, 7);
     RGE_Hotkey_Handler__set_hotkey_groups(hh, 5, set_ef_hotkeys ? 9 : 7);
@@ -207,6 +208,10 @@ void __stdcall TRIBE_Hotkey_Handler__default_hotkeys_add(TRIBE_Hotkey_Handler* h
     for (int i = 0; i < NUM_SAVED_PLAYER_LOC * 2; i++)      //camera hotkeys
         TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 2, 16 + i);
 
+    TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 0); //zoom in
+    TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 1); //zoom out
+    TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 2); //zoom default
+
     TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 1, 0x63);    //toggle screen overlay
     TRIBE_Hotkey_Handler__setDefaultHotkey(hh, 1, 0x64);    //next overlay view
 }
@@ -258,11 +263,15 @@ void __stdcall TRIBE_Hotkey_Handler__init_hotkey_names_add(TRIBE_Hotkey_Handler*
     for (int i = 0; i < NUM_SAVED_PLAYER_LOC * 2; i++)          //camera hotkeys
         RGE_Hotkey_Handler__set_hotkey_name(hh, 2, 16 + i, 4365 + i);
 
+    RGE_Hotkey_Handler__set_hotkey_name(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 0, 4383);
+    RGE_Hotkey_Handler__set_hotkey_name(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 1, 4384);
+    RGE_Hotkey_Handler__set_hotkey_name(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 2, 4385);
+
     RGE_Hotkey_Handler__set_hotkey_name(hh, 1, 0x63, 4381);     //toggle screen overlay
     RGE_Hotkey_Handler__set_hotkey_name(hh, 1, 0x64, 4382);     //next overlay view
 }
 
-void __stdcall TRIBE_Hotkey_Handler__setDefaultHotkey_new(TRIBE_Hotkey_Handler* hh_t, int groupID, int hotkey)
+void __fastcall TRIBE_Hotkey_Handler__setDefaultHotkey_new(TRIBE_Hotkey_Handler* hh_t, DWORD dummy, int groupID, int hotkey)
 {
     RGE_Hotkey_Handler* hh = (RGE_Hotkey_Handler*)hh_t;
     switch (groupID)
@@ -539,6 +548,15 @@ void __stdcall TRIBE_Hotkey_Handler__setDefaultHotkey_new(TRIBE_Hotkey_Handler* 
             break;
         case 3:
             RGE_Hotkey_Handler__set_hotkey(hh, 2, 3, 40, 0, 0, 0, -1);
+            break;
+        case 16 + NUM_SAVED_PLAYER_LOC * 2 + 0:
+            RGE_Hotkey_Handler__set_hotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 0, 0xFF, 1, 0, 0, -1);
+            break;
+        case 16 + NUM_SAVED_PLAYER_LOC * 2 + 1:
+            RGE_Hotkey_Handler__set_hotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 1, 0xFE, 1, 0, 0, -1);
+            break;
+        case 16 + NUM_SAVED_PLAYER_LOC * 2 + 2:
+            RGE_Hotkey_Handler__set_hotkey(hh, 2, 16 + NUM_SAVED_PLAYER_LOC * 2 + 2, VK_BACK, 1, 0, 0, -1);
             break;
         default:
             if (hotkey >= 16 && hotkey < 16 + NUM_SAVED_PLAYER_LOC * 2)
@@ -1002,32 +1020,6 @@ __declspec(naked) void TRIBE_Hotkey_Handler__init_hotkey_names_add_wr()  //00562
     }
 }
 
-__declspec(naked) void TRIBE_Hotkey_Handler__setup_wr() //00561420
-{
-    __asm
-    {
-        mov     eax, [esp + 4]
-        push    eax
-        push    ecx
-        call    TRIBE_Hotkey_Handler__setup_new
-        ret     4
-    }
-}
-
-__declspec(naked) void TRIBE_Hotkey_Handler__setDefaultHotkey_wr() //00563BB0
-{
-    __asm
-    {
-        mov     eax, [esp + 4]
-        mov     edx, [esp + 8]
-        push    edx
-        push    eax
-        push    ecx
-        call    TRIBE_Hotkey_Handler__setDefaultHotkey_new
-        ret     8
-    }
-}
-
 __declspec(naked) void TRIBE_Hotkey_Handler__get_misc_key_wr() //004FE2F2
 {
     __asm
@@ -1198,7 +1190,20 @@ bool __stdcall scroll_hotkey_dispatch(int hotkey, TRIBE_Screen_Game* game_screen
     }
     else
     {
-        return false;
+        switch (hotkey)
+        {
+        case NUM_SAVED_PLAYER_LOC * 2 + 0:
+            zoom_in();
+            return true;
+        case NUM_SAVED_PLAYER_LOC * 2 + 1:
+            zoom_out();
+            return true;
+        case NUM_SAVED_PLAYER_LOC * 2 + 2:
+            zoom_default();
+            return true;
+        default:
+            return false;
+        }
     }
 }
 
@@ -1586,8 +1591,8 @@ void setHotkeysHooks(int version)
 
     setHook((void*)0x00561C72, TRIBE_Hotkey_Handler__default_hotkeys_add_wr);
     setHook((void*)0x005625C1, TRIBE_Hotkey_Handler__init_hotkey_names_add_wr);
-    setHook((void*)0x00561420, TRIBE_Hotkey_Handler__setup_wr);
-    setHook((void*)0x00563BB0, TRIBE_Hotkey_Handler__setDefaultHotkey_wr);
+    setHook((void*)0x00561420, TRIBE_Hotkey_Handler__setup_new);
+    setHook((void*)0x00563BB0, TRIBE_Hotkey_Handler__setDefaultHotkey_new);
     setHook((void*)0x004FE2F2, TRIBE_Hotkey_Handler__get_misc_key_wr);
 
     setHook((void*)0x00563010, hotkeyTestUnit);
