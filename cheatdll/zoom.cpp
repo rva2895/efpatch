@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "zoom.h"
+#include "palfile.h"
 
 #pragma comment(lib, "user32.lib")
 
@@ -111,6 +112,7 @@ bool g_viewReattachPending = false;
 // Screen-x -> crop-relative-x remap table for the present: the mapping is
 // row-invariant, so it is built once per scale instead of per pixel.
 std::vector<std::uint16_t> g_presentColLut;
+std::vector<std::uint8_t> g_presentColFrac;   // fraction to the next source pixel (0..255)
 std::uint32_t g_presentColLutScale = 0;
 LONG g_presentColLutAltW = 0;
 
@@ -137,6 +139,39 @@ std::uint64_t g_presentCycles = 0;       // accumulated copy-section cycles
 std::uint32_t g_presentFrames = 0;       // frames since the last report
 std::uint64_t g_presentMaxCycles = 0;    // slowest frame since the last report
 std::uint64_t g_presentReportTick = 0;   // QPC of the last report (0 = arm first window)
+
+// Stage 2: palette-blending state. The present resamples palette INDICES, so
+// a blend must resolve RGB through the active palette and map back to the
+// nearest index — COLOR_TABLE (palfile) is that inverse map. Same lifecycle
+// textrender uses: memcmp the local copy against the engine palette on every
+// filtered frame, rebuild on change (palette swaps happen between scenes).
+PALETTEENTRY g_presentPal[256];
+COLOR_TABLE* g_presentColorTable = nullptr;
+std::uint8_t g_presentHalfMix[256][256];   // [i][j] = nearest index to avg(rgb_i, rgb_j)
+// Blend only when the sample lands near the midpoint between two source
+// pixels; near the integers the plain nearest sample is already faithful.
+constexpr std::uint8_t kMixFracLow = 96;    // ~0.375
+constexpr std::uint8_t kMixFracHigh = 160;  // ~0.625
+
+// Rebuilds the blending tables when the engine palette changed.
+void EnsurePresentColorTable() {
+    const PALETTEENTRY* active = (*base_game)->draw_system->palette;
+    if (g_presentColorTable && !std::memcmp(g_presentPal, active, sizeof g_presentPal))
+        return;
+    std::memcpy(g_presentPal, active, sizeof g_presentPal);
+    delete g_presentColorTable;
+    g_presentColorTable = new COLOR_TABLE(g_presentPal);
+    for (int i = 0; i < 256; ++i) {
+        const COLORREF ci = g_presentColorTable->get_entry(i);
+        for (int j = 0; j < 256; ++j) {
+            const COLORREF cj = g_presentColorTable->get_entry(j);
+            g_presentHalfMix[i][j] = g_presentColorTable->get_index(RGB(
+                (GetRValue(ci) + GetRValue(cj)) >> 1,
+                (GetGValue(ci) + GetGValue(cj)) >> 1,
+                (GetBValue(ci) + GetBValue(cj)) >> 1));
+        }
+    }
+}
 
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove);
 
@@ -268,26 +303,93 @@ void PresentZoomedFrame(RGE_Main_View* view) {
     } else {
         // The screen-x -> crop-x mapping is row-invariant: remap it once per
         // scale into a table (same math the per-pixel loop used) so the row
-        // loop is a division-free gather.
+        // loop is a division-free gather. The fraction to the next source
+        // pixel rides along for the magnification blender; zero at the crop
+        // edge, where there is no neighbor to blend toward.
         if (scale != g_presentColLutScale || alt->Width != g_presentColLutAltW
             || static_cast<LONG>(g_presentColLut.size()) != visW) {
             g_presentColLutScale = scale;
             g_presentColLutAltW = alt->Width;
             g_presentColLut.resize(static_cast<std::size_t>(visW));
+            g_presentColFrac.resize(static_cast<std::size_t>(visW));
             for (LONG x = 0; x < visW; ++x) {
-                g_presentColLut[x] = static_cast<std::uint16_t>(std::min<LONG>(
-                    static_cast<LONG>(static_cast<std::int64_t>(x) * kScaleOne / scale), cropW - 1));
+                // x scaled into 16.16, divided by the 16.16 scale: the quotient
+                // is the plain source index and the remainder carries the
+                // fraction to the next source pixel (the same value a true
+                // 16.16 quotient's (p >> 8) & 0xFF would hold). The index must
+                // NOT itself be shifted — it is already an integer, and >> 16
+                // flattens every column to 0.
+                const std::int64_t scaled = static_cast<std::int64_t>(x) * kScaleOne;
+                const LONG idx = std::min<LONG>(static_cast<LONG>(scaled / scale), cropW - 1);
+                g_presentColLut[x] = static_cast<std::uint16_t>(idx);
+                g_presentColFrac[x] = idx >= cropW - 1
+                    ? std::uint8_t{0}
+                    : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaled % scale) * 256 / scale);
             }
         }
-        for (LONG y = 0; y < visH; ++y) {
-            const LONG sy = cropY + std::min<LONG>(
-                static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
-            const std::uint8_t* src = srcRows[sy] + cropX;
-            std::uint8_t* dst = dstRows[visY + y] + visX;
-            for (LONG x = 0; x < visW; ++x) {
-                // Crop-relative column: src already points at the crop origin,
-                // so adding cropX here would sample the anchor twice.
-                dst[x] = src[g_presentColLut[x]];
+        if (scale > kScaleOne && (scale & 0xFFFF) != 0) {
+            // Magnification, non-integer rungs only: B1 pixel-mixing. Nearest
+            // sampling everywhere, except where the sample lands near the
+            // midpoint between two source pixels — there the two candidates
+            // are blended 50/50 through the half-mix table, removing the
+            // irregular pixel-width wobble of non-integer nearest scaling
+            // while keeping the art crisp. Horizontal and vertical mixes
+            // apply sequentially. Exact-integer rungs (2x/3x/4x) must not
+            // enter here: every odd sample lands at fraction 128 — squarely
+            // inside the blend window — so the doubling would soften into a
+            // blur; plain duplication is the faithful scaling there.
+            EnsurePresentColorTable();
+            for (LONG y = 0; y < visH; ++y) {
+                const std::int64_t scaledY = static_cast<std::int64_t>(y) * kScaleOne;
+                const LONG rel0 = std::min<LONG>(static_cast<LONG>(scaledY / scale), cropH - 1);
+                const std::uint8_t fy = rel0 >= cropH - 1
+                    ? std::uint8_t{0}
+                    : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaledY % scale) * 256 / scale);
+                const std::uint8_t* row0 = srcRows[cropY + rel0] + cropX;
+                const std::uint8_t* row1 = srcRows[cropY + std::min<LONG>(rel0 + 1, cropH - 1)] + cropX;
+                std::uint8_t* dst = dstRows[visY + y] + visX;
+                for (LONG x = 0; x < visW; ++x) {
+                    const LONG x0 = g_presentColLut[x];
+                    const std::uint8_t fx = g_presentColFrac[x];
+                    std::uint8_t top;
+                    if (fx >= kMixFracLow) {
+                        top = fx <= kMixFracHigh
+                            ? g_presentHalfMix[row0[x0]][row0[x0 + 1]]
+                            : row0[x0 + 1];
+                    } else {
+                        top = row0[x0];
+                    }
+                    std::uint8_t out = top;
+                    if (fy >= kMixFracLow) {
+                        std::uint8_t bottom;
+                        if (fx >= kMixFracLow) {
+                            bottom = fx <= kMixFracHigh
+                                ? g_presentHalfMix[row1[x0]][row1[x0 + 1]]
+                                : row1[x0 + 1];
+                        } else {
+                            bottom = row1[x0];
+                        }
+                        out = g_presentHalfMix[top][bottom];
+                    }
+                    dst[x] = out;
+                }
+            }
+        } else {
+            // Minification and exact-integer magnification: plain nearest
+            // sampling. Integer scales double/triple pixels exactly (the LUT
+            // and row math are exact there), and duplication — not midpoint
+            // blending — is the faithful scaling for them. Minification still
+            // plain NN; Stage 3 adds footprint averaging.
+            for (LONG y = 0; y < visH; ++y) {
+                const LONG sy = cropY + std::min<LONG>(
+                    static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
+                const std::uint8_t* src = srcRows[sy] + cropX;
+                std::uint8_t* dst = dstRows[visY + y] + visX;
+                for (LONG x = 0; x < visW; ++x) {
+                    // Crop-relative column: src already points at the crop origin,
+                    // so adding cropX here would sample the anchor twice.
+                    dst[x] = src[g_presentColLut[x]];
+                }
             }
         }
     }
