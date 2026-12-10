@@ -49,13 +49,32 @@ constexpr int kViewVtableSlots = 83;
 constexpr std::uintptr_t kDrawViewRect = 0x00456F90;
 // Zoom range, in 16.16 fixed point.
 constexpr std::uint32_t kScaleOne = 1u << 16;
-constexpr std::uint32_t kMaximumScale = 4u << 16;
-constexpr std::uint32_t kMinimumScale = kScaleOne / 2;  // 0.5x floor
 constexpr DWORD kZoomTransitionMilliseconds = 180;
-// Wheel zoom ladder bounds, in 1.25x rungs from 1x. The end rungs snap to the
-// floor and ceiling: level -4 rounds below 0.5x, level +7 rounds above 4x.
-constexpr int kZoomLevelMin = -4;
-constexpr int kZoomLevelMax = 7;
+// Zoom ladder, in level order: every rung is an exact 16.16 value and every
+// step is a ratio of small integers, (k+1)/k — so the nearest-neighbor
+// pattern period stays short (<= 8 destination pixels) on every rung (long
+// periods are what made the old 1.25-geometric ladder shimmer and wobble).
+// 0.5x and 4x are rungs, not snaps; the anchors 0.5x / 1x / 1.5x / 2x all
+// sit exactly.
+constexpr std::uint32_t kZoomLadder[] = {
+    32768,   // -3: 0.50x
+    40960,   // -2: 0.625x
+    49152,   // -1: 0.75x
+    65536,   //  0: 1.00x
+    81920,   // +1: 1.25x
+    98304,   // +2: 1.50x
+    131072,  // +3: 2.00x
+    163840,  // +4: 2.50x
+    196608,  // +5: 3.00x
+    262144,  // +6: 4.00x
+};
+constexpr int kZoomLevelMin = -3;
+constexpr int kZoomLevelMax = 6;
+constexpr int kZoomLevelOne = 3;   // table index of the 1x rung
+static_assert(kZoomLevelOne + kZoomLevelMin == 0, "ladder must start at the min rung");
+static_assert(kZoomLevelMax - kZoomLevelMin + 1 == sizeof(kZoomLadder) / sizeof(kZoomLadder[0]),
+              "ladder bounds must cover the table");
+static_assert(kZoomLadder[kZoomLevelOne] == kScaleOne, "the 1x rung must be exact");
 
 std::uint32_t g_targetScale = kScaleOne;
 // Ladder level behind g_targetScale (0 = 1x); the scale is recomputed from the
@@ -136,19 +155,13 @@ LONG CalculateOrigin(LONG extent, LONG cropExtent) {
     return (extent - cropExtent) / 2;
 }
 
-// Zoom ladder rung for a level: 1.25^level in 16.16 fixed point, computed from
-// the level index with integer math instead of chained off the previous scale,
-// so every visit to a level yields the identical scale and zooming out then
-// back in lands on the exact same rung (no accumulated rounding).
+// Zoom rung for a level: a plain table lookup — every rung is an exact 16.16
+// value (see kZoomLadder), so the same level always yields the identical
+// scale with no rounding at all, and zooming out then back in lands on the
+// exact same rung. The clamp is in level space; + kZoomLevelOne then maps it
+// to the table index.
 std::uint32_t ScaleForZoomLevel(int level) {
-    if (level <= kZoomLevelMin) return kMinimumScale;
-    if (level >= kZoomLevelMax) return kMaximumScale;
-    std::uint32_t scale = kScaleOne;
-    for (int i = 0; i < level; ++i)   // up-rungs: *5/4 divides exactly here
-        scale = static_cast<std::uint32_t>(scale * 5u / 4u);
-    for (int i = 0; i > level; --i)   // down-rungs: *4/5, rounded to nearest
-        scale = static_cast<std::uint32_t>((scale * 8u + 5u) / 10u);
-    return scale;
+    return kZoomLadder[std::clamp(level, kZoomLevelMin, kZoomLevelMax) + kZoomLevelOne];
 }
 
 void RelocViewportForScale(std::uint32_t targetScale);
