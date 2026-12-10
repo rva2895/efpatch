@@ -114,6 +114,30 @@ std::vector<std::uint16_t> g_presentColLut;
 std::uint32_t g_presentColLutScale = 0;
 LONG g_presentColLutAltW = 0;
 
+// Stage 1 instrumentation: per-frame present cost, reported periodically
+// through Log while zoomed. Prices the NN baseline and, later, the blend
+// paths — measured, not guessed.
+struct QpcClock {
+    double ms_per_count;
+    std::uint64_t report_interval;   // report window, in counts (500 ms)
+    QpcClock() {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        ms_per_count = 1000.0 / static_cast<double>(f.QuadPart);
+        report_interval = static_cast<std::uint64_t>(f.QuadPart) / 2;
+    }
+};
+const QpcClock g_qpcClock;
+std::uint64_t QpcNow() {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart);
+}
+std::uint64_t g_presentCycles = 0;       // accumulated copy-section cycles
+std::uint32_t g_presentFrames = 0;       // frames since the last report
+std::uint64_t g_presentMaxCycles = 0;    // slowest frame since the last report
+std::uint64_t g_presentReportTick = 0;   // QPC of the last report (0 = arm first window)
+
 BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove);
 
 void Log(const char* message) {
@@ -166,6 +190,29 @@ std::uint32_t ScaleForZoomLevel(int level) {
 
 void RelocViewportForScale(std::uint32_t targetScale);
 
+// Periodic present-cost report: one line per 500 ms of zoomed frames.
+void ReportPresentTiming(std::uint32_t scale) {
+    const std::uint64_t now = QpcNow();
+    if (!g_presentReportTick) {
+        g_presentReportTick = now;   // arm the first window
+        return;
+    }
+    if (now - g_presentReportTick < g_qpcClock.report_interval) return;
+    const double ms = g_qpcClock.ms_per_count;
+    char line[128]{};
+    std::snprintf(line, sizeof(line),
+                  "[GB Zoom] present avg %.2f ms, max %.2f ms over %lu frames @ %.2fx\r\n",
+                  g_presentFrames ? g_presentCycles * ms / g_presentFrames : 0.0,
+                  g_presentMaxCycles * ms,
+                  static_cast<unsigned long>(g_presentFrames),
+                  static_cast<double>(scale) / kScaleOne);
+    Log(line);
+    g_presentCycles = 0;
+    g_presentFrames = 0;
+    g_presentMaxCycles = 0;
+    g_presentReportTick = now;
+}
+
 // Presents the composed alt frame into the visible viewport, resampled about the
 // viewport centre: 1:1 at 1x, magnified above, minified below. The engine renders
 // terrain and objects into the alt surface (use_alt_render_area), so this only
@@ -209,6 +256,9 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         return;
     }
 
+    // Stage 1 instrumentation: measure the resample work — every path from
+    // here to Unlock is linear, so the section is fully accounted.
+    const std::uint64_t present_start = QpcNow();
     if (scale == kScaleOne) {
         // Identity at 1x: the crop spans the buffer, so rows copy 1:1.
         for (LONG y = 0; y < visH; ++y) {
@@ -242,9 +292,16 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         }
     }
 
+    const std::uint64_t present_cycles = QpcNow() - present_start;
+    g_presentCycles += present_cycles;
+    if (present_cycles > g_presentMaxCycles)
+        g_presentMaxCycles = present_cycles;
+    ++g_presentFrames;
+
     // The screen surface stays locked by the enclosing screen draw; only the alt
     // lock is ours to release.
     TDrawArea__Unlock(alt, "zoom::present_alt");
+    ReportPresentTiming(scale);
 }
 
 // Captures the visible viewport extent — and its origin — from the view's
