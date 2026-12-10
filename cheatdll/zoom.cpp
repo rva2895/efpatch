@@ -538,7 +538,8 @@ void __fastcall HookedDrawView(RGE_Main_View* view, void*, unsigned __int8 funct
 
 // Maps a screen-space point through the centered zoom crop to render-buffer space.
 // Below 1x the view rect is relocated larger, so the crop (viewport-sized) is
-// centered within it and the mapped point may land outside the vanilla viewport.
+// centered within it and the mapped point may land outside the vanilla viewport;
+// above 1x the rect is relocated smaller and the crop covers it entirely.
 bool mapZoomedPoint(LONG* x, LONG* y)
 {
     if (!x || !y) return false;
@@ -764,6 +765,26 @@ int __fastcall ViewPointingAtHook(void* view, void*, int x, int y, int* item, in
     return g_viewPointingAtOriginal(view, x, y, item, sub_item, extended, string_id, text, max_text);
 }
 
+// TPanel::is_inside (slot 54; the vanilla test is clip_rect containment): the
+// relocation repurposes clip_rect for the render extent — stretched below 1x,
+// shrunk above 1x — where it clamps buffer-space scroll anchors (bound_point),
+// so it no longer describes window-space input acceptance. While the alt frame
+// is active, accept the visible viewport explicitly. The vanilla test still
+// answers first, so buffer-space callers (handle_scroll_view's is_inside, the
+// wall placement pick) are unaffected — the extent always contains their
+// points. Sub-1x dispatch is unchanged: the viewport lies inside the stretched
+// clip, and the actions keep filtering everything outside it.
+constexpr int kViewIsInside = 54;
+using ViewIsInsideAction = int (__thiscall*)(void*, int, int);
+ViewIsInsideAction g_viewIsInsideOriginal = nullptr;
+
+int __fastcall ViewIsInsideHook(void* view, void*, int x, int y)
+{
+    if (g_viewIsInsideOriginal(view, x, y))
+        return 1;
+    return g_altActive && PointInViewport(static_cast<const RGE_View*>(view), x, y) ? 1 : 0;
+}
+
 // Builds our own copy of the TRIBE_Main_View vftable (vanilla content with the
 // zoom-aware wrappers written over the wrapped slots) and patches the vtable
 // store inside TRIBE_Main_View::TRIBE_Main_View to hand out our table: the
@@ -789,6 +810,9 @@ void InstallViewHooks()
     g_viewPointingAtOriginal =
         reinterpret_cast<ViewPointingAtAction>(g_viewVtable[kViewPointingAt]);
     g_viewVtable[kViewPointingAt] = reinterpret_cast<DWORD>(ViewPointingAtHook);
+    g_viewIsInsideOriginal =
+        reinterpret_cast<ViewIsInsideAction>(g_viewVtable[kViewIsInside]);
+    g_viewVtable[kViewIsInside] = reinterpret_cast<DWORD>(ViewIsInsideHook);
     g_viewDeleteOriginal =
         reinterpret_cast<ViewVecDelDtorAction>(g_viewVtable[kViewVecDelDtor]);
     g_viewVtable[kViewVecDelDtor] = reinterpret_cast<DWORD>(ViewDeleteHook);
@@ -838,11 +862,9 @@ void __fastcall RGE_Diamond_Map__draw_view_rect_zoom(RGE_Diamond_Map* map, void*
     const int anchorY = static_cast<int>(player->view_y);
 
     static std::uint32_t cachedScale = 0;
-    static const void* cachedMap = nullptr;
     if (static_cast<__int16>(anchorX) != map->view_col
         || static_cast<__int16>(anchorY) != map->view_row
-        || scale != cachedScale
-        || (scale > kScaleOne && cachedMap != map)) {
+        || scale != cachedScale) {
         if ((anchorX & 0x8000u) != 0) return;
         RGE_Map* world = map->map;
         if (!world || static_cast<__int16>(anchorX) >= world->map_width) return;
@@ -862,13 +884,11 @@ void __fastcall RGE_Diamond_Map__draw_view_rect_zoom(RGE_Diamond_Map* map, void*
 
         __int16 cols = 0;
         __int16 rows = 0;
+        // get_max_size returns max_col_num/max_row_num, derived by
+        // calc_draw_vars from the panel extent — which RelocViewportForScale
+        // scales at every rung — so the rect below already spans the visible
+        // crop with no per-scale adjustment.
         RGE_View__get_max_size(map->main_view, &cols, &rows);
-        if (scale > kScaleOne) {
-            cols = static_cast<__int16>(std::max<LONG>(1,
-                static_cast<LONG>(static_cast<int>(cols) * kScaleOne / scale)));
-            rows = static_cast<__int16>(std::max<LONG>(1,
-                static_cast<LONG>(static_cast<int>(rows) * kScaleOne / scale)));
-        }
 
         const double anchorPxX = anchorMinimapX;
         const int halfCols = cols / 2;
@@ -883,7 +903,6 @@ void __fastcall RGE_Diamond_Map__draw_view_rect_zoom(RGE_Diamond_Map* map, void*
         map->view_col = static_cast<__int16>(anchorX);
         map->view_row = static_cast<__int16>(anchorY);
         cachedScale = scale;
-        cachedMap = map;
     }
 
     int yRow = map->view_rect.top;
@@ -934,10 +953,17 @@ TRIBE_Main_View* get_view() {
     }
 }
 
+// Render extent for one viewport side at a scale: side/scale rounded up,
+// in 16.16. Both operands are validated positive, so the result is >= 1.
+LONG ExtentForScale(LONG side, std::uint32_t scale) {
+    return static_cast<LONG>((static_cast<std::int64_t>(side) * kScaleOne + scale - 1) / scale);
+}
+
 // Relocates the main view (and its buffers) so the render extent matches the
-// visible window at the target scale: enlarged for sub-1x, back to the window
-// size at 1x and above. Idempotent per size; the camera is untouched (the
-// present resamples the buffer centre, where the camera always renders).
+// visible window at the target scale: enlarged for sub-1x, shrunk for s > 1
+// (the engine renders only the crop the present magnifies), window-sized at
+// 1x. Idempotent per size; the camera is untouched (the present resamples the
+// buffer centre, where the camera always renders).
 void RelocViewportForScale(std::uint32_t targetScale) {
     TRIBE_Main_View* view = get_view();
     if (!view || !view->save_area1 || !view->render_area) return;
@@ -959,64 +985,56 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     const std::uint32_t sizingScale = CurrentScale() != targetScale
         ? std::min<std::uint32_t>(targetScale, g_transitionStartScale)
         : targetScale;
-    const LONG neededW = std::max<LONG>(g_viewportW,
-        static_cast<LONG>((static_cast<std::int64_t>(g_viewportW) * kScaleOne + sizingScale - 1) / sizingScale));
-    const LONG neededH = std::max<LONG>(g_viewportH,
-        static_cast<LONG>((static_cast<std::int64_t>(g_viewportH) * kScaleOne + sizingScale - 1) / sizingScale));
+    // The extent follows the scale at every rung — viewport/scale rounded up:
+    // enlarged below 1x, shrunk above 1x, viewport-sized at 1x.
+    const LONG neededW = ExtentForScale(g_viewportW, sizingScale);
+    const LONG neededH = ExtentForScale(g_viewportH, sizingScale);
 
-    // The alt composition surface must exist before any use_alt frame; create it on
-    // first use and keep it resized with the view thereafter.
+    // The alt composition surface must exist before any use_alt frame; create
+    // it on first use and keep it resized with the view thereafter.
     if (!g_altArea) {
         g_altArea = (TDrawArea*)operator_new_internal(sizeof(TDrawArea));
         TDrawArea__TDrawArea(g_altArea, "ZoomAltBuffer", 1);
-        if (!g_screenArea) g_screenArea = view->render_area;
         TDrawArea__Init(g_altArea, view->render_area->DrawSystem, neededW, neededH, 1, 0);
-        view->alt_render_area = g_altArea;
-        view->use_alt_render_area = 1;
-        g_altActive = true;
-    }
-    if (g_altArea->Width != neededW || g_altArea->Height != neededH)
+    } else if (g_altArea->Width != neededW || g_altArea->Height != neededH) {
         TDrawArea__SetSize(g_altArea, neededW, neededH, 0);
+    }
     if (!g_screenArea) g_screenArea = view->render_area;
     view->alt_render_area = g_altArea;
     view->use_alt_render_area = 1;
     g_altActive = true;
 
-    // The panel MUST sit at (0,0) whenever the alt buffer is in play — at
-    // every scale, not only when the extent changes: the world renderer bakes
-    // the panel origin into its tile coordinates every frame (RGE_View::update
-    // reads render_rect.left/top), while the alt buffer it renders into is
-    // 0-based — a nonzero-origin panel overruns the buffer and crashes. At
-    // >=1x the extent equals the vanilla size, so without the origin check the
-    // re-anchor never ran there and the first zoom-in in the editor crashed.
-    // The visible viewport keeps its place via the captured origin instead:
-    // the present destination and the mouse gates.
-    if (view->pnl_wid != neededW || view->pnl_hgt != neededH
-        || view->render_rect.left != 0 || view->render_rect.top != 0) {
+    // Re-anchor the panel to (0,0) whenever the layout drifts: the world
+    // renderer bakes the panel origin into its tile coordinates (RGE_View::update
+    // reads render_rect.left/top) while the alt buffer is 0-based, so a nonzero
+    // origin overruns the buffer and crashes. The origin test is the only
+    // trigger at 1x, where the extent equals the vanilla size. The visible
+    // viewport keeps its place via the captured origin — present destination,
+    // mouse gates.
+    const bool extentChanged = view->pnl_wid != neededW || view->pnl_hgt != neededH;
+    const bool panelMisplaced = view->render_rect.left != 0 || view->render_rect.top != 0;
+    if (extentChanged || panelMisplaced) {
         char line[128]{};
         std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld\r\n",
                       static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
         Log(line);
         view->vfptr->set_rect_1(view, 0, 0, neededW, neededH);   // panel + buffers + spans + camera cache
-        // The rect setup propagates the view rect into the mouse pointer's game
-        // window; without this the custom cursor (with its stale world facet)
-        // keeps drawing over the UI band at sub-1x. Keep it on the visible
-        // viewport, matching the vanilla rect.
+        // set_rect_1 points the mouse game window at the new rect; pin it back
+        // to the visible viewport so the cursor does not draw over the UI band.
         if (TMousePointer* mouse_pointer = (*base_game)->mouse_pointer) {
             TMousePointer__set_game_window(mouse_pointer, g_viewportX, g_viewportY,
                                            g_viewportX + g_viewportW,
                                            g_viewportY + g_viewportH);
         }
     }
-    // The panel clip must follow the needed extent unconditionally: zooming in
-    // past 1x lands on a viewport-sized extent where no relocation runs, and a
-    // stale widened clip from a previous sub-1x state would let drags cross the
-    // UI band (bound_point clamps into this rect).
+    // clip_rect is the buffer-space clamp rect for bound_point (scroll-drag
+    // anchors): track the extent at every scale. Input acceptance does not use
+    // it — the slot-54 is_inside wrapper answers dispatch with the viewport.
     view->clip_rect.left = 0;
     view->clip_rect.top = 0;
     view->clip_rect.right = neededW - 1;
     view->clip_rect.bottom = neededH - 1;
-    
+
     view->vfptr->set_redraw(view, 2);
 }
 
