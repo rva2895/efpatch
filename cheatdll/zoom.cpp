@@ -12,6 +12,7 @@
 
 #include "zoom.h"
 #include "palfile.h"
+#include "fog.h"
 
 #pragma comment(lib, "user32.lib")
 
@@ -112,7 +113,26 @@ bool g_viewReattachPending = false;
 // Screen-x -> crop-relative-x remap table for the present: the mapping is
 // row-invariant, so it is built once per scale instead of per pixel.
 std::vector<std::uint16_t> g_presentColLut;
-std::vector<std::uint8_t> g_presentColFrac;   // fraction to the next source pixel (0..255)
+// Per-column B1 operation, decided once at LUT build time so the row loops
+// never test fractions again: 0 = nearest sample at x0, 1 = plain next pixel
+// (x0 + 1), 2 = 50/50 blend of the pair through the half-mix table.
+struct PresentColOp {
+    std::uint16_t x0;
+    std::uint8_t op;
+    std::uint8_t pad;
+};
+std::vector<PresentColOp> g_presentColOps;
+bool g_presentColAnyMix = false;   // no blend column exists at this scale
+// Horizontally processed source rows (the op-apply result), cached so a
+// source row consumed as top on one output row and as bottom on the next is
+// mixed once per frame instead of once per consumer. Tags are frame-scoped:
+// the alt content changes beneath them every frame.
+struct PresentProcRow {
+    LONG src;
+    std::vector<std::uint8_t> buf;
+};
+PresentProcRow g_presentProcRows[2];
+std::uint8_t g_presentProcFlip = 0;
 std::uint32_t g_presentColLutScale = 0;
 LONG g_presentColLutAltW = 0;
 
@@ -311,7 +331,8 @@ void PresentZoomedFrame(RGE_Main_View* view) {
             g_presentColLutScale = scale;
             g_presentColLutAltW = alt->Width;
             g_presentColLut.resize(static_cast<std::size_t>(visW));
-            g_presentColFrac.resize(static_cast<std::size_t>(visW));
+            g_presentColOps.resize(static_cast<std::size_t>(visW));
+            g_presentColAnyMix = false;
             for (LONG x = 0; x < visW; ++x) {
                 // x scaled into 16.16, divided by the 16.16 scale: the quotient
                 // is the plain source index and the remainder carries the
@@ -322,64 +343,117 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 const std::int64_t scaled = static_cast<std::int64_t>(x) * kScaleOne;
                 const LONG idx = std::min<LONG>(static_cast<LONG>(scaled / scale), cropW - 1);
                 g_presentColLut[x] = static_cast<std::uint16_t>(idx);
-                g_presentColFrac[x] = idx >= cropW - 1
+                // Only magnification consults the ops; minification resamples
+                // through the column LUT alone.
+                const std::uint8_t frac = idx >= cropW - 1
                     ? std::uint8_t{0}
                     : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaled % scale) * 256 / scale);
+                const std::uint8_t op = frac >= kMixFracLow
+                    ? (frac <= kMixFracHigh ? std::uint8_t{2} : std::uint8_t{1})
+                    : std::uint8_t{0};
+                PresentColOp& col = g_presentColOps[x];
+                col.x0 = static_cast<std::uint16_t>(idx);
+                col.op = op;
+                col.pad = 0;
+                g_presentColAnyMix = g_presentColAnyMix || op == 2;
             }
         }
-        if (scale > kScaleOne && (scale & 0xFFFF) != 0) {
-            // Magnification, non-integer rungs only: B1 pixel-mixing. Nearest
-            // sampling everywhere, except where the sample lands near the
-            // midpoint between two source pixels — there the two candidates
-            // are blended 50/50 through the half-mix table, removing the
-            // irregular pixel-width wobble of non-integer nearest scaling
-            // while keeping the art crisp. Horizontal and vertical mixes
-            // apply sequentially. Exact-integer rungs (2x/3x/4x) must not
-            // enter here: every odd sample lands at fraction 128 — squarely
-            // inside the blend window — so the doubling would soften into a
-            // blur; plain duplication is the faithful scaling there.
+        // The horizontal op pass, shared by both blend paths: applies the
+        // column ops (nearest / plain next / 50/50 half-mix per column) to one
+        // source row, cached per frame so overlapping consumers — the bottom
+        // partner of one output row is the top partner of the next — reuse
+        // the result instead of re-mixing it.
+        auto processedRow = [&](LONG rel) -> const std::uint8_t* {
+            if (g_presentProcRows[0].src == rel)
+                return g_presentProcRows[0].buf.data();
+            if (g_presentProcRows[1].src == rel)
+                return g_presentProcRows[1].buf.data();
+            PresentProcRow* slot = &g_presentProcRows[g_presentProcFlip];
+            g_presentProcFlip ^= 1;
+            if (slot->buf.size() != static_cast<std::size_t>(visW))
+                slot->buf.resize(static_cast<std::size_t>(visW));
+            const std::uint8_t* src = srcRows[cropY + rel] + cropX;
+            std::uint8_t* out = slot->buf.data();
+            for (LONG x = 0; x < visW; ++x) {
+                const PresentColOp& col = g_presentColOps[x];
+                if (col.op == 2) {
+                    out[x] = g_presentHalfMix[src[col.x0]][src[col.x0 + 1]];
+                } else if (col.op == 1) {
+                    out[x] = src[col.x0 + 1];
+                } else {
+                    out[x] = src[col.x0];
+                }
+            }
+            slot->src = rel;
+            return out;
+        };
+        if (scale > kScaleOne && (scale & 0xFFFF) != 0 && g_presentColAnyMix) {
+            // Magnification, non-integer rungs with blend columns: B1
+            // pixel-mixing. Nearest sampling everywhere, except where the
+            // sample lands near the midpoint between two source pixels —
+            // there the two candidates are blended 50/50 through the half-mix
+            // table, removing the irregular pixel-width wobble of
+            // non-integer nearest scaling while keeping the art crisp. A
+            // scale whose fraction cycle never enters the blend window
+            // (1.5x) dispatches to the plain loop below with identical
+            // output. Exact-integer rungs (2x/3x/4x) must not enter here:
+            // every odd sample lands at fraction 128 — squarely inside the
+            // blend window — so the doubling would soften into a blur; plain
+            // duplication is the faithful scaling there.
+            //
+            // The horizontal op pass runs once per distinct source row into a
+            // two-slot cache: consecutive output rows consume overlapping row
+            // pairs (the bottom of one is the top of the next), so caching
+            // halves the mix work. Rows whose vertical fraction falls outside
+            // the blend window reduce to a plain copy of one processed row;
+            // only true blend rows run the vertical table loop.
             EnsurePresentColorTable();
+            g_presentProcRows[0].src = -1;
+            g_presentProcRows[1].src = -1;
             for (LONG y = 0; y < visH; ++y) {
                 const std::int64_t scaledY = static_cast<std::int64_t>(y) * kScaleOne;
                 const LONG rel0 = std::min<LONG>(static_cast<LONG>(scaledY / scale), cropH - 1);
                 const std::uint8_t fy = rel0 >= cropH - 1
                     ? std::uint8_t{0}
                     : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaledY % scale) * 256 / scale);
-                const std::uint8_t* row0 = srcRows[cropY + rel0] + cropX;
-                const std::uint8_t* row1 = srcRows[cropY + std::min<LONG>(rel0 + 1, cropH - 1)] + cropX;
                 std::uint8_t* dst = dstRows[visY + y] + visX;
-                for (LONG x = 0; x < visW; ++x) {
-                    const LONG x0 = g_presentColLut[x];
-                    const std::uint8_t fx = g_presentColFrac[x];
-                    std::uint8_t top;
-                    if (fx >= kMixFracLow) {
-                        top = fx <= kMixFracHigh
-                            ? g_presentHalfMix[row0[x0]][row0[x0 + 1]]
-                            : row0[x0 + 1];
+                const std::uint8_t* top = processedRow(rel0);
+                if (fy < kMixFracLow) {
+                    // On the row itself: the processed row is the output.
+                    std::memcpy(dst, top, static_cast<std::size_t>(visW));
+                } else {
+                    // rel0 + 1 stays inside the crop: fy is forced to 0 on the
+                    // last crop row, so these branches are unreachable there.
+                    const std::uint8_t* bottom = processedRow(rel0 + 1);
+                    if (fy > kMixFracHigh) {
+                        // On the next row: plain copy of its processed row,
+                        // mirroring the horizontal op 1 (the previous code
+                        // blended here — asymmetric with fx and softer than
+                        // the sample position warrants).
+                        std::memcpy(dst, bottom, static_cast<std::size_t>(visW));
                     } else {
-                        top = row0[x0];
-                    }
-                    std::uint8_t out = top;
-                    if (fy >= kMixFracLow) {
-                        std::uint8_t bottom;
-                        if (fx >= kMixFracLow) {
-                            bottom = fx <= kMixFracHigh
-                                ? g_presentHalfMix[row1[x0]][row1[x0 + 1]]
-                                : row1[x0 + 1];
-                        } else {
-                            bottom = row1[x0];
+                        for (LONG x = 0; x < visW; ++x) {
+                            const std::uint8_t a = top[x];
+                            const std::uint8_t b = bottom[x];
+                            // Flat terrain repeats colors: skip the table walk.
+                            dst[x] = a == b ? a : g_presentHalfMix[a][b];
                         }
-                        out = g_presentHalfMix[top][bottom];
                     }
-                    dst[x] = out;
                 }
             }
         } else {
-            // Minification and exact-integer magnification: plain nearest
-            // sampling. Integer scales double/triple pixels exactly (the LUT
-            // and row math are exact there), and duplication — not midpoint
-            // blending — is the faithful scaling for them. Minification still
-            // plain NN; Stage 3 adds footprint averaging.
+            // Everything else: plain nearest sampling through the column LUT —
+            // all minification, exact-integer magnification (2x/3x/4x, where
+            // duplication is the faithful scaling), and magnification whose
+            // fraction cycle never enters the blend window (1.5x). No
+            // present-side dither: at 0.5x the plain stride sy = 2y' already
+            // alternates the engine fog mask's row groups (y&3 == 0 on even
+            // output rows, 2 on odd), so the scale-safe staggered fog
+            // pattern (fog.cpp) reconstructs its checkerboard in the output
+            // with no row offset — sampling stays exactly the plain NN
+            // lattice. (The per-pixel palette round-trips of averaging —
+            // RGB-space box blend — measured 8.5-14 ms against NN's 1.16;
+            // the anti-aliasing lives engine-side now.)
             for (LONG y = 0; y < visH; ++y) {
                 const LONG sy = cropY + std::min<LONG>(
                     static_cast<LONG>(static_cast<std::int64_t>(y) * kScaleOne / scale), cropH - 1);
@@ -448,6 +522,13 @@ void __fastcall HookedDrawView(RGE_Main_View* view, void*, unsigned __int8 funct
             || view->render_rect.left != 0 || view->render_rect.top != 0)) {
         RelocViewportForScale(CurrentScale());
     }
+    // The fog-of-war dither is drawn into the alt buffer at render resolution
+    // and would alias under the NN present at deep zoom-out (see fog.cpp).
+    // Applies only below the 0.75x rung: there the sampling lattice is close
+    // enough to the source grid that the configured pattern reads fine as-is,
+    // while the stripe mask brought its own aliasing artifacts at 0.75x.
+    // Gated on the target scale so the mask does not flip mid-transition.
+    fog_set_scaled(g_altActive && g_targetScale < kZoomLadder[kZoomLevelOne - 1]);
     RGE_View__draw_view((RGE_View*)view, function_mode_in, draw_area_in);
     PresentZoomedFrame(view);
 

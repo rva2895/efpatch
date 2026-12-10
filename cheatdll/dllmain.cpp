@@ -351,8 +351,11 @@ void setHooksCC()
     if (cd.chatBox)
         setEditControlHooks();
 
-    if (cd.fog)
-        setFogOfWarHooks(cd.fog);
+    // Installed unconditionally: the zoom feature swaps the fog mask to a
+    // decimation-safe pattern while zoomed below 1x (fog_set_scaled), which
+    // requires the shadowing interception regardless of whether the user
+    // configured a quirk pattern. cd.fog == 0 keeps vanilla fog at 1x.
+    setFogOfWarHooks(cd.fog);
 
     setRevealMapHooks();
 

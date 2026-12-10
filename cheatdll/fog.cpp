@@ -90,6 +90,18 @@ unsigned int fog_param_a3;
 unsigned int fog_param_a2;
 unsigned int fog_param_a4;
 
+// The configured fog pattern (cd.fog) and the zoom-driven "scaled" request.
+// While zoomed deep out (target below the 0.75x rung) the NN present
+// decimates the fog dither, and most patterns alias: the 1px chessboard
+// collapses (the stride-2 lattice lands entirely on one phase — fog
+// vanishes), horz/dark/light likewise. The one mask confirmed in-game to
+// survive is 0xFFFFFF00 (1px black columns at the sampled byte phase):
+// row-invariant, so no matter how the terrain fog drawer aligns mask bytes
+// to spans, sampled columns always hit black — fog stays visible as stable
+// 1px striping at output scale. fog_set_scaled switches every pattern to
+// that dword while that zoom gate is active.
+static int g_fogPattern = 0;
+
 void __cdecl ASMSet_Shadowing_new(int a1, int a2, int a3, int a4) //00651780
 {
     if (a1 == 0xFF00FF
@@ -131,8 +143,7 @@ __declspec(naked) void on_rollover_bk() //004F4472
     }
 }
 
-#pragma optimize( "s", on )
-void setFogOfWarHooks(int pattern)
+static void apply_fog_pattern(int pattern)
 {
     unsigned __int8 a = 0;
     unsigned __int8 b = 0xFF;
@@ -163,7 +174,38 @@ void setFogOfWarHooks(int pattern)
         fog_param_a3 = MAKE_UINT32(b, a, b, a);
         break;
     }
+}
 
+// Switches the fog mask between the configured pattern and the scale-safe
+// stripe variant while the zoom gate is active (target below the 0.75x
+// rung): every pattern gets 0xFFFFFF00 (1px black columns, 50% after
+// decimation) — the one mask empirically confirmed in-game to survive 0.5x
+// NN sampling. The present's lattice lands on mask byte 0 and byte 2 of
+// every row (cropX even, stride 2), so the black byte must sit at byte 0:
+// moving it to bytes {1,3} puts the dither exactly on the unsampled bytes
+// and the fog vanishes (verified in-game). While the gate is active, all
+// variants therefore read as vertical striping; at 0.75x and above the
+// configured pattern applies unchanged.
+void fog_set_scaled(bool on)
+{
+    if (on)
+    {
+        fog_param_a1 = 0xFFFFFF00;
+        fog_param_a3 = 0xFFFFFF00;
+        fog_param_a2 = 0;
+        fog_param_a4 = 0;
+    }
+    else
+    {
+        apply_fog_pattern(g_fogPattern);
+    }
+}
+
+#pragma optimize( "s", on )
+void setFogOfWarHooks(int pattern)
+{
+    g_fogPattern = pattern;
+    apply_fog_pattern(pattern);
     setHook((void*)0x00651780, ASMSet_Shadowing_new);
     setHook((void*)0x004F4472, on_rollover_bk);
 }
