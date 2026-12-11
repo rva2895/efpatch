@@ -4,7 +4,6 @@
 #include <windowsx.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -30,10 +29,22 @@ constexpr std::uintptr_t kDrawViewCall = 0x0060BC64;
 // carrier either (it runs once per message, and the editor's blocking
 // GetMessage loop never reaches the PeekMessageA site).
 constexpr std::uintptr_t kMainViewDrawCall = 0x00618DF5;
-constexpr std::uintptr_t kFinalizeViewFrame = 0x0060BC6E;
-constexpr std::uintptr_t kSurfaceLock = 0x00472A70;
-constexpr std::uintptr_t kSurfaceUnlock = 0x00472B20;
-constexpr std::uintptr_t kApplicationInstance = 0x006A3684;
+// The scroll-drag cursor reel-back: RGE_View::handle_scroll_view and
+// RGE_View::end_scroll_view pin the OS cursor back to the mouse_down anchor
+// (ClientToScreen through the render-area window, then SetCursorPos) whenever
+// the drag wanders past the tolerance or ends — the wall-placement drag
+// (scroll_action 3/9) rides these constantly. While the alt frame is active,
+// mouse_down_x/y hold crop-space coordinates (CallZoomedViewMouse re-syncs
+// them after the down, start_scroll_view stores the mapped dispatch
+// coordinates), so the vanilla conversion pins the cursor off the viewport.
+// All four call sites (each a 6-byte call ds:SetCursorPos) get the same
+// transcription: un-map the anchor and redo the conversion.
+constexpr std::uintptr_t kCursorSnapSites[] = {
+    0x006122B5,   // handle_scroll_view: edge-scroll reel-back
+    0x006123E7,   // handle_scroll_view: pan reel-back
+    0x00612585,   // handle_scroll_view: placement-drag reel-back (wall build)
+    0x006127CD,   // end_scroll_view: release snap-back
+};
 // RGE_Base_Game::get_mouse_pos (00428700) call sites are split by consumer:
 // the world-space ones (TRIBE_Main_View::draw_object_outline,
 // RGE_View::draw_object_outline, RGE_View::draw_paint_brush) are redirected to
@@ -95,14 +106,10 @@ DWORD g_transitionStartTime = 0;
 // the relocated viewport shrinks back to the target extent.
 bool g_settlePending = false;
 
-int g_viewLeft;
-int g_viewTop;
 int g_viewWidth;
 int g_viewHeight;
 
 char g_logPath[MAX_PATH]{};
-//bool g_zoomDirtiedWorld = false;
-//bool g_lastWorldFrameWasFull = false;
 // Sub-1x viewport extension state: the main view relocates to an enlarged rect and
 // renders into a system-memory alt surface; the present resamples it into the
 // visible viewport.
@@ -267,7 +274,7 @@ void ReportPresentTiming(std::uint32_t scale) {
     char line[128]{};
     std::snprintf(line, sizeof(line),
                   "[GB Zoom] present avg %.2f ms, max %.2f ms over %lu frames @ %.2fx\r\n",
-                  g_presentFrames ? g_presentCycles * ms / g_presentFrames : 0.0,
+                  g_presentCycles * ms / g_presentFrames,   // frames >= 1: incremented before every call
                   g_presentMaxCycles * ms,
                   static_cast<unsigned long>(g_presentFrames),
                   static_cast<double>(scale) / kScaleOne);
@@ -325,10 +332,14 @@ void PresentZoomedFrame(RGE_Main_View* view) {
     // here to Unlock is linear, so the section is fully accounted.
     const std::uint64_t present_start = QpcNow();
     if (scale == kScaleOne) {
-        // Identity at 1x: the crop spans the buffer, so rows copy 1:1.
+        // Identity at 1x: the reloc-coherence invariant sizes the alt surface
+        // to the captured viewport at 1x (every viewport change is paired
+        // wrapper capture + tick relocation before any present), so the crop
+        // spans the buffer and rows copy 1:1 with no row clamp — unlike the
+        // NN path below, whose cropH floors against a ceil-sized extent and
+        // really binds at 1.5x.
         for (LONG y = 0; y < visH; ++y) {
-            const LONG sy = cropY + std::min<LONG>(y, cropH - 1);
-            std::memcpy(dstRows[visY + y] + visX, srcRows[sy] + cropX, static_cast<std::size_t>(visW));
+            std::memcpy(dstRows[visY + y] + visX, srcRows[cropY + y] + cropX, static_cast<std::size_t>(visW));
         }
     } else {
         // The screen-x -> crop-x mapping is row-invariant: remap it once per
@@ -530,8 +541,6 @@ void CaptureViewport(const RGE_Main_View* view, bool force = false) {
 
 void __fastcall HookedDrawView(RGE_Main_View* view, void*, unsigned __int8 function_mode_in, TDrawArea* draw_area_in)
 {
-    g_viewLeft = view->pnl_x;
-    g_viewTop = view->pnl_y;
     g_viewWidth = view->pnl_wid;
     g_viewHeight = view->pnl_hgt;
     CaptureViewport(view);
@@ -583,16 +592,49 @@ bool mapZoomedPoint(LONG* x, LONG* y)
     const LONG height = g_viewportH;
     if (width <= 0 || height <= 0) return false;
     if (*x < left || *y < top || *x >= left + width || *y >= top + height) return false;
-    const LONG cropWidth = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(g_viewportW) * kScaleOne / scale));
-    const LONG cropHeight = std::max<LONG>(1, static_cast<LONG>(
-        static_cast<std::int64_t>(g_viewportH) * kScaleOne / scale));
+    // The crop extents only feed the centered origin (nothing divides by them):
+    // viewport/scale with the viewport guarded positive above and the scale a
+    // ladder/transition value in [0.5x, 4x], so both are positive.
+    const LONG cropWidth = static_cast<LONG>(
+        static_cast<std::int64_t>(g_viewportW) * kScaleOne / scale);
+    const LONG cropHeight = static_cast<LONG>(
+        static_cast<std::int64_t>(g_viewportH) * kScaleOne / scale);
     const LONG originX = CalculateOrigin(g_viewWidth, cropWidth);
     const LONG originY = CalculateOrigin(g_viewHeight, cropHeight);
     *x = originX + static_cast<LONG>(
         static_cast<std::int64_t>(*x - left) * kScaleOne / scale);
     *y = originY + static_cast<LONG>(
         static_cast<std::int64_t>(*y - top) * kScaleOne / scale);
+    return true;
+}
+
+// Inverse of mapZoomedPoint: maps an alt-buffer (crop-space) coordinate back to
+// the window coordinate it was mapped from. Above 1x the map is many-to-one
+// (several window pixels share one crop pixel) and the fractional anchor
+// rounding cannot be recovered, so the result lands within a pixel of the
+// original — close enough for the cursor pinning that consumes it. Keyed on the
+// alt frame and the same captured viewport / panel extent globals as the
+// forward map, so the pair stays a consistent round trip at every rung.
+bool unmapZoomedPoint(LONG* x, LONG* y)
+{
+    if (!x || !y) return false;
+    if (!g_altActive) return false;
+    const std::uint32_t scale = CurrentScale();
+    const LONG left = g_viewportX;
+    const LONG top = g_viewportY;
+    if (g_viewportW <= 0 || g_viewportH <= 0) return false;
+    // Same crop extents as the forward map: positive by the viewport guard and
+    // the [0.5x, 4x] scale invariant, and only feeding the centered origin.
+    const LONG cropWidth = static_cast<LONG>(
+        static_cast<std::int64_t>(g_viewportW) * kScaleOne / scale);
+    const LONG cropHeight = static_cast<LONG>(
+        static_cast<std::int64_t>(g_viewportH) * kScaleOne / scale);
+    const LONG originX = CalculateOrigin(g_viewWidth, cropWidth);
+    const LONG originY = CalculateOrigin(g_viewHeight, cropHeight);
+    *x = left + static_cast<LONG>(
+        static_cast<std::int64_t>(*x - originX) * scale / kScaleOne);
+    *y = top + static_cast<LONG>(
+        static_cast<std::int64_t>(*y - originY) * scale / kScaleOne);
     return true;
 }
 
@@ -679,7 +721,6 @@ using ViewMouseAction = int (__thiscall*)(void*, int, int, int, int);
 using ViewMouseHook = int (__fastcall*)(void*, void*, int, int, int, int);
 
 ViewMouseAction g_viewMouseOriginals[kViewMouseSlotCount] = {};
-bool g_viewMouseHooksInstalled = false;
 // Our own TRIBE_Main_View vftable: a full copy of the vanilla table with the
 // zoom-aware wrappers written over the wrapped slots. The constructor's vtable
 // store is patched to hand this out, so every constructed instance is born
@@ -887,7 +928,6 @@ void InstallViewHooks()
     g_viewVtable[kViewVecDelDtor] = reinterpret_cast<DWORD>(ViewDeleteHook);
     writeDword(static_cast<DWORD>(kTribeMainViewVftableStore),
                reinterpret_cast<DWORD>(g_viewVtable));
-    g_viewMouseHooksInstalled = true;
 }
 
 void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags)
@@ -1021,6 +1061,31 @@ TRIBE_Main_View* get_view() {
     default:
         return nullptr;
     }
+}
+
+// Transcription for the scroll-drag cursor reel-back sites (kCursorSnapSites):
+// vanilla converts the crop-space mouse_down anchor with ClientToScreen and
+// pins the cursor there. While the alt frame is active, un-map the anchor to
+// window space first and redo the conversion from the view's own fields — the
+// call-site arguments are already the screen coordinates of the WRONG client
+// point, so they are only carried for the passthrough. Anchored on the active
+// screen's main view: the reel-back belongs to its scroll drag, and a null
+// view or mapping failure (mid-layout transient) falls back to vanilla.
+BOOL __fastcall HookedCursorAnchorSnap(void*, void*, int x, int y) {
+    if (g_altActive) {
+        if (TRIBE_Main_View* view = get_view()) {
+            if (view->render_area) {
+                LONG anchorX = view->mouse_down_x;
+                LONG anchorY = view->mouse_down_y;
+                if (unmapZoomedPoint(&anchorX, &anchorY)) {
+                    POINT point = { anchorX, anchorY };
+                    if (ClientToScreen(view->render_area->Wnd, &point))
+                        return SetCursorPos(point.x, point.y);
+                }
+            }
+        }
+    }
+    return SetCursorPos(x, y);
 }
 
 // Render extent for one viewport side at a scale: side/scale rounded up,
@@ -1227,7 +1292,12 @@ void initializeGameplayZoom(HMODULE module) {
     // before any surface is locked or rendered, in gameplay and the editor
     // alike — the settle and the deferred relocations ride on it.
     setHookCall((void*)kMainViewDrawCall, HookedMainViewDraw);
-    //writeNops(static_cast<DWORD>(kFinalizeViewFrame + 5), 2);
+    // The scroll-drag cursor reel-back sites: the anchor must be un-mapped from
+    // crop space before the screen conversion while zoomed (wall-build drag).
+    for (const std::uintptr_t site : kCursorSnapSites) {
+        setHookCall((void*)site, HookedCursorAnchorSnap);
+        writeNops(static_cast<DWORD>(site + 5), 1);
+    }
     // World-space get_mouse_pos consumers pick world tiles with these
     // coordinates, so their call sites get the crop-mapped transcription; the
     // UI hover path tests window-space panel rects and keeps the raw one.
