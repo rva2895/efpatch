@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <windowsx.h>
+#include <process.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -12,6 +13,10 @@
 #include "zoom.h"
 #include "palfile.h"
 #include "fog.h"
+
+// palette.cpp — popcount over GetProcessAffinityMask: processors available to
+// this process, which decides the present threading mode.
+unsigned int getAffinityCount();
 
 #pragma comment(lib, "user32.lib")
 
@@ -142,16 +147,11 @@ struct PresentColOp {
 };
 std::vector<PresentColOp> g_presentColOps;
 bool g_presentColAnyMix = false;   // no blend column exists at this scale
-// Horizontally processed source rows (the op-apply result), cached so a
-// source row consumed as top on one output row and as bottom on the next is
-// mixed once per frame instead of once per consumer. Tags are frame-scoped:
-// the alt content changes beneath them every frame.
-struct PresentProcRow {
-    LONG src;
-    std::vector<std::uint8_t> buf;
-};
-PresentProcRow g_presentProcRows[2];
-std::uint8_t g_presentProcFlip = 0;
+// Horizontally processed source rows are cached per band in the present
+// threading block below (two slots per band: a source row consumed as top on
+// one output row and as bottom on the next is mixed once per band instead of
+// once per consumer; tags reset every frame — the alt content changes beneath
+// them).
 std::uint32_t g_presentColLutScale = 0;
 LONG g_presentColLutAltW = 0;
 
@@ -195,16 +195,16 @@ COLOR_TABLE* g_presentColorTable = nullptr;
 std::uint8_t g_presentHalfMix[256][256];   // [i][j] = nearest index to avg(rgb_i, rgb_j)
 // Blend only when the sample lands near the midpoint between two source
 // pixels; near the integers the plain nearest sample is already faithful.
-// The window currently keeps ONE blend column/row per period at the two
-// expensive rungs: 1.25x and 2.5x produce fracs {0, 51, 102, 153, 204}, and
-// [110, 160] catches only 153 — the sample sitting 60% between its source
-// pixels (the 102 sample is 40% off, mild enough to leave nearest). Full
-// blending at those rungs measured ~5.3 ms/frame against ~1.3 ms pure NN
-// (present avg, 1024-wide); this half-density setting halves the blend
-// lookups at those rungs. Widen to [96, 160] for the full softening;
-// [110, 145] (or [96, 145]) returns pure NN there.
-constexpr std::uint8_t kMixFracLow = 110;   // ~0.43
-constexpr std::uint8_t kMixFracHigh = 160;  // ~0.625
+// The window is mode-dependent (set at init from the core count): MT machines
+// run the full [96, 160] window (all three of a period's blend positions at
+// the expensive rungs — affordable because the blend frame is multithreaded);
+// single/low-core machines run the reduced [110, 160] window, which keeps one
+// blend column/row per period at 1.25x/2.5x (frac 153 — the sample sitting
+// 60% between its source pixels) and drops the milder 40%-off sample. Full
+// blending measured ~5.3 ms/frame single-threaded against ~1.3 ms pure NN
+// (present avg, 1024-wide); pure NN is reachable via [110, 145].
+std::uint8_t g_mixFracLow = 110;   // ~0.43
+std::uint8_t g_mixFracHigh = 160;  // ~0.625
 
 // Rebuilds the blending table when the engine palette changed.
 void EnsurePresentColorTable() {
@@ -223,6 +223,168 @@ void EnsurePresentColorTable() {
                 (GetGValue(ci) + GetGValue(cj)) >> 1,
                 (GetBValue(ci) + GetBValue(cj)) >> 1));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Present threading. On 4+ core machines the blend frame is split into
+// horizontal bands, processed by a persistent worker pool with the main
+// thread participating (pool = cores - 2, so cores - 1 compute threads leave
+// one logical CPU for OS/sound/Voobly), and MT mode restores the full blend
+// window. Bands are disjoint in both their dst rows and their source rows, so
+// no pixel is computed twice and no line is written by two threads; each band
+// runs ColorTable-free pure-memory loops safe to run while the main thread
+// holds the surface locks. Fork-join: the engine blits the screen surface
+// right after PresentZoomedFrame returns, so the main thread joins before
+// returning — torn frames are impossible by construction.
+
+struct PresentBandCtx {
+    LONG cacheSrc[2];                  // rel row currently in cacheBuf[i]
+    std::uint8_t* cacheBuf[2];
+    std::uint8_t flip;
+    std::uint64_t horizCycles;         // band-local, merged at join
+    std::uint64_t blendCycles;
+};
+
+struct PresentFrameShared {
+    std::uint8_t** srcRows;
+    std::uint8_t** dstRows;
+    LONG cropX, cropY, visX, visY, visW, visH, cropW, cropH;
+    std::uint32_t scale;
+    int bands;
+    PresentBandCtx* ctxs;
+    volatile LONG nextBand;            // atomic band grab, counts down from bands + 1
+    volatile LONG remaining;           // compute threads not finished
+};
+
+constexpr int kPresentMaxWorkers = 8;
+bool g_presentMt = false;              // 4+ cores: MT present, full blend window
+int g_presentWorkerTarget = 0;         // pool size: cores - 2, capped
+int g_presentWorkerCount = 0;          // successfully started workers
+PresentBandCtx g_presentBandCtxs[kPresentMaxWorkers + 1];
+PresentFrameShared g_presentFrame;
+std::vector<std::uint8_t> g_presentBandBuf;   // bands*2*visW processed-row slots
+LONG g_presentBandBufVisW = 0;
+int g_presentBandBufBands = 0;
+
+HANDLE g_presentWorkerHandles[kPresentMaxWorkers] = {};
+HANDLE g_presentKickSem = NULL;        // one count releases one parked worker
+HANDLE g_presentDoneEvent = NULL;      // auto-reset: last compute thread signals
+bool g_presentWorkersStarted = false;
+
+// Processes one horizontal band of the blend frame: the vertical rows
+// [y0, y1) straight into the screen rows, with the horizontal op pass for
+// each distinct source row the band consumes (two-slot cache, per band).
+// Timing accumulates into the band context; the main thread merges all band
+// contexts into the report counters at the join.
+void PresentBandRun(PresentFrameShared& f, int band)
+{
+    PresentBandCtx& ctx = f.ctxs[band];
+    const LONG baseRows = f.visH / f.bands;
+    const LONG remRows = f.visH % f.bands;
+    const LONG y0 = band * baseRows + (band < remRows ? band : remRows);
+    const LONG y1 = y0 + baseRows + (band < remRows ? 1 : 0);
+    if (y0 >= y1) return;
+
+    std::uint64_t horiz = 0;
+    std::uint64_t blend = 0;
+
+    auto processedRow = [&](LONG rel) -> const std::uint8_t* {
+        if (ctx.cacheSrc[0] == rel)
+            return ctx.cacheBuf[0];
+        if (ctx.cacheSrc[1] == rel)
+            return ctx.cacheBuf[1];
+        std::uint8_t* out = ctx.cacheBuf[ctx.flip];
+        const std::uint64_t row_start = QpcNow();
+        const std::uint8_t* src = f.srcRows[f.cropY + rel] + f.cropX;
+        for (LONG x = 0; x < f.visW; ++x) {
+            const PresentColOp& col = g_presentColOps[x];
+            if (col.op == 2) {
+                out[x] = g_presentHalfMix[src[col.x0]][src[col.x0 + 1]];
+            } else if (col.op == 1) {
+                out[x] = src[col.x0 + 1];
+            } else {
+                out[x] = src[col.x0];
+            }
+        }
+        horiz += QpcNow() - row_start;
+        ctx.cacheSrc[ctx.flip] = rel;
+        ctx.flip ^= 1;
+        return out;
+    };
+
+    for (LONG y = y0; y < y1; ++y) {
+        const std::int64_t scaledY = static_cast<std::int64_t>(y) * kScaleOne;
+        const LONG rel0 = std::min<LONG>(static_cast<LONG>(scaledY / f.scale), f.cropH - 1);
+        const std::uint8_t fy = rel0 >= f.cropH - 1
+            ? std::uint8_t{0}
+            : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaledY % f.scale) * 256 / f.scale);
+        std::uint8_t* dst = f.dstRows[f.visY + y] + f.visX;
+        const std::uint8_t* top = processedRow(rel0);
+        if (fy < g_mixFracLow) {
+            // On the row itself: the processed row is the output.
+            std::memcpy(dst, top, static_cast<std::size_t>(f.visW));
+        } else {
+            // rel0 + 1 stays inside the crop: fy is forced to 0 on the
+            // last crop row, so these branches are unreachable there.
+            const std::uint8_t* bottom = processedRow(rel0 + 1);
+            if (fy > g_mixFracHigh) {
+                // On the next row: plain copy of its processed row,
+                // mirroring the horizontal op 1 (the previous code
+                // blended here — asymmetric with fx and softer than
+                // the sample position warrants).
+                std::memcpy(dst, bottom, static_cast<std::size_t>(f.visW));
+            } else {
+                const std::uint64_t blend_start = QpcNow();
+                for (LONG x = 0; x < f.visW; ++x) {
+                    const std::uint8_t a = top[x];
+                    const std::uint8_t b = bottom[x];
+                    // Flat terrain repeats colors: skip the table walk.
+                    dst[x] = a == b ? a : g_presentHalfMix[a][b];
+                }
+                blend += QpcNow() - blend_start;
+            }
+        }
+    }
+
+    ctx.horizCycles += horiz;
+    ctx.blendCycles += blend;
+}
+
+// Parked worker: one semaphore count per frame releases one worker, which
+// grabs bands through the atomic counter until exhausted, then counts down
+// the join barrier. Lives for the process lifetime (the DLL is never
+// unloaded); teardown is process exit.
+static unsigned int __stdcall presentWorkerThread(void*)
+{
+    for (;;) {
+        if (WaitForSingleObject(g_presentKickSem, INFINITE) != WAIT_OBJECT_0)
+            return 0;
+        for (;;) {
+            const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
+            if (b < 0) break;
+            PresentBandRun(g_presentFrame, static_cast<int>(b));
+        }
+        if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
+            SetEvent(g_presentDoneEvent);
+    }
+}
+
+// Spawns the worker pool once (MT mode only). Failure degrades gracefully:
+// bands collapse to 1 and the frame runs single-threaded at full blend
+// quality.
+void EnsurePresentWorkers()
+{
+    if (g_presentWorkersStarted) return;
+    g_presentWorkersStarted = true;
+    g_presentKickSem = CreateSemaphore(NULL, 0, kPresentMaxWorkers, NULL);
+    g_presentDoneEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!g_presentKickSem || !g_presentDoneEvent) return;
+    while (g_presentWorkerCount < g_presentWorkerTarget) {
+        HANDLE h = reinterpret_cast<HANDLE>(_beginthreadex(
+            NULL, 0, presentWorkerThread, nullptr, 0, nullptr));
+        if (!h) break;
+        g_presentWorkerHandles[g_presentWorkerCount++] = h;
     }
 }
 
@@ -285,12 +447,18 @@ void ReportPresentTiming(std::uint32_t scale) {
     }
     if (now - g_presentReportTick < g_qpcClock.report_interval) return;
     const double ms = g_qpcClock.ms_per_count;
+    // In MT mode the band segments are wall times measured concurrently, so
+    // summing them across bands overstates wall time by ~the thread count.
+    // Dividing by the compute-thread count turns them into per-thread CPU
+    // estimates (slightly inflated by preemption and fork-join ramp); the
+    // avg/max pair is the actual wall truth.
+    const int computeThreads = g_presentMt ? g_presentWorkerCount + 1 : 1;
     char line[192]{};
     std::snprintf(line, sizeof(line),
-                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f), max %.2f ms over %lu frames @ %.2fx\r\n",
+                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f per thread), max %.2f ms over %lu frames @ %.2fx\r\n",
                   g_presentCycles * ms / g_presentFrames,
-                  g_presentHorizCycles * ms / g_presentFrames,
-                  g_presentBlendCycles * ms / g_presentFrames,
+                  g_presentHorizCycles * ms / g_presentFrames / computeThreads,
+                  g_presentBlendCycles * ms / g_presentFrames / computeThreads,
                   g_presentMaxCycles * ms,
                   static_cast<unsigned long>(g_presentFrames),
                   static_cast<double>(scale) / kScaleOne);
@@ -387,8 +555,8 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 const std::uint8_t frac = idx >= cropW - 1
                     ? std::uint8_t{0}
                     : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaled % scale) * 256 / scale);
-                const std::uint8_t op = frac >= kMixFracLow
-                    ? (frac <= kMixFracHigh ? std::uint8_t{2} : std::uint8_t{1})
+                const std::uint8_t op = frac >= g_mixFracLow
+                    ? (frac <= g_mixFracHigh ? std::uint8_t{2} : std::uint8_t{1})
                     : std::uint8_t{0};
                 PresentColOp& col = g_presentColOps[x];
                 col.x0 = static_cast<std::uint16_t>(idx);
@@ -397,40 +565,6 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 g_presentColAnyMix = g_presentColAnyMix || op == 2;
             }
         }
-        // The horizontal op pass, shared by both blend paths: applies the
-        // column ops (nearest / plain next / 50/50 half-mix per column) to one
-        // source row, cached per frame so overlapping consumers — the bottom
-        // partner of one output row is the top partner of the next — reuse
-        // the result instead of re-mixing it.
-        auto processedRow = [&](LONG rel) -> const std::uint8_t* {
-            if (g_presentProcRows[0].src == rel)
-                return g_presentProcRows[0].buf.data();
-            if (g_presentProcRows[1].src == rel)
-                return g_presentProcRows[1].buf.data();
-            PresentProcRow* slot = &g_presentProcRows[g_presentProcFlip];
-            g_presentProcFlip ^= 1;
-            if (slot->buf.size() != static_cast<std::size_t>(visW))
-                slot->buf.resize(static_cast<std::size_t>(visW));
-            // Timed per distinct row (cache misses only, ~cropH QPC pairs per
-            // frame): attributes the horizontal pass against the vertical
-            // blend rows in the periodic report.
-            const std::uint64_t row_start = QpcNow();
-            const std::uint8_t* src = srcRows[cropY + rel] + cropX;
-            std::uint8_t* out = slot->buf.data();
-            for (LONG x = 0; x < visW; ++x) {
-                const PresentColOp& col = g_presentColOps[x];
-                if (col.op == 2) {
-                    out[x] = g_presentHalfMix[src[col.x0]][src[col.x0 + 1]];
-                } else if (col.op == 1) {
-                    out[x] = src[col.x0 + 1];
-                } else {
-                    out[x] = src[col.x0];
-                }
-            }
-            g_presentHorizCycles += QpcNow() - row_start;
-            slot->src = rel;
-            return out;
-        };
         if (scale > kScaleOne && (scale & 0xFFFF) != 0 && g_presentColAnyMix) {
             // Magnification, non-integer rungs with blend columns: B1
             // pixel-mixing. Nearest sampling everywhere, except where the
@@ -445,47 +579,71 @@ void PresentZoomedFrame(RGE_Main_View* view) {
             // blend window — so the doubling would soften into a blur; plain
             // duplication is the faithful scaling there.
             //
-            // The horizontal op pass runs once per distinct source row into a
-            // two-slot cache: consecutive output rows consume overlapping row
-            // pairs (the bottom of one is the top of the next), so caching
-            // halves the mix work. Rows whose vertical fraction falls outside
-            // the blend window reduce to a plain copy of one processed row;
-            // only true blend rows run the vertical table loop.
+            // The frame is split into horizontal bands, one per compute
+            // thread (MT mode: the worker pool plus the main thread; ST
+            // mode: a single band covering the whole frame — identical
+            // pixels, same code path). Each band runs the horizontal op pass
+            // for the source rows it consumes into its own two-slot cache
+            // (consecutive output rows consume overlapping row pairs — the
+            // bottom of one is the top of the next — so caching halves the
+            // mix work; rows whose vertical fraction falls outside the blend
+            // window reduce to a plain copy of one processed row), then
+            // writes its vertical rows straight to the screen rows.
             EnsurePresentColorTable();
-            g_presentProcRows[0].src = -1;
-            g_presentProcRows[1].src = -1;
-            for (LONG y = 0; y < visH; ++y) {
-                const std::int64_t scaledY = static_cast<std::int64_t>(y) * kScaleOne;
-                const LONG rel0 = std::min<LONG>(static_cast<LONG>(scaledY / scale), cropH - 1);
-                const std::uint8_t fy = rel0 >= cropH - 1
-                    ? std::uint8_t{0}
-                    : static_cast<std::uint8_t>(static_cast<std::int64_t>(scaledY % scale) * 256 / scale);
-                std::uint8_t* dst = dstRows[visY + y] + visX;
-                const std::uint8_t* top = processedRow(rel0);
-                if (fy < kMixFracLow) {
-                    // On the row itself: the processed row is the output.
-                    std::memcpy(dst, top, static_cast<std::size_t>(visW));
-                } else {
-                    // rel0 + 1 stays inside the crop: fy is forced to 0 on the
-                    // last crop row, so these branches are unreachable there.
-                    const std::uint8_t* bottom = processedRow(rel0 + 1);
-                    if (fy > kMixFracHigh) {
-                        // On the next row: plain copy of its processed row,
-                        // mirroring the horizontal op 1 (the previous code
-                        // blended here — asymmetric with fx and softer than
-                        // the sample position warrants).
-                        std::memcpy(dst, bottom, static_cast<std::size_t>(visW));
-                    } else {
-                        const std::uint64_t blend_start = QpcNow();
-                        for (LONG x = 0; x < visW; ++x) {
-                            const std::uint8_t a = top[x];
-                            const std::uint8_t b = bottom[x];
-                            // Flat terrain repeats colors: skip the table walk.
-                            dst[x] = a == b ? a : g_presentHalfMix[a][b];
-                        }
-                        g_presentBlendCycles += QpcNow() - blend_start;
-                    }
-                }
+            if (g_presentMt) EnsurePresentWorkers();
+            const int bands = g_presentMt ? g_presentWorkerCount + 1 : 1;
+            g_presentFrame.srcRows = srcRows;
+            g_presentFrame.dstRows = dstRows;
+            g_presentFrame.cropX = cropX;
+            g_presentFrame.cropY = cropY;
+            g_presentFrame.visX = visX;
+            g_presentFrame.visY = visY;
+            g_presentFrame.visW = visW;
+            g_presentFrame.visH = visH;
+            g_presentFrame.cropW = cropW;
+            g_presentFrame.cropH = cropH;
+            g_presentFrame.scale = scale;
+            g_presentFrame.bands = bands;
+            g_presentFrame.ctxs = g_presentBandCtxs;
+            if (g_presentBandBufVisW != visW || g_presentBandBufBands != bands) {
+                g_presentBandBuf.assign(static_cast<std::size_t>(bands) * 2 * visW, 0);
+                g_presentBandBufVisW = visW;
+                g_presentBandBufBands = bands;
+                for (int b = 0; b < bands; ++b)
+                    for (int s = 0; s < 2; ++s)
+                        g_presentFrame.ctxs[b].cacheBuf[s] =
+                            g_presentBandBuf.data() + (static_cast<std::size_t>(b) * 2 + s) * visW;
+            }
+            for (int b = 0; b < bands; ++b) {
+                g_presentFrame.ctxs[b].cacheSrc[0] = -1;
+                g_presentFrame.ctxs[b].cacheSrc[1] = -1;
+                g_presentFrame.ctxs[b].flip = 0;
+                g_presentFrame.ctxs[b].horizCycles = 0;
+                g_presentFrame.ctxs[b].blendCycles = 0;
+            }
+            g_presentFrame.nextBand = bands + 1;
+            g_presentFrame.remaining = bands;
+            if (bands > 1) {
+                ResetEvent(g_presentDoneEvent);
+                ReleaseSemaphore(g_presentKickSem, g_presentWorkerCount, NULL);
+            }
+            // The main thread participates: grab bands until exhausted
+            // (workers grab from the same counter), then count down the join
+            // barrier — the last compute thread signals completion, and the
+            // join happens before this function returns because the engine
+            // blits the screen surface immediately afterwards.
+            for (;;) {
+                const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
+                if (b < 0) break;
+                PresentBandRun(g_presentFrame, static_cast<int>(b));
+            }
+            if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
+                SetEvent(g_presentDoneEvent);
+            if (bands > 1)
+                WaitForSingleObject(g_presentDoneEvent, INFINITE);
+            for (int b = 0; b < bands; ++b) {
+                g_presentHorizCycles += g_presentFrame.ctxs[b].horizCycles;
+                g_presentBlendCycles += g_presentFrame.ctxs[b].blendCycles;
             }
         } else {
             // Everything else: plain nearest sampling through the column LUT —
@@ -1312,6 +1470,26 @@ void zoom_default() {
 #pragma optimize( "s", on )
 void initializeGameplayZoom(HMODULE module) {
     SetLogPath(module);
+    // Present threading mode: 4+ cores run the MT present with the full blend
+    // window restored; fewer cores keep the reduced-window single-threaded
+    // path. Worker pool = cores - 2 (the main thread participates as one more
+    // compute thread), capped so huge machines don't spawn a small army.
+    const unsigned int cores = getAffinityCount();
+    g_presentMt = cores >= 4;
+    g_presentWorkerTarget = g_presentMt
+        ? static_cast<int>(cores - 2 < kPresentMaxWorkers ? cores - 2 : kPresentMaxWorkers)
+        : 0;
+    if (g_presentWorkerTarget < 1) g_presentMt = false;
+    g_mixFracLow = static_cast<std::uint8_t>(g_presentMt ? 96 : 110);
+    g_mixFracHigh = 160;
+    {
+        char line[160]{};
+        std::snprintf(line, sizeof(line),
+                      "[GB Zoom] present threading: %u cores, mt %d, workers %d, blend window [%d, %d]\r\n",
+                      cores, g_presentMt ? 1 : 0, g_presentWorkerTarget,
+                      g_mixFracLow, g_mixFracHigh);
+        Log(line);
+    }
     setHookCall((void*)kDrawViewCall, HookedDrawView);
     // The frame-entry zoom layout tick: runs at the entry of the view's frame,
     // before any surface is locked or rendered, in gameplay and the editor
