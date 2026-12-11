@@ -20,9 +20,16 @@ namespace {
 
 // Addresses for the supported x2 executable.
 constexpr std::uintptr_t kDrawViewCall = 0x0060BC64;
-// PeekMessage call site in the game's main loop: hosts the per-frame zoom
-// settle (outside frame composition, where a mid-draw resize flickers).
-constexpr std::uintptr_t kPeekMessageCall = 0x00425EEF;
+// RGE_Main_View::draw's call to RGE_View::draw (00618DF5): the entry of every
+// rendered main-view frame, in gameplay and the editor alike. The engine only
+// reaches it while alt_render_area and use_alt_render_area are set - exactly
+// when the alt frame is active - and at that point nothing has locked or
+// composed a surface yet, so the per-frame zoom settle and the deferred
+// relocations land here and compose cleanly into the frame that follows.
+// Relocating inside frame composition flickers; the message pump is not a
+// carrier either (it runs once per message, and the editor's blocking
+// GetMessage loop never reaches the PeekMessageA site).
+constexpr std::uintptr_t kMainViewDrawCall = 0x00618DF5;
 constexpr std::uintptr_t kFinalizeViewFrame = 0x0060BC6E;
 constexpr std::uintptr_t kSurfaceLock = 0x00472A70;
 constexpr std::uintptr_t kSurfaceUnlock = 0x00472B20;
@@ -106,10 +113,15 @@ LONG g_viewportX = 0;
 LONG g_viewportY = 0;
 LONG g_viewportW = 0;
 LONG g_viewportH = 0;
-// Set when a main view is deleted: its replacement must be relocated to the
-// persisted zoom level once it is laid out (armed by the first draw, executed
-// by the settle block in the message pump).
-bool g_viewReattachPending = false;
+// Set when the engine assigns the main view a new rect while the alt frame is
+// active (window resize, editor layout change): the assigned rect is captured
+// as the vanilla viewport at once, and the zoom relocation is deferred to the
+// frame-entry tick. Applying it inside the layout burst pollutes the math —
+// handle_size walks children twice, the editor adds position_panels between
+// walks, and panels parented to the view are laid out from the view's rect, so
+// the zoomed extent would leak into that math and the rects coming back
+// through the layout hook would be captured as "vanilla".
+bool g_relayoutPending = false;
 // Screen-x -> crop-relative-x remap table for the present: the mapping is
 // row-invariant, so it is built once per scale instead of per pixel.
 std::vector<std::uint16_t> g_presentColLut;
@@ -192,8 +204,6 @@ void EnsurePresentColorTable() {
         }
     }
 }
-
-BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove);
 
 void Log(const char* message) {
     OutputDebugStringA(message);
@@ -492,14 +502,27 @@ void PresentZoomedFrame(RGE_Main_View* view) {
 // into the inverted empty rect [left, left-1] and the drag anchor landed on
 // the view corner. The origin is captured because relocation moves the panel
 // to (0,0) for the renderer frame, while the visible viewport (present
-// destination, mouse gates) stays at the vanilla position.
-void CaptureViewport(const RGE_Main_View* view) {
-    if (!view || g_altActive) return;
-    const LONG width = view->render_rect.right - view->render_rect.left + 1;
-    const LONG height = view->render_rect.bottom - view->render_rect.top + 1;
+// destination, mouse gates) stays at the vanilla position. Force overrides the
+// zoom-active skip — used at the vanilla re-layout moment (the set_rect
+// vtable hook), where the rect just assigned by the engine IS the vanilla one.
+void CaptureViewport(const RGE_Main_View* view, bool force = false) {
+    if (!view || (g_altActive && !force)) return;
+    const LONG left = view->render_rect.left;
+    const LONG top = view->render_rect.top;
+    LONG width = view->render_rect.right - left + 1;
+    LONG height = view->render_rect.bottom - top + 1;
     if (width <= 0 || height <= 0) return;   // retried on the next drawn frame
-    g_viewportX = view->render_rect.left;
-    g_viewportY = view->render_rect.top;
+    // The viewport feeds the present destination and the extent math — keep it
+    // inside the drawing surface: transient rects during a resize burst can
+    // exceed it before the surface itself catches up, and an oversized capture
+    // once drove the alt extent past the surface-creation caps.
+    if (const TDrawArea* area = view->render_area) {
+        if (width > area->Width - left) width = area->Width - left;
+        if (height > area->Height - top) height = area->Height - top;
+        if (width <= 0 || height <= 0) return;
+    }
+    g_viewportX = left;
+    g_viewportY = top;
     g_viewportW = width;
     g_viewportH = height;
     g_screenArea = view->render_area;
@@ -671,6 +694,20 @@ using ViewVecDelDtorHook = void* (__fastcall*)(void*, void*, unsigned int);
 ViewVecDelDtorAction g_viewDeleteOriginal = nullptr;
 void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags);
 
+// RGE_View::setRect (slot 3; the (x, y, wid, hgt) layout entry that resizes
+// the panel, its buffers, spans and camera caches): every engine rect
+// assignment for the main view funnels through this slot — the slot-2
+// TPanel::set_rect forwarder (set_rect_2 in the vtable layout), the
+// handle_size chain (RGE_Base_Game::handle_size on WM_SIZE -> the screen's
+// handle_size -> set_positioning -> set_rect) and the editor layout passes —
+// and the vftable is the only way in (the body at 0060AA30 has no direct
+// callers).
+constexpr int kViewSetRect1 = 3;
+using ViewSetRectAction = void (__thiscall*)(void*, int, int, int, int);
+using ViewSetRectHook = void (__fastcall*)(void*, void*, int, int, int, int);
+ViewSetRectAction g_viewSetRect1Original = nullptr;
+void __fastcall MainViewSetRect1Hook(void* view, void*, int x_in, int y_in, int wid_in, int hgt_in);
+
 int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int shift_key) {
     auto* rge_view = static_cast<RGE_View*>(view);
     // Sub-1x: the stretched panel rect accepts the whole window, but the world
@@ -785,6 +822,35 @@ int __fastcall ViewIsInsideHook(void* view, void*, int x, int y)
     return g_altActive && PointInViewport(static_cast<const RGE_View*>(view), x, y) ? 1 : 0;
 }
 
+// RGE_View::setRect (slot 3) hook: sees the vanilla rect the engine assigns
+// to the main view on every layout pass, zoomed or not. The rect being
+// assigned IS the vanilla viewport at this moment, so it is captured at once;
+// while the alt frame is active the relocation itself is deferred to the
+// frame-entry tick (g_relayoutPending) — applying it here would leak the
+// zoomed extent into the rest of the layout burst, and the rects coming back
+// through this hook would be captured as "vanilla". Our own relocations call
+// the saved original directly and never re-enter this hook.
+void __fastcall MainViewSetRect1Hook(void* view, void*, int x_in, int y_in, int wid_in, int hgt_in)
+{
+    auto* main_view = static_cast<TRIBE_Main_View*>(view);
+    // The resize can re-create save_area1 at a new height while a float-scroll
+    // delta persisted at the old height is still set: SetSize's SetFloatOffsets
+    // tail reads it against the new height and goes past the row table (the
+    // crash at 00473337). Zero them before the engine re-lays the view out;
+    // create_surfaces settles them to zero anyway.
+    if (main_view->save_area1) {
+        main_view->save_area1->Float_X_Delta = 0;
+        main_view->save_area1->Float_Y_Delta = 0;
+    }
+    g_viewSetRect1Original(view, x_in, y_in, wid_in, hgt_in);
+    // Forced capture: the zoom-active skip would otherwise keep the pre-resize
+    // viewport, and every extent math downstream (relocation, present
+    // destination, mouse gates) would follow the stale one.
+    CaptureViewport((const RGE_Main_View*)view, true);
+    if (g_altActive)
+        g_relayoutPending = true;
+}
+
 // Builds our own copy of the TRIBE_Main_View vftable (vanilla content with the
 // zoom-aware wrappers written over the wrapped slots) and patches the vtable
 // store inside TRIBE_Main_View::TRIBE_Main_View to hand out our table: the
@@ -807,6 +873,9 @@ void InstallViewHooks()
         g_viewMouseOriginals[i] = reinterpret_cast<ViewMouseAction>(g_viewVtable[kSlots[i]]);
         g_viewVtable[kSlots[i]] = reinterpret_cast<DWORD>(kWrappers[i]);
     }
+    g_viewSetRect1Original =
+        reinterpret_cast<ViewSetRectAction>(g_viewVtable[kViewSetRect1]);
+    g_viewVtable[kViewSetRect1] = reinterpret_cast<DWORD>(MainViewSetRect1Hook);
     g_viewPointingAtOriginal =
         reinterpret_cast<ViewPointingAtAction>(g_viewVtable[kViewPointingAt]);
     g_viewVtable[kViewPointingAt] = reinterpret_cast<DWORD>(ViewPointingAtHook);
@@ -838,6 +907,7 @@ void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags)
     g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
     g_settlePending = false;
     g_zoomLevel = 0;
+    g_relayoutPending = false;
     // The next view recaptures its own viewport: a gameplay-to-editor switch
     // must not reuse the previous session's extent or origin.
     g_viewportX = 0;
@@ -987,8 +1057,8 @@ void RelocViewportForScale(std::uint32_t targetScale) {
         : targetScale;
     // The extent follows the scale at every rung — viewport/scale rounded up:
     // enlarged below 1x, shrunk above 1x, viewport-sized at 1x.
-    const LONG neededW = ExtentForScale(g_viewportW, sizingScale);
-    const LONG neededH = ExtentForScale(g_viewportH, sizingScale);
+    LONG neededW = ExtentForScale(g_viewportW, sizingScale);
+    LONG neededH = ExtentForScale(g_viewportH, sizingScale);
 
     // The alt composition surface must exist before any use_alt frame; create
     // it on first use and keep it resized with the view thereafter.
@@ -997,7 +1067,43 @@ void RelocViewportForScale(std::uint32_t targetScale) {
         TDrawArea__TDrawArea(g_altArea, "ZoomAltBuffer", 1);
         TDrawArea__Init(g_altArea, view->render_area->DrawSystem, neededW, neededH, 1, 0);
     } else if (g_altArea->Width != neededW || g_altArea->Height != neededH) {
+        // SetSize tail-calls SetFloatOffsets with the area's persisted float
+        // scroll deltas; a delta persisted at a taller extent exceeds the new
+        // height and the first DisplayOffsets read goes past the row table
+        // (the crash at 00473337). Zero them before the resize;
+        // create_surfaces settles them to zero anyway.
+        g_altArea->Float_X_Delta = 0;
+        g_altArea->Float_Y_Delta = 0;
         TDrawArea__SetSize(g_altArea, neededW, neededH, 0);
+    }
+    // TDrawArea::SetSize/Init cannot report failure: a surface DDraw refuses
+    // (the extent crossing the driver's surface caps — a large window at deep
+    // zoom-out — or an allocation failure) still leaves Width/Height at the
+    // requested values with a null DrawSurface. The panel must never claim an
+    // extent the buffer cannot back: the re-layout below re-creates save_area1,
+    // spans and pick lists for that extent, and their row-pointer math then
+    // reads past the old tables. Verify the surface and fall back to the
+    // viewport extent — provably creatable, it is the engine's own 1x surface.
+    if (!g_altArea->DrawSurface) {
+        char line[128]{};
+        std::snprintf(line, sizeof(line),
+                      "[GB Gameplay Zoom] alt surface refused at %ldx%ld, clamping extent to %ldx%ld\r\n",
+                      neededW, neededH,
+                      std::min<LONG>(neededW, g_viewportW), std::min<LONG>(neededH, g_viewportH));
+        Log(line);
+        neededW = std::min<LONG>(neededW, g_viewportW);
+        neededH = std::min<LONG>(neededH, g_viewportH);
+        g_altArea->Float_X_Delta = 0;
+        g_altArea->Float_Y_Delta = 0;
+        TDrawArea__SetSize(g_altArea, neededW, neededH, 0);
+        if (!g_altArea->DrawSurface) {
+            // No surface at all: abandon the alt path entirely — vanilla
+            // rendering on the engine's own surfaces, no relocation.
+            Log("[GB Gameplay Zoom] alt surface unavailable, zoom disabled.\r\n");
+            view->use_alt_render_area = 0;
+            g_altActive = false;
+            return;
+        }
     }
     if (!g_screenArea) g_screenArea = view->render_area;
     view->alt_render_area = g_altArea;
@@ -1018,8 +1124,16 @@ void RelocViewportForScale(std::uint32_t targetScale) {
         std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld\r\n",
                       static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
         Log(line);
-        view->vfptr->set_rect_1(view, 0, 0, neededW, neededH);   // panel + buffers + spans + camera cache
-        // set_rect_1 points the mouse game window at the new rect; pin it back
+        // The re-layout re-creates save_area1 at the new extent; zero its
+        // float-scroll deltas first (same SetFloatOffsets hazard as the alt
+        // resize above).
+        view->save_area1->Float_X_Delta = 0;
+        view->save_area1->Float_Y_Delta = 0;
+        // Direct call to the saved original: going through the vftable would
+        // re-enter the slot-3 layout hook, which would capture the relocated
+        // (0,0) rect as a vanilla viewport and flag another relayout.
+        g_viewSetRect1Original(view, 0, 0, neededW, neededH);   // panel + buffers + spans + camera cache
+        // set_rect points the mouse game window at the new rect; pin it back
         // to the visible viewport so the cursor does not draw over the UI band.
         if (TMousePointer* mouse_pointer = (*base_game)->mouse_pointer) {
             TMousePointer__set_game_window(mouse_pointer, g_viewportX, g_viewportY,
@@ -1057,17 +1171,24 @@ void SetZoomLevel(int level) {
     Log(line);
 }
 
-// Runs the zoom settle outside frame composition: resizing the view (and its
-// buffers) mid-draw flickered, so once a transition finishes the relocation
-// lands here instead, between frames like the input-driven relocations.
-BOOL WINAPI HookedPeekMessageA(LPMSG message, HWND window, UINT minimum, UINT maximum, UINT remove) {
-    const BOOL result = PeekMessageA(message, window, minimum, maximum, remove);
-    if (!result || !message) return result;
+// The frame-entry zoom layout tick: applies a finished transition's settle and
+// a resize burst's deferred relocation. The hooked call site sits at the entry
+// of the view's frame — after all layout passes have completed and before
+// RGE_View::draw locks or renders into any surface — so a relocation here
+// composes cleanly into the frame that follows. Relocating inside frame
+// composition (in HookedDrawView, which runs with the surfaces already
+// locked) flickers, and the message pump is not a carrier: it runs once per
+// message rather than once per frame, and the editor's blocking GetMessage
+// loop never reaches the PeekMessageA site at all.
+void __fastcall HookedMainViewDraw(RGE_Main_View* view, void*) {
     if (g_settlePending && CurrentScale() == g_targetScale) {
         g_settlePending = false;
         RelocViewportForScale(g_targetScale);
+    } else if (g_relayoutPending) {
+        g_relayoutPending = false;
+        RelocViewportForScale(CurrentScale());
     }
-    return result;
+    RGE_View__draw((RGE_View*)view);
 }
 }
 
@@ -1102,8 +1223,10 @@ void zoom_default() {
 void initializeGameplayZoom(HMODULE module) {
     SetLogPath(module);
     setHookCall((void*)kDrawViewCall, HookedDrawView);
-    setHookCall((void*)kPeekMessageCall, HookedPeekMessageA);
-    writeNops(static_cast<DWORD>(kPeekMessageCall + 5), 1);
+    // The frame-entry zoom layout tick: runs at the entry of the view's frame,
+    // before any surface is locked or rendered, in gameplay and the editor
+    // alike — the settle and the deferred relocations ride on it.
+    setHookCall((void*)kMainViewDrawCall, HookedMainViewDraw);
     //writeNops(static_cast<DWORD>(kFinalizeViewFrame + 5), 2);
     // World-space get_mouse_pos consumers pick world tiles with these
     // coordinates, so their call sites get the crop-mapped transcription; the
