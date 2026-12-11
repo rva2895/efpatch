@@ -76,6 +76,13 @@ public:
             | (DWORD)(color_table[GetBValue(pixels[2]) >> Shift][GetGValue(pixels[2]) >> Shift][GetRValue(pixels[2]) >> Shift] << 16)
             | (DWORD)(color_table[GetBValue(pixels[3]) >> Shift][GetGValue(pixels[3]) >> Shift][GetRValue(pixels[3]) >> Shift] << 24);
     }
+    // Nearest palette entry for an exact cell-coordinate triple: the cell
+    // centers live at (c << Shift) + CellDelta, so callers precompute their
+    // cell codes (color >> Shift) and average those.
+    unsigned char get_index_cells(unsigned int r, unsigned int g, unsigned int b) const
+    {
+        return color_table[r][g][b];
+    }
     // The palette entry that blending palette indices a and b produces: the
     // nearest entry to the midpoint of the two quantized cell centers. At
     // Shift=2 this is bit-identical to the previous materialized halfMix

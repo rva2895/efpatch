@@ -180,6 +180,7 @@ std::uint64_t g_presentMaxCycles = 0;    // slowest frame since the last report
 std::uint64_t g_presentReportTick = 0;   // QPC of the last report (0 = arm first window)
 std::uint64_t g_presentHorizCycles = 0;  // horizontal op pass, per report window
 std::uint64_t g_presentBlendCycles = 0;  // vertical blend rows, per report window
+std::uint64_t g_presentMinifyCycles = 0; // minification area filter, per report window
 
 // Stage 2: palette-blending state. The present resamples palette INDICES, so
 // a blend must resolve RGB through the active palette and map back to the
@@ -226,6 +227,46 @@ void EnsurePresentColorTable() {
     }
 }
 
+// Minification area filter (s == 0.5x): every output pixel averages the 2x2
+// source block it covers. The average happens in quantized cell space —
+// (kMinColorShift)-granular per-channel codes per palette index, then one
+// lookup into the small color table for the nearest entry — at 4-bit
+// granularity (Shift 4 -> 4KB table, L1-resident; one-line dial: Shift 3 ->
+// 32KB, Shift 2 -> 256KB and the same granularity the magnification blend
+// uses). MT mode only; single/low-core machines keep NN.
+constexpr int kMinColorShift = 4;
+PALETTEENTRY g_minPal[256];
+ColorTable<kMinColorShift>* g_minColors = nullptr;
+std::uint8_t g_minCellR[256];
+std::uint8_t g_minCellG[256];
+std::uint8_t g_minCellB[256];
+// Column span tables for the minification filter: per output column, the
+// first/last source column its box covers (center convention, clamped to the
+// crop). Rebuilt when the scale or crop geometry changes.
+std::vector<std::uint16_t> g_minCol0;
+std::vector<std::uint16_t> g_minCol1;
+std::uint32_t g_minColScale = 0;
+LONG g_minColVisW = 0;
+LONG g_minColCropW = 0;
+
+// Rebuilds the minification area-filter table when the engine palette
+// changed (memcmp guard, same lifecycle as the blend tables; the cube-shaped
+// GDI-call build is 4,096 calls at Shift 4 — 64x cheaper than the shift-2
+// table).
+void EnsureMinColorTable() {
+    const PALETTEENTRY* active = (*base_game)->draw_system->palette;
+    if (g_minColors && !std::memcmp(g_minPal, active, sizeof g_minPal))
+        return;
+    std::memcpy(g_minPal, active, sizeof g_minPal);
+    delete g_minColors;
+    g_minColors = new ColorTable<kMinColorShift>(g_minPal);
+    for (int i = 0; i < 256; ++i) {
+        g_minCellR[i] = static_cast<std::uint8_t>(g_minPal[i].peRed >> kMinColorShift);
+        g_minCellG[i] = static_cast<std::uint8_t>(g_minPal[i].peGreen >> kMinColorShift);
+        g_minCellB[i] = static_cast<std::uint8_t>(g_minPal[i].peBlue >> kMinColorShift);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Present threading. On 4+ core machines the blend frame is split into
 // horizontal bands, processed by a persistent worker pool with the main
@@ -244,6 +285,7 @@ struct PresentBandCtx {
     std::uint8_t flip;
     std::uint64_t horizCycles;         // band-local, merged at join
     std::uint64_t blendCycles;
+    std::uint64_t minifyCycles;
 };
 
 struct PresentFrameShared {
@@ -252,6 +294,7 @@ struct PresentFrameShared {
     LONG cropX, cropY, visX, visY, visW, visH, cropW, cropH;
     std::uint32_t scale;
     int bands;
+    bool minify;                       // band path selector: 0.5x area filter
     PresentBandCtx* ctxs;
     volatile LONG nextBand;            // atomic band grab, counts down from bands + 1
     volatile LONG remaining;           // compute threads not finished
@@ -351,6 +394,54 @@ void PresentBandRun(PresentFrameShared& f, int band)
     ctx.blendCycles += blend;
 }
 
+// Same band contract as PresentBandRun, but for minification (scale <
+// kScaleOne): every output pixel averages the cell codes of the source
+// pixels its box covers — 1-2 columns x 1-2 rows depending on the stride —
+// through the small color table (kMinColorShift cells), killing the shimmer
+// that NN's dropped/irregular pixels produce at s < 1. Center-convention
+// spans (ceil of the scaled bounds) give exact pixel coverage: 0.5x averages
+// aligned 2x2 blocks, 0.625x mixes 2/1-span pixels, 0.75x mostly nearest —
+// and spans clamp to the crop, so transitional frames whose extent lags the
+// animated scale degrade gracefully instead of misaddressing rows. No
+// two-slot cache: nothing is reused between output rows.
+void PresentBandRunMin(PresentFrameShared& f, int band)
+{
+    PresentBandCtx& ctx = f.ctxs[band];
+    const LONG baseRows = f.visH / f.bands;
+    const LONG remRows = f.visH % f.bands;
+    const LONG y0 = band * baseRows + (band < remRows ? band : remRows);
+    const LONG y1 = y0 + baseRows + (band < remRows ? 1 : 0);
+    if (y0 >= y1) return;
+
+    ColorTable<kMinColorShift>* colors = g_minColors;
+    std::uint64_t minify = 0;
+    for (LONG y = y0; y < y1; ++y) {
+        // Row span (center convention): the source rows the output row's box
+        // covers — 1-2 rows, clamped to the crop.
+        const LONG row0 = f.cropY + std::min<LONG>(
+            (y * kScaleOne + f.scale - 1) / f.scale, f.cropH - 1);
+        const LONG row1 = f.cropY + std::min<LONG>(
+            ((y + 1) * kScaleOne + f.scale - 1) / f.scale - 1, f.cropH - 1);
+        const std::uint8_t* pA = f.srcRows[row0] + f.cropX;
+        const std::uint8_t* pB = f.srcRows[row1] + f.cropX;   // == pA when the span is 1 row
+        std::uint8_t* dst = f.dstRows[f.visY + y] + f.visX;
+        const std::uint64_t t0 = QpcNow();
+        for (LONG x = 0; x < f.visW; ++x) {
+            const LONG x0 = g_minCol0[x];
+            const LONG x1 = g_minCol1[x];                     // == x0 when the span is 1 col
+            const int r = (g_minCellR[pA[x0]] + g_minCellR[pA[x1]]
+                + g_minCellR[pB[x0]] + g_minCellR[pB[x1]] + 2) >> 2;
+            const int g = (g_minCellG[pA[x0]] + g_minCellG[pA[x1]]
+                + g_minCellG[pB[x0]] + g_minCellG[pB[x1]] + 2) >> 2;
+            const int b = (g_minCellB[pA[x0]] + g_minCellB[pA[x1]]
+                + g_minCellB[pB[x0]] + g_minCellB[pB[x1]] + 2) >> 2;
+            dst[x] = colors->get_index_cells(r, g, b);
+        }
+        minify += QpcNow() - t0;
+    }
+    ctx.minifyCycles += minify;
+}
+
 // Parked worker: one semaphore count per frame releases one worker, which
 // grabs bands through the atomic counter until exhausted, then counts down
 // the join barrier. Lives for the process lifetime (the DLL is never
@@ -363,7 +454,10 @@ static unsigned int __stdcall presentWorkerThread(void*)
         for (;;) {
             const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
             if (b < 0) break;
-            PresentBandRun(g_presentFrame, static_cast<int>(b));
+            if (g_presentFrame.minify)
+                PresentBandRunMin(g_presentFrame, static_cast<int>(b));
+            else
+                PresentBandRun(g_presentFrame, static_cast<int>(b));
         }
         if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
             SetEvent(g_presentDoneEvent);
@@ -453,12 +547,13 @@ void ReportPresentTiming(std::uint32_t scale) {
     // estimates (slightly inflated by preemption and fork-join ramp); the
     // avg/max pair is the actual wall truth.
     const int computeThreads = g_presentMt ? g_presentWorkerCount + 1 : 1;
-    char line[192]{};
+    char line[224]{};
     std::snprintf(line, sizeof(line),
-                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f per thread), max %.2f ms over %lu frames @ %.2fx\r\n",
+                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f, minify %.2f per thread), max %.2f ms over %lu frames @ %.2fx\r\n",
                   g_presentCycles * ms / g_presentFrames,
                   g_presentHorizCycles * ms / g_presentFrames / computeThreads,
                   g_presentBlendCycles * ms / g_presentFrames / computeThreads,
+                  g_presentMinifyCycles * ms / g_presentFrames / computeThreads,
                   g_presentMaxCycles * ms,
                   static_cast<unsigned long>(g_presentFrames),
                   static_cast<double>(scale) / kScaleOne);
@@ -468,6 +563,7 @@ void ReportPresentTiming(std::uint32_t scale) {
     g_presentMaxCycles = 0;
     g_presentHorizCycles = 0;
     g_presentBlendCycles = 0;
+    g_presentMinifyCycles = 0;
     g_presentReportTick = now;
 }
 
@@ -527,6 +623,66 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         for (LONG y = 0; y < visH; ++y) {
             std::memcpy(dstRows[visY + y] + visX, srcRows[cropY + y] + cropX, static_cast<std::size_t>(visW));
         }
+    } else if (g_presentMt && scale < kScaleOne) {
+        // Minification area filter: every output pixel averages the cell
+        // codes of the source pixels its box covers — 1-2 columns x 1-2 rows
+        // depending on the stride — through the kMinColorShift-quantized
+        // color table, killing the shimmer that NN's dropped/irregular
+        // pixels produce at s < 1. MT mode only (single/low-core machines
+        // keep NN); magnification rungs unaffected. Spans clamp to the crop,
+        // so transitional frames whose extent lags the animated scale
+        // degrade to nearest-like sampling instead of misaddressing rows.
+        EnsureMinColorTable();
+        if (g_presentMt) EnsurePresentWorkers();
+        const int bands = g_presentWorkerCount + 1;
+        // Column span tables: rebuilt whenever the scale or crop geometry
+        // moves (one division per column, once per change).
+        if (scale != g_minColScale || visW != g_minColVisW || cropW != g_minColCropW) {
+            g_minColScale = scale;
+            g_minColVisW = visW;
+            g_minColCropW = cropW;
+            g_minCol0.resize(static_cast<std::size_t>(visW));
+            g_minCol1.resize(static_cast<std::size_t>(visW));
+            for (LONG x = 0; x < visW; ++x) {
+                LONG c0 = static_cast<LONG>((x * kScaleOne + scale - 1) / scale);
+                LONG c1 = static_cast<LONG>(((x + 1) * kScaleOne + scale - 1) / scale) - 1;
+                if (c0 >= cropW) c0 = cropW - 1;
+                if (c1 < c0) c1 = c0;
+                if (c1 >= cropW) c1 = cropW - 1;
+                g_minCol0[x] = static_cast<std::uint16_t>(c0);
+                g_minCol1[x] = static_cast<std::uint16_t>(c1);
+            }
+        }
+        for (int b = 0; b < bands; ++b)
+            g_presentFrame.ctxs[b].minifyCycles = 0;
+        g_presentFrame.srcRows = srcRows;
+        g_presentFrame.dstRows = dstRows;
+        g_presentFrame.cropX = cropX;
+        g_presentFrame.cropY = cropY;
+        g_presentFrame.cropW = cropW;
+        g_presentFrame.cropH = cropH;
+        g_presentFrame.visX = visX;
+        g_presentFrame.visY = visY;
+        g_presentFrame.visW = visW;
+        g_presentFrame.visH = visH;
+        g_presentFrame.scale = scale;
+        g_presentFrame.bands = bands;
+        g_presentFrame.ctxs = g_presentBandCtxs;
+        g_presentFrame.minify = true;
+        g_presentFrame.nextBand = bands + 1;
+        g_presentFrame.remaining = bands;
+        ResetEvent(g_presentDoneEvent);
+        ReleaseSemaphore(g_presentKickSem, g_presentWorkerCount, NULL);
+        for (;;) {
+            const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
+            if (b < 0) break;
+            PresentBandRunMin(g_presentFrame, static_cast<int>(b));
+        }
+        if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
+            SetEvent(g_presentDoneEvent);
+        WaitForSingleObject(g_presentDoneEvent, INFINITE);
+        for (int b = 0; b < bands; ++b)
+            g_presentMinifyCycles += g_presentFrame.ctxs[b].minifyCycles;
     } else {
         // The screen-x -> crop-x mapping is row-invariant: remap it once per
         // scale into a table (same math the per-pixel loop used) so the row
@@ -605,6 +761,7 @@ void PresentZoomedFrame(RGE_Main_View* view) {
             g_presentFrame.scale = scale;
             g_presentFrame.bands = bands;
             g_presentFrame.ctxs = g_presentBandCtxs;
+            g_presentFrame.minify = false;   // blend bands, not the 0.5x area filter
             if (g_presentBandBufVisW != visW || g_presentBandBufBands != bands) {
                 g_presentBandBuf.assign(static_cast<std::size_t>(bands) * 2 * visW, 0);
                 g_presentBandBufVisW = visW;
@@ -1482,6 +1639,9 @@ void initializeGameplayZoom(HMODULE module) {
     if (g_presentWorkerTarget < 1) g_presentMt = false;
     g_mixFracLow = static_cast<std::uint8_t>(g_presentMt ? 96 : 110);
     g_mixFracHigh = 160;
+    // The band-context array is a static invariant; pin it now so no frame
+    // path can ever run against a stale/null ctxs pointer.
+    g_presentFrame.ctxs = g_presentBandCtxs;
     {
         char line[160]{};
         std::snprintf(line, sizeof(line),
