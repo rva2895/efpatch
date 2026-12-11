@@ -178,21 +178,35 @@ std::uint64_t g_presentCycles = 0;       // accumulated copy-section cycles
 std::uint32_t g_presentFrames = 0;       // frames since the last report
 std::uint64_t g_presentMaxCycles = 0;    // slowest frame since the last report
 std::uint64_t g_presentReportTick = 0;   // QPC of the last report (0 = arm first window)
+std::uint64_t g_presentHorizCycles = 0;  // horizontal op pass, per report window
+std::uint64_t g_presentBlendCycles = 0;  // vertical blend rows, per report window
 
 // Stage 2: palette-blending state. The present resamples palette INDICES, so
 // a blend must resolve RGB through the active palette and map back to the
-// nearest index — COLOR_TABLE (palfile) is that inverse map. Same lifecycle
-// textrender uses: memcmp the local copy against the engine palette on every
-// filtered frame, rebuild on change (palette swaps happen between scenes).
+// nearest index — a materialized palette-index-pair table (halfMix) is that
+// inverse map. Same lifecycle as textrender's color table: memcmp the local
+// palette copy against the engine palette on every filtered frame, rebuild on
+// change (palette swaps happen between scenes). Measured at 1.25x (1024-wide):
+// the pair table beats computing the mix through a quantized-RGB table per
+// lookup — one random 64KB access outruns two dependent palette loads plus a
+// table access, despite the table's L2 residency.
 PALETTEENTRY g_presentPal[256];
 COLOR_TABLE* g_presentColorTable = nullptr;
 std::uint8_t g_presentHalfMix[256][256];   // [i][j] = nearest index to avg(rgb_i, rgb_j)
 // Blend only when the sample lands near the midpoint between two source
 // pixels; near the integers the plain nearest sample is already faithful.
-constexpr std::uint8_t kMixFracLow = 96;    // ~0.375
+// The window currently keeps ONE blend column/row per period at the two
+// expensive rungs: 1.25x and 2.5x produce fracs {0, 51, 102, 153, 204}, and
+// [110, 160] catches only 153 — the sample sitting 60% between its source
+// pixels (the 102 sample is 40% off, mild enough to leave nearest). Full
+// blending at those rungs measured ~5.3 ms/frame against ~1.3 ms pure NN
+// (present avg, 1024-wide); this half-density setting halves the blend
+// lookups at those rungs. Widen to [96, 160] for the full softening;
+// [110, 145] (or [96, 145]) returns pure NN there.
+constexpr std::uint8_t kMixFracLow = 110;   // ~0.43
 constexpr std::uint8_t kMixFracHigh = 160;  // ~0.625
 
-// Rebuilds the blending tables when the engine palette changed.
+// Rebuilds the blending table when the engine palette changed.
 void EnsurePresentColorTable() {
     const PALETTEENTRY* active = (*base_game)->draw_system->palette;
     if (g_presentColorTable && !std::memcmp(g_presentPal, active, sizeof g_presentPal))
@@ -271,10 +285,12 @@ void ReportPresentTiming(std::uint32_t scale) {
     }
     if (now - g_presentReportTick < g_qpcClock.report_interval) return;
     const double ms = g_qpcClock.ms_per_count;
-    char line[128]{};
+    char line[192]{};
     std::snprintf(line, sizeof(line),
-                  "[GB Zoom] present avg %.2f ms, max %.2f ms over %lu frames @ %.2fx\r\n",
-                  g_presentCycles * ms / g_presentFrames,   // frames >= 1: incremented before every call
+                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f), max %.2f ms over %lu frames @ %.2fx\r\n",
+                  g_presentCycles * ms / g_presentFrames,
+                  g_presentHorizCycles * ms / g_presentFrames,
+                  g_presentBlendCycles * ms / g_presentFrames,
                   g_presentMaxCycles * ms,
                   static_cast<unsigned long>(g_presentFrames),
                   static_cast<double>(scale) / kScaleOne);
@@ -282,6 +298,8 @@ void ReportPresentTiming(std::uint32_t scale) {
     g_presentCycles = 0;
     g_presentFrames = 0;
     g_presentMaxCycles = 0;
+    g_presentHorizCycles = 0;
+    g_presentBlendCycles = 0;
     g_presentReportTick = now;
 }
 
@@ -393,6 +411,10 @@ void PresentZoomedFrame(RGE_Main_View* view) {
             g_presentProcFlip ^= 1;
             if (slot->buf.size() != static_cast<std::size_t>(visW))
                 slot->buf.resize(static_cast<std::size_t>(visW));
+            // Timed per distinct row (cache misses only, ~cropH QPC pairs per
+            // frame): attributes the horizontal pass against the vertical
+            // blend rows in the periodic report.
+            const std::uint64_t row_start = QpcNow();
             const std::uint8_t* src = srcRows[cropY + rel] + cropX;
             std::uint8_t* out = slot->buf.data();
             for (LONG x = 0; x < visW; ++x) {
@@ -405,6 +427,7 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                     out[x] = src[col.x0];
                 }
             }
+            g_presentHorizCycles += QpcNow() - row_start;
             slot->src = rel;
             return out;
         };
@@ -453,12 +476,14 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                         // the sample position warrants).
                         std::memcpy(dst, bottom, static_cast<std::size_t>(visW));
                     } else {
+                        const std::uint64_t blend_start = QpcNow();
                         for (LONG x = 0; x < visW; ++x) {
                             const std::uint8_t a = top[x];
                             const std::uint8_t b = bottom[x];
                             // Flat terrain repeats colors: skip the table walk.
                             dst[x] = a == b ? a : g_presentHalfMix[a][b];
                         }
+                        g_presentBlendCycles += QpcNow() - blend_start;
                     }
                 }
             }
