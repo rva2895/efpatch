@@ -1584,9 +1584,21 @@ void test_handle_hotkey(TRIBE_Panel_Screen_Overlay* panel, void* user_data, int 
     return;
 }
 
+__declspec(naked) void on_cache_size() //0049718C
+{
+    __asm
+    {
+        mov     dword ptr [esi + 0C0D0h], 50000
+        mov     eax, 00497192h
+        jmp     eax
+    }
+}
+
 #pragma optimize( "s", on )
 void setTestHook()
 {
+    setHook((void*)0x0049718C, on_cache_size);
+
     TRIBE_Panel_Screen_Overlay_User_Callbacks test_overlay_callbacks;
     test_overlay_callbacks.render_to_image_buffer = test_render_to_image_buffer;
     test_overlay_callbacks.handle_size = test_handle_size;
