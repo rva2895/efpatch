@@ -633,6 +633,9 @@
     <ClInclude Include="zoom.h">
       <Filter>Заголовочные файлы\ui</Filter>
     </ClInclude>
+    <ClInclude Include="rendertiming.h">
+      <Filter>Заголовочные файлы\ui</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ai.cpp">
@@ -1206,6 +1209,9 @@
       <Filter>Файлы исходного кода\misc</Filter>
     </ClCompile>
     <ClCompile Include="zoom.cpp">
+      <Filter>Файлы исходного кода\ui</Filter>
+    </ClCompile>
+    <ClCompile Include="rendertiming.cpp">
       <Filter>Файлы исходного кода\ui</Filter>
     </ClCompile>
   </ItemGroup>

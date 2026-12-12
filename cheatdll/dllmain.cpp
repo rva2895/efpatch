@@ -151,6 +151,7 @@
 #include "personinfo.h"
 #include "mods.h"
 #include "zoom.h"
+#include "rendertiming.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -382,6 +383,7 @@ void setHooksCC()
 
     //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
     initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
+    initializeRenderTiming(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }
