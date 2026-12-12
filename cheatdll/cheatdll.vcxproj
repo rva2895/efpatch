@@ -405,6 +405,7 @@
     <ClInclude Include="wndproc.h" />
     <ClInclude Include="worlddump.h" />
     <ClInclude Include="zannfort.h" />
+    <ClInclude Include="zoom.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="advcheat.cpp" />
@@ -615,6 +616,7 @@
     <ClCompile Include="wndproc.cpp" />
     <ClCompile Include="worlddump.cpp" />
     <ClCompile Include="zannfort.cpp" />
+    <ClCompile Include="zoom.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="res.rc" />

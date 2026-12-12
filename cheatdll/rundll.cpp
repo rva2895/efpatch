@@ -10,6 +10,7 @@
 #include "overlay.h"
 #include "memory.h"
 #include "textrender.h"
+#include "zoom.h"
 //#include "worlddump.h"
 
 #ifndef TARGET_VOOBLY
@@ -157,6 +158,8 @@ void update_load_save_game_panel(TPanel* panel)
 #endif // _DEBUG
 
 extern bool world_dump_enabled;
+
+extern bool isEditor;
 
 /*
 extern int oos_player_no;
@@ -343,6 +346,20 @@ int CALLBACK WndProc_dll(HWND hWnd,
     if (msg == WM_APP_ITEMCACHE_UPDATE_BK) //updatebk
     {
         update_load_save_game_panel((TPanel*)wParam);
+    }
+    if (msg == WM_MOUSEWHEEL && isEditor && GetKeyState(VK_CONTROL) & 0x8000)
+    {
+        // One event, one step: wheel up zooms in, wheel down zooms out.
+        if (GET_WHEEL_DELTA_WPARAM(wParam) < 0)
+            zoom_out();
+        else
+            zoom_in();
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && isEditor && wParam == VK_BACK && GetKeyState(VK_CONTROL) & 0x8000)
+    {
+        zoom_default();
+        return 0;
     }
     
     return WndProc_exe(hWnd, msg, wParam, lParam);

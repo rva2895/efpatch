@@ -150,6 +150,7 @@
 #include "databank.h"
 #include "personinfo.h"
 #include "mods.h"
+#include "zoom.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -350,8 +351,11 @@ void setHooksCC()
     if (cd.chatBox)
         setEditControlHooks();
 
-    if (cd.fog)
-        setFogOfWarHooks(cd.fog);
+    // Installed unconditionally: the zoom feature swaps the fog mask to a
+    // decimation-safe pattern while zoomed below 1x (fog_set_scaled), which
+    // requires the shadowing interception regardless of whether the user
+    // configured a quirk pattern. cd.fog == 0 keeps vanilla fog at 1x.
+    setFogOfWarHooks(cd.fog);
 
     setRevealMapHooks();
 
@@ -375,6 +379,9 @@ void setHooksCC()
 
     setLanguageDllHooks();
     setUTF8Hooks();
+
+    //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
+    initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }
