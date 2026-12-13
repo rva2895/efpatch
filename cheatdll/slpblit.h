@@ -161,6 +161,16 @@ void snapshot_spec_compact(SpecCompactCtx& out);
 // compact-span variant of draw_row_span (reads Min/Max_Line of the compact)
 void draw_row_span_compact(const SpecCompactCtx& c, int y, int height, int* y0, int* y1);
 
+// [P1-RING] spec sub-pass state setters transcribed from the listing
+// (ASMSet_Special_Colors 0x651940 / ASMEnable_Special_Colors 0x651980) —
+// see slpblit.cpp for the byte-exact semantics. The inputs are the packed
+// colour dwords the walk stores in the node's OccludingShape/
+// OccludingShapeNum fields (colour values, not shape pointers). Used by the
+// ring-level journal replay to derive per-occluded-draw state at replay
+// time.
+void set_special_colors(unsigned int packed1, unsigned int packed2, BlitContext& c);
+void enable_special_colors(int enable1, int enable2, BlitContext& c);
+
 void set_mode(int mode);
 int get_mode();
 

@@ -1578,8 +1578,7 @@ void draw_row_span(const BlitContext& ctx, int y, int height, int* y0, int* y1) 
     *y1 = p.y + p.h;      // exclusive; *y1 <= *y0 = paints nothing
 }
 
-void snapshot_spec_compact(SpecCompactCtx& out) {
-    out.Buffer_Line_Ptrs = *reinterpret_cast<uint8_t***>(kGBufferLinePtrs);
+void snapshot_spec_compact(SpecCompactCtx& out) {    out.Buffer_Line_Ptrs = *reinterpret_cast<uint8_t***>(kGBufferLinePtrs);
     out.Line_List = ReadGlobal<uint32_t>(kGLineList);
     out.Min_Line = ReadGlobal<int32_t>(kGMinLine);
     out.Max_Line = ReadGlobal<int32_t>(kGMaxLine);
@@ -1598,6 +1597,34 @@ void draw_row_span_compact(const SpecCompactCtx& c, int y, int height, int* y0, 
     tmp.Min_Line = c.Min_Line;
     tmp.Max_Line = c.Max_Line;
     draw_row_span(tmp, y, height, y0, y1);   // reads Min/Max_Line only
+}
+
+// ---------------------------------------------------------------------------
+// [P1-RING] spec sub-pass state setters, transcribed from the listing for
+// the ring-level journal replay (deriving per-occluded-draw state at replay
+// time instead of snapshotting it per draw).
+//
+// ASMSet_Special_Colors (0x651940): the inputs are PACKED COLOR DWORDS
+// (the DClipInfo_Node "OccludingShape"/"OccludingShapeNum" fields — the
+// names are IDA guesses; they carry colors, not shapes):
+//   dword_7A4094 = (a1 & 0xFFFF0000) | ((a1 & 0xFF) * 0x0101)
+//   dword_7A4098 = (a2 & 0xFFFF0000) | ((a2 & 0xFF) * 0x0101)
+// i.e. the low byte is replicated into bytes 0-1 (the colour index the spec
+// fills paint) while bytes 2-3 pass through from the input — the dword-lane
+// pattern for the fill handlers.
+//
+// ASMEnable_Special_Colors (0x651980): ASSIGNMENT, not OR —
+//   special_colors_enabled = (a1 ? 1 : 0) | (a2 ? 2 : 0)
+// (the vanilla sub-pass pattern per occluded draw: Enable(-1, -1 or 0)
+// before, Enable(0, 0) after — the replay derives per draw and skips the
+// trailing reset).
+void set_special_colors(unsigned int packed1, unsigned int packed2, BlitContext& c) {
+    c.special_color1 = (packed1 & 0xFFFF0000u) | ((packed1 & 0xFFu) * 0x0101u);
+    c.special_color2 = (packed2 & 0xFFFF0000u) | ((packed2 & 0xFFu) * 0x0101u);
+}
+
+void enable_special_colors(int enable1, int enable2, BlitContext& c) {
+    c.special_colors_enabled = (enable1 ? 1 : 0) | (enable2 ? 2 : 0);
 }
 
 void SnapshotGlobals(BlitContext& c) {
