@@ -499,6 +499,26 @@ __forceinline bool EmitTryFast(uint8_t* const row_base, const int x,
 
 
 
+// [opt-4] the inline copy shape shared by the interpreter's draw handler and
+// the fused decode loop: memcpy for long forward runs, dword loop + byte
+// tail below, descending byte loop for mirror (the bswap-dword variant was
+// measured slower on the short mirror runs that dominate)
+template <bool Mirror>
+__forceinline void CopyInline(uint8_t* q, const uint8_t* src, const int n)
+{
+    if (!Mirror)
+    {
+        if (n >= 16) { memcpy(q, src, static_cast<size_t>(n)); return; }
+        int j = 0;
+        for (; j + 4 <= n; j += 4)
+            *reinterpret_cast<uint32_t*>(q + j) =
+                *reinterpret_cast<const uint32_t*>(src + j);
+        for (; j < n; ++j) q[j] = src[j];
+        return;
+    }
+    for (int j = 0; j < n; ++j) q[-j] = src[j];
+}
+
 template <bool Mirror, int Opt>
 void Emit(uint8_t* const row_base, const int x, const uint8_t* src, const int len,
           const PixOp op, const uint32_t fill, const Masks& m) {
@@ -1044,14 +1064,39 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                                 // no Emit call, no mask arithmetic (non-fog
                                 // masks are identity). Byte-identical to the
                                 // reference's identity-mask generic loop.
-                                uint8_t* q = row_base + xc;
-                                if (!Mirror) {
-                                    if (n >= 16) memcpy(q, src, static_cast<size_t>(n));
-                                    else for (int j = 0; j < n; ++j) q[j] = src[j];
-                                } else {
-                                    for (int j = 0; j < n; ++j) q[-j] = src[j];
+                                CopyInline<Mirror>(row_base + xc, src, n);
+                                src += n;
+                                xc = Mirror ? xc - n : xc + n;
+                                // [opt-4 fused decode] consecutive 0x0-class
+                                // draws and 0x1-class skips stay in this tight
+                                // loop — no interpreter-switch round trip (the
+                                // asm handler jumps back to its own entry the
+                                // same way). Anything else breaks out and the
+                                // outer switch handles it.
+                                for (;;) {
+                                    if (stream_end && src >= stream_end) goto next_row;
+                                    const uint8_t nc = *src;
+                                    const int cc = nc & 3;
+                                    if (cc == 0) {
+                                        ++src;
+                                        int m2 = nc >> 2;
+                                        if (stream_end && src + m2 > stream_end)
+                                            m2 = static_cast<int>(stream_end - src);
+                                        if (m2 <= 0) continue;   // src at end → row done
+                                        CopyInline<Mirror>(row_base + xc, src, m2);
+                                        src += m2;
+                                        xc = Mirror ? xc - m2 : xc + m2;
+                                        continue;
+                                    }
+                                    if (cc == 1) {
+                                        ++src;
+                                        const int m2 = nc >> 2;
+                                        xc = Mirror ? xc - m2 : xc + m2;
+                                        continue;
+                                    }
+                                    break;   // not draw/skip: the outer switch handles it
                                 }
-
+                                break;   // the fused loop consumed up to a non-draw byte
                             } else {
                                 EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m);
                             }
@@ -1103,14 +1148,41 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x7: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILL, col, m);
+                        if (Opt && !fog_mode && !c.bounds_guard) {
+                            // [opt-5] inline fill (the asm 0x652088 shape):
+                            // non-fog = constant byte, no mask arithmetic
+                            const uint8_t v = static_cast<uint8_t>(col);
+                            uint8_t* q = row_base + xc;
+                            if (!Mirror) memset(q, v, static_cast<size_t>(n));
+                            else for (int j = 0; j < n; ++j) q[-j] = v;
+                        } else {
+                            EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILL, col, m);
+                        }
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
                     case 0xA: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m);
+                        if (Opt && !fog_mode && !c.bounds_guard) {
+                            // [opt-5] inline fillx: constant byte when the
+                            // xform dword's bytes are uniform (live cxform
+                            // 10101010 always is); non-uniform falls back
+                            uint32_t xa = m.color_xform_and;
+                            const uint8_t b0 = static_cast<uint8_t>(xa);
+                            if (((xa >> 8) & 0xFF) == b0 && ((xa >> 16) & 0xFF) == b0 &&
+                                ((xa >> 24) & 0xFF) == b0)
+                            {
+                                const uint8_t v = static_cast<uint8_t>(col | b0);
+                                uint8_t* q = row_base + xc;
+                                if (!Mirror) memset(q, v, static_cast<size_t>(n));
+                                else for (int j = 0; j < n; ++j) q[-j] = v;
+                            } else {
+                                EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m);
+                            }
+                        } else {
+                            EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m);
+                        }
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
@@ -2312,15 +2384,15 @@ int write_stats(char* out, int cap) {
         "ab: asm", "ab: ctx", "refab: ref", "refab: opt",
         "ab: copies+diff", "refab: copies+diff",
     };
-    app("path, calls, total_ms, avg_ms, max_ms\n");
+    app("path, calls, total_ms, avg_us, max_ms\n");
     for (int s = 0; s < T_SLOTS; ++s) {
         const TimeAcc& a = g_time[s];
         if (!a.calls) continue;
         const double ms = static_cast<double>(a.counts) / g_countsPerMs;
-        const double avg = ms / static_cast<double>(a.calls);
+        const double avg_us = ms * 1000.0 / static_cast<double>(a.calls);
         const double mx = static_cast<double>(a.max_counts) / g_countsPerMs;
-        app("%-16s %9llu %9.2f %7.4f %7.3f\n", slot_names[s],
-            static_cast<unsigned long long>(a.calls), ms, avg, mx);
+        app("%-16s %9llu %9.2f %9.2f %7.3f\n", slot_names[s],
+            static_cast<unsigned long long>(a.calls), ms, avg_us, mx);
     }
 
     // refab ratio distribution from the ring (oldest first)
