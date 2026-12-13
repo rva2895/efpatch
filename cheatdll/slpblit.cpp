@@ -153,6 +153,7 @@
 #include <vector>
 
 #include "slpblit.h"
+#include "bandpool.h"
 
 namespace slpblit {
 
@@ -234,6 +235,33 @@ uint64_t g_refabMismatches = 0;
 int g_refabLastRow = -1;
 int g_refabLastCol = -1;
 int g_refabDumps = 0;         // cap on before/ref/opt tile dumps
+
+// ---------------------------------------------------------------------------
+// [P1-VERIFY] per-draw band-replay verification — the exact P1 band-worker
+// semantics applied to each real draw call of the live frame:
+//   1. pre-snapshot the draw's dst row slice
+//   2. execute the vanilla path
+//   3. post-snapshot
+//   4. replay the draw through CtxDraw_SpriteOpt with the journaled context
+//      (full rows): must equal the vanilla post-slice — per-draw ctx-vs-asm
+//   5. replay again with Min_Line/Max_Line clipped to each band (the P1
+//      band-worker shape: every band replays the whole sequence drawing only
+//      its rows): each band's rows must equal the vanilla post-slice rows
+// The frame is left in the vanilla state. Works regardless of dst-surface
+// switches between calls (each draw is verified against its own slices).
+struct VerifyEntry {
+    BlitContext ctx;              // the globals snapshot at call time
+    const void* slp;
+    int x, y, w, h, data_off, outline_off, fog;
+    int slice_rows, slice_xw;
+    std::vector<uint8_t> pre, post;
+};
+constexpr int kVerifyDraws = 300;
+bool g_verifyArmed = false;
+int g_verifyCount = 0;
+int g_verifyFullDiffs = 0, g_verifyBandDiffs = 0, g_verifyBandChecked = 0;
+int g_verifyDrawsDone = 0;
+VerifyEntry g_vEntry;
 
 // ---------------------------------------------------------------------------
 // Timing (QPC — the same source as rendertiming.cpp; raw rdtsc is not
@@ -2260,9 +2288,110 @@ int RefABDraw(int (*ref_fn)(const BlitContext&, const void*, int, int, int,
     return result;
 }
 
+// [P1-VERIFY] verifies the pending draw: full-row ctx replay vs the vanilla
+// post-slice, then per-band clipped replays vs the vanilla post-slice rows.
+static void VerifyPendingDraw()
+{
+    VerifyEntry& e = g_vEntry;
+    uint8_t** rows = const_cast<uint8_t**>(e.ctx.Buffer_Line_Ptrs);
+    const int xw = e.slice_xw;
+    int full_diffs = 0, fr = -1, fc = -1;
+    uint8_t fa = 0, fb = 0;
+    // full-draw ctx replay vs the vanilla post-slice
+    for (int r = e.y; r < e.y + e.slice_rows; ++r)
+        memcpy(rows[r], &e.pre[(size_t)(r - e.y) * xw], xw);
+    CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, e.y, e.w, e.h, e.data_off, e.outline_off, e.fog);
+    for (int r = e.y; r < e.y + e.slice_rows; ++r) {
+        for (int x = 0; x < xw; ++x) {
+            const uint8_t cv = rows[r][x];
+            const uint8_t vv = e.post[(size_t)(r - e.y) * xw + x];
+            if (cv != vv) {
+                ++full_diffs;
+                if (fr < 0) { fr = r; fc = x; fa = cv; fb = vv; }
+            }
+        }
+    }
+    // per-band clipped replays: bands = workers + 1 over [Min_Line, Max_Line]
+    int band_diff_total = 0, band_checked_rows = 0;
+    const int total_rows = e.ctx.Max_Line + 1 - e.ctx.Min_Line;
+    const int nb = bandpool::worker_count() + 1;
+    const int base = total_rows / nb, rem = total_rows % nb;
+    for (int bd = 0; bd < nb; ++bd) {
+        const int blo = e.ctx.Min_Line + bd * base + (bd < rem ? bd : rem);
+        const int bhi = blo + base + (bd < rem ? 1 : 0);
+        for (int r = e.y; r < e.y + e.slice_rows; ++r)
+            memcpy(rows[r], &e.pre[(size_t)(r - e.y) * xw], xw);
+        BlitContext bc = e.ctx;
+        bc.Min_Line = blo;
+        bc.Max_Line = bhi - 1;
+        CtxDraw_SpriteOpt(bc, e.slp, e.x, e.y, e.w, e.h, e.data_off, e.outline_off, e.fog);
+        const int clo = blo > e.y ? blo : e.y;
+        const int chi = bhi < e.y + e.slice_rows ? bhi : e.y + e.slice_rows;
+        int draw_lo = -1, draw_hi = -1;   // rows the clipped replay actually wrote
+        for (int r = clo; r < chi; ++r) {
+            // classify the row: pre-state (drew nothing) / post-state (drew
+            // like vanilla) / other (wrote something different)
+            int cls = -1;
+            if (memcmp(rows[r], &e.post[(size_t)(r - e.y) * xw], xw) == 0) cls = 0;
+            else if (memcmp(rows[r], &e.pre[(size_t)(r - e.y) * xw], xw) == 0) cls = 1;
+            if (cls >= 0) {
+                if (draw_lo < 0) draw_lo = r;
+                draw_hi = r + 1;
+                if (cls == 1) ++band_diff_total;
+                ++band_checked_rows;
+            } else {
+                ++band_diff_total;
+                if (band_diff_total <= 3) {
+                    char dline[256];
+                    snprintf(dline, sizeof(dline),
+                             "[SLP] verify band %d: row %d wrote UNKNOWN data "
+                             "(neither pre nor vanilla post) clip=[%d,%d)\r\n",
+                             bd, r, blo, bhi);
+                    Log(dline);
+                }
+                ++band_checked_rows;
+            }
+        }
+        if (bd == 0 || band_diff_total) {
+            BlitContext pc = e.ctx;
+            pc.Min_Line = blo;
+            pc.Max_Line = bhi - 1;
+            const Prologue pp = PlanRows(e.y, e.h, pc);
+            char dline[256];
+            snprintf(dline, sizeof(dline),
+                     "[SLP] verify band %d clip=[%d,%d): drew rows [%d,%d), "
+                     "band-diff %d / %d checked, draw y=%d h=%d "
+                     "PlanRows y=%d h=%d\r\n",
+                     bd, blo, bhi,
+                     draw_lo < 0 ? -1 : draw_lo, draw_hi,
+                     band_diff_total, band_checked_rows,
+                     e.y, e.h, pp.y, pp.h);
+            Log(dline);
+        }
+    }
+    char line[256];
+    snprintf(line, sizeof(line),
+             "[SLP] verify draw %d: rows [%d,%d) full-diff %d band-diff %d / %d checked\r\n",
+             g_verifyDrawsDone + 1, e.y, e.y + e.slice_rows,
+             full_diffs, band_diff_total, band_checked_rows);
+    Log(line);
+    if (full_diffs && g_verifyDrawsDone < 4) {
+        snprintf(line, sizeof(line),
+                 "[SLP] verify first full diff: row %d col %d ctx=%02X asm=%02X\r\n",
+                 fr, fc, fa, fb);
+        Log(line);
+    }
+    g_verifyFullDiffs += full_diffs;
+    g_verifyBandDiffs += band_diff_total;
+    g_verifyBandChecked += band_checked_rows;
+    ++g_verifyDrawsDone;
+    // restore the vanilla post state
+    for (int r = e.y; r < e.y + e.slice_rows; ++r)
+        memcpy(rows[r], &e.post[(size_t)(r - e.y) * xw], xw);
+}
+
 void MaybePeriodicReport() {
-    if ((g_drawCalls & 0xFFFF) != 0) return;
-    char line[160];
+    if ((g_drawCalls & 0xFFFF) != 0) return;    char line[160];
     if (g_mode == BLIT_MODE_AB) {
         snprintf(line, sizeof(line),
                  "[SLP] A/B: %llu calls, %llu mismatches (last %d,%d)\r\n",
@@ -2290,6 +2419,48 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
                                 int data_offset, int outline_offset, int fog) {
     ++g_drawCalls;
     MaybePeriodicReport();
+    // [P1-VERIFY] per-draw band-replay verification: pre-snapshot, run the
+    // vanilla path, then verify the ctx full-draw replay AND per-band clipped
+    // replays against the vanilla result. The frame stays vanilla; the band
+    // replay never spills outside the draw's own rows.
+    if (g_verifyArmed && g_verifyCount < kVerifyDraws) {
+        BlitContext vc;
+        SnapshotGlobals(vc);
+        const int rowcap = vc.Max_Line + 1;
+        int slice_rows = 0;
+        const int xw = vc.Max_Span_Px + 1;
+        if (y >= 0 && y < rowcap) {
+            slice_rows = (y + height <= rowcap) ? height : rowcap - y;
+            g_vEntry.ctx = vc;
+            g_vEntry.slp = slp;
+            g_vEntry.x = x; g_vEntry.y = y; g_vEntry.w = width; g_vEntry.h = height;
+            g_vEntry.data_off = data_offset; g_vEntry.outline_off = outline_offset;
+            g_vEntry.fog = fog;
+            g_vEntry.slice_rows = slice_rows;
+            g_vEntry.slice_xw = xw;
+            g_vEntry.pre.resize((size_t)slice_rows * xw);
+            g_vEntry.post.resize((size_t)slice_rows * xw);
+            for (int r = 0; r < slice_rows; ++r)
+                memcpy(&g_vEntry.pre[(size_t)r * xw], vc.Buffer_Line_Ptrs[y + r], xw);
+            ++g_verifyCount;
+            const int r = asmdraw_sprite(slp, x, y, width, height, data_offset,
+                                         outline_offset, fog);
+            for (int rr = 0; rr < slice_rows; ++rr)
+                memcpy(&g_vEntry.post[(size_t)rr * xw], vc.Buffer_Line_Ptrs[y + rr], xw);
+            VerifyPendingDraw();
+            ++g_verifyDrawsDone;
+            if (g_verifyCount >= kVerifyDraws) {
+                g_verifyArmed = false;
+                char line[192];
+                snprintf(line, sizeof(line),
+                         "[SLP] verify done: %d draws, full-diff %d, band-diff %d / %d checked rows\r\n",
+                         g_verifyDrawsDone, g_verifyFullDiffs, g_verifyBandDiffs,
+                         g_verifyBandChecked);
+                Log(line);
+            }
+            return r;
+        }
+    }
     switch (g_mode) {
     case BLIT_MODE_CTX: {
         const std::uint64_t t0 = QpcNow();
@@ -2358,6 +2529,7 @@ void set_mode(const int mode) { g_mode = static_cast<BlitMode>(mode); }
 int get_mode() { return static_cast<int>(g_mode); }
 void set_impl(const int impl) { g_impl = impl ? 1 : 0; }
 int get_impl() { return g_impl; }
+void arm_verify() { g_verifyArmed = true; g_verifyCount = 0; }
 void set_bounds_guard(const int on) { g_bounds_guard = on ? 1 : 0; }
 int bounds_guard() { return g_bounds_guard; }
 uint64_t ab_calls() { return g_abCalls; }

@@ -132,6 +132,11 @@ int get_mode();
 void set_impl(int impl);
 int get_impl();
 
+// [P1-VERIFY] arms the band-replay verifier: the next kVerifyWindow draw
+// calls are journaled, then replayed per-band vs sequential and compared
+// (results in gb-slpblit.log). /slpblit verify.
+void arm_verify();
+
 // Graceful bounds guard (BlitContext::bounds_guard). Default 0 = bit-faithful.
 void set_bounds_guard(int on);
 int bounds_guard();

@@ -697,6 +697,11 @@ bool check_chat_command(const char* str)
                 if (c == '\0') break;
             }
         }
+        else if (!_stricmp(arg, "verify"))
+        {
+            slpblit::arm_verify();
+            chat("SLP verify armed: next 400 draws journaled, replayed per-band vs sequential (gb-slpblit.log)");
+        }
         else if (!_stricmp(arg, "guard"))
         {
             slpblit::set_bounds_guard(!slpblit::bounds_guard());
