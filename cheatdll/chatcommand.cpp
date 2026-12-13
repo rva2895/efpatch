@@ -775,6 +775,21 @@ bool check_chat_command(const char* str)
                  "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
                  spritereplay::gdi_verify_armed() ? "armed" : "off");
         }
+        else if (strstr(arg, "auto") == arg)
+        {
+            // /p1 auto [windows-per-phase] — flips MT/seq every N rendertiming
+            // windows (~1 s each) and stamps every window with its phase
+            const char* num = arg + strlen("auto");
+            while (*num == ' ') ++num;
+            const int k = atoi(num);
+            spritereplay::set_auto(k);
+            if (k >= 2)
+                chat("P1 auto: flipping MT/seq every %d report windows (~%d s per phase). "
+                     "Keep ab + gdiv OFF — run the demo, then aggregate "
+                     "src/tools/p1_phase_report.ps1 over gb-render-timing.log", k, k);
+            else
+                chat("P1 auto: off (manual /p1 on|off)");
+        }
         else if (!_stricmp(arg, "stats"))
         {
             static char stats[1024];

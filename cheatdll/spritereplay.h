@@ -97,6 +97,9 @@ void set_enabled(bool on);
 bool enabled();
 void set_ab_mode(int mode);   // 0 off / 1 same-impl / 2 cross-impl
 int ab_mode();
+void set_auto(int windows_per_phase);   // 0 = off; N >= 2 flips MT/seq every
+                                        // N rendertiming windows (~N s each)
+int auto_windows_per_phase();
 int write_stats(char* out, int cap);
 
 // [GDI-VERIFY] ground-truth check of the GDI transcription: call

@@ -88,6 +88,11 @@ namespace {
 
     bool g_enabled = false;   // /p1 on|off (env EFPATCH_P1_MT=1 seeds it); default OFF
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
+    int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): flip MT/seq every N
+                              // rendertiming windows (~N s each); 0 = off. rendertiming
+                              // drives the flip at window rollovers and stamps every
+                              // window with its phase, so demo runs produce pure-phase
+                              // windows end to end.
 
     // ---------------------------------------------------------------------------
     // The journal.
@@ -674,6 +679,8 @@ void set_enabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
 void set_ab_mode(int mode) { g_abMode = mode < 0 ? 0 : (mode > 2 ? 0 : mode); }
 int ab_mode() { return g_abMode; }
+void set_auto(int windows_per_phase) { g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase; }
+int auto_windows_per_phase() { return g_autoWindows; }
 void arm_gdi_verify(bool on) { g_gdivArmed = on; }
 bool gdi_verify_armed() { return g_gdivArmed; }
 
@@ -930,11 +937,11 @@ int write_stats(char* out, int cap) {
     for (int i = 0; i < bandpool::kMaxWorkers + 1; ++i)
         skips += g_bandSkips[i];   // the last joined frame's per-band counts
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "P1 stage8: %s, pool %d worker(s), AB %d | frames %llu, sprites %llu, "
-                         "spec %llu, gdi %llu, skips/last-frame %llu | band %.3f ms, main-list %.3f ms "
-                         "(avg/frame)\n",
+                         "P1 stage8: %s, pool %d worker(s), AB %d, auto %d win/phase | "
+                         "frames %llu, sprites %llu, spec %llu, gdi %llu, skips/last-frame %llu | "
+                         "band %.3f ms, main-list %.3f ms (avg/frame)\n",
                          g_enabled ? "armed" : "off",
-                         bandpool::worker_count(), g_abMode,
+                         bandpool::worker_count(), g_abMode, g_autoWindows,
                          static_cast<unsigned long long>(g_framesJoined),
                          static_cast<unsigned long long>(g_spritesJournaled),
                          static_cast<unsigned long long>(g_specJournaled),
@@ -959,6 +966,10 @@ void initializeSpritereplay(HMODULE module) {
     }
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_GDIV") && len > 0)
         g_gdivArmed = _stricmp(env, "1") == 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AUTO") && len > 0) {
+        const int v = atoi(env);
+        g_autoWindows = v >= 2 ? v : 0;
+    }
 
     char line[160];
     std::snprintf(line, sizeof(line),

@@ -1273,9 +1273,29 @@ Results (Dec 2026 sweep, post fog-family transcription):
   the instrumentation burned ~0.3 ms/frame at this volume. Fix:
   `RT_Stage8Special` now times a 1-in-16 sample and weights it ×16 into
   the bucket (avg column honest, max column 16x-quantized;
-  sequential-mode timing stays exact-per-call). Expect the MT frame
-  ≈ 1.8 ms in the same scene after the fix — re-measure with the same
-  interleaved-phase protocol.
+  sequential-mode timing stays exact-per-call). Re-measured with the fix:
+  frame 2.08 → 1.89 ms (−0.19 ms; the QPC pair on this machine is cheaper
+  than the first estimate — the sampled weighting also over-reports the
+  true journal cost by ~one clock-read per call, ~40% of the reported
+  row). Corrected MT-mode stage-8 budget in that scene: spec journal
+  ~0.24 ms + band replay ~0.29 ms + spr/gdi journal ~0.02 ms ≈ 0.55 ms of
+  a 1.89 ms frame — stage 8 is no longer the bottleneck; remaining
+  candidates (compact spec snapshot ~0.1 ms, per-band pre-partitioned
+  journal lists ~0.1–0.15 ms) are deferred pending a heavy-scene
+  measurement.
+  **[P1-AUTO] DEMO PROTOCOL (2026-12-13 ~20:45):** `/p1 auto N` (env
+  EFPATCH_P1_AUTO=N, N ≥ 2) flips MT/seq every N rendertiming windows
+  (~N s each) AT the window boundary and stamps every completed window
+  with `[RT]   p1 phase: MT|seq` plus a switch line — a whole game demo
+  then produces cleanly labeled alternating pure-phase windows end to
+  end (the flip is frame-aligned: the next frame starts the new phase).
+  Keep ab + gdiv OFF for perf runs (ab inflates MT windows; gdiv only
+  fires on seq-phase frames anyway). Aggregate with
+  `src/tools/p1_phase_report.ps1` (per-phase window/frame counts,
+  mean/median/min/max frame avg, per-stage ms-per-frame + calls + avg µs,
+  and the phase-to-phase frame deltas in log order; unstamped pre-auto
+  log history is skipped automatically; `-Tail N` limits to the last N
+  stamped windows).
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)
