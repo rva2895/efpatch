@@ -777,16 +777,16 @@ bool check_chat_command(const char* str)
         }
         else if (strstr(arg, "auto") == arg)
         {
-            // /p1 auto [windows-per-phase] — 3-phase rotation seq -> MT -> MTF
-            // (MT + fast package), N rendertiming windows (~1 s) each; every
+            // /p1 auto [windows-per-phase] — 2-phase baseline rotation
+            // seq <-> plain-P1-MT, N rendertiming windows (~1 s) each; every
             // window is stamped with its phase
             const char* num = arg + strlen("auto");
             while (*num == ' ') ++num;
             const int k = atoi(num);
             spritereplay::set_auto(k);
             if (k >= 2)
-                chat("P1 auto: rotating seq/MT/MTF every %d report windows (~%d s per "
-                     "phase). Keep ab + gdiv OFF — run the demo, then aggregate "
+                chat("P1 auto: rotating seq/MT every %d report windows (~%d s per "
+                     "phase). Keep ab + gdiv OFF — run the session, then aggregate "
                      "src/tools/p1_phase_report.ps1 over gb-render-timing.log", k, k);
             else
                 chat("P1 auto: off (manual /p1 on|off)");

@@ -681,6 +681,9 @@ assembly — the decompiler never saw it, so only the listing is the spec):
   the same forms once the per-row shadowing masks are substituted.
 * Wiring: the ctx/ASM choice is config-gated (`slpblit::set_mode`,
   env `EFPATCH_SLPBLIT=asm|ctx|ab`, chat command `/slpblit [asm|ctx|ab]`).
+  **DEFAULTS since 2026-12-14: ctx blitter + impl opt** (validated bit-exact,
+  measured faster; `EFPATCH_SLPBLIT=asm` / `EFPATCH_SLPBLIT_IMPL=ref` fall
+  back to the vanilla/reference paths).
   Redirected call sites: TShape::shape_draw's internal ASMDraw_Sprite call
   (0x00543238) and shape_mirror's (0x005433F4) via `setHookCall` — these are
   the only two callers outside view_function_terrain; the four replay sites
@@ -1444,6 +1447,29 @@ Results (Dec 2026 sweep, post fog-family transcription):
   GetClipMask argument — the mask cache key); both documented in the
   struct. The compact spec snapshot path was REMOVED (superseded by the
   ring path; full-snapshot remains as the [P1-FAST=off] A/B baseline).
+  **MEASURED + BASELINE DECISION (2026-12-14, second 3-phase demo: 510/480/477
+  windows, ~132K frames): the ring journal is PERF-NEUTRAL vs the compact
+  snapshot** — seq 5.663 → MT (compact) 2.960 → MTF (ring) 2.938 ms; spec
+  per-call identical 0.06 µs; MT bucket 0.592 vs 0.608 (+2.7%) tracking the
+  +2.3% spec-volume scene variance between phases. The theoretical byte
+  savings (250 → ~28 B/entry) sit below the noise floor: the compact
+  journal was already at the per-call cost floor, the eliminated B×N scan
+  was cheaper than estimated, and the partition build runs on main.
+  **DECISION: the ring journal is REMOVED; the compact snapshot is DEFERRED
+  (kept behind EFPATCH_P1_FAST=1 / /p1 fast, default OFF); the production
+  baseline is PLAIN P1 MT = the FULL-snapshot spec journal.** The verified
+  numbers: compact vs full snapshot = −3.3% frame (first 3-phase demo:
+  3.257 → 3.148, median 3.270 → 3.005 — real but small); ring vs compact =
+  ~0%. `[P1-AUTO]` returns to the 2-phase seq↔MT rotation (the MTF phase
+  is gone; the analyzer still understands MTF stamps from old logs). The
+  transcribed setters + SpecCompactCtx/draw_row_span_compact remain
+  exported (documented transcriptions; the derivation machinery behind
+  [SPEC-VERIFY]). Re-evaluate both optimizations only if a future profile
+  shows the spec journal re-growing past ~0.7 ms/frame.
+  **NEXT MEASUREMENT: live scroll-heavy session on the baseline** — the
+  demo cannot provide it (0.0 tile-cache churn): P2 terrain-recomposition
+  data, `stage5 reg` under real node churn (the §5.6 defer triggers), and
+  the stage-8 baseline in scroll-heavy scenes.
   **[SPEC-VERIFY] RESULT (2026-12-14): 300 spec draws, 0 px-diffs** — the
   ring derivation (ring header + node-arg derivation + transcribed colour
   setters) is bit-exact against the engine's spec dispatch across a full

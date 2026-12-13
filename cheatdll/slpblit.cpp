@@ -212,12 +212,17 @@ void SetLogPath(HMODULE module) {
 }
 
 // --- mode & counters (all access on the render thread) ---
-BlitMode g_mode = BLIT_MODE_ASM;
+// DEFAULTS since 2026-12-14: the ctx blitter through the OPT implementation —
+// validated bit-exact against the ASM (corpus truth matrix + CLIP + live
+// A/B/refab/SVER gates) and measured faster (opt/ref ~0.85 in the bench).
+// EFPATCH_SLPBLIT=asm|ab|refab and EFPATCH_SLPBLIT_IMPL=ref still override;
+// /slpblit toggles at runtime.
+BlitMode g_mode = BLIT_MODE_CTX;
 
 // Implementation selection inside CTX mode: 0 = REF (the reference validated
 // bit-exact against the ASM), 1 = OPT (the optimized copy; byte-identical by
 // construction until an optimization lands, enforced by refab mode).
-int g_impl = 0;
+int g_impl = 1;   // opt (the shipped default)
 
 // Graceful bounds guard (see "original memory-safety bugs" in the header).
 int g_bounds_guard = 0;
@@ -2700,21 +2705,23 @@ void initializeSlpBlit(HMODULE module) {
     SetLogPath(module);
 
     // env override so the mode can be forced without UI plumbing; the chat
-    // command /slpblit [asm|ctx|ab|refab] toggles at runtime.
+    // command /slpblit [asm|ctx|ab|refab] toggles at runtime. The compiled
+    // default is CTX + impl OPT (2026-12-14); an explicit env value selects
+    // that mode, an unrecognized value leaves the default untouched.
     char env[16] = {};
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT") && len > 0) {
         if (!_stricmp(env, "ctx")) g_mode = BLIT_MODE_CTX;
         else if (!_stricmp(env, "ab")) g_mode = BLIT_MODE_AB;
         else if (!_stricmp(env, "refab")) g_mode = BLIT_MODE_REFAB;
-        else g_mode = BLIT_MODE_ASM;
+        else if (!_stricmp(env, "asm")) g_mode = BLIT_MODE_ASM;
     }
 
     // implementation selection inside CTX/REFAB: EFPATCH_SLPBLIT_IMPL=ref|opt
-    // (default ref = the reference validated against the ASM).
+    // (default opt = the shipped optimization; "ref" selects the reference).
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT_IMPL") && len > 0) {
         if (!_stricmp(env, "opt")) g_impl = 1;
-        else g_impl = 0;
+        else if (!_stricmp(env, "ref")) g_impl = 0;
     }
     // graceful bounds guard: EFPATCH_SLPBLIT_GUARD=1 (default off = bit-
     // faithful to the original, overruns included); /slpblit guard toggles.

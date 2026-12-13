@@ -88,14 +88,16 @@ namespace {
 
     bool g_enabled = false;   // /p1 on|off (env EFPATCH_P1_MT=1 seeds it); default OFF
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
-    bool g_fastPath = true;   // [P1-FAST] the optimization package: compact spec snapshots +
-                              // per-band pre-partitioned journal lists. Default ON;
-                              // EFPATCH_P1_FAST=0 / /p1 fast off restores the pre-fast
-                              // behavior for the A/B (auto mode rotates it automatically).
-    int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): 3-phase rotation
-                              // seq -> MT -> MTF (MT + fast package), N windows each;
-                              // 0 = off. rendertiming stamps every window with its phase.
-    int  g_autoPhase = 0;     // 0 seq / 1 MT / 2 MTF
+    // [P1-FAST] OFF by default (2026-12-14 baseline decision): production P1
+    // MT = the FULL-snapshot spec journal. The compact snapshot measured a
+    // verified −3.3% frame in its 3-phase demo and the ring journal measured
+    // neutral — both deferred behind this flag pending the scroll-heavy
+    // session; re-enable explicitly via EFPATCH_P1_FAST=1 / /p1 fast.
+    bool g_fastPath = false;
+    int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): 2-phase rotation
+                              // seq <-> MT, N windows each; 0 = off. rendertiming
+                              // stamps every window with its phase.
+    int  g_autoPhase = 0;     // 0 seq / 1 MT
     int  g_autoCount = 0;
 
     // ---------------------------------------------------------------------------
@@ -110,32 +112,27 @@ namespace {
     struct Entry {
         int kind;
         int impl;                // slpblit impl selection at capture (sprite/spec)
+        bool spec_compact;       // K_Spec captured with the [P1-FAST] compact snapshot
+                                 // (deferred optimization — default OFF)
         int rows_y0, rows_y1;    // visible span [y0, y1) under the ctx clip
                                  // (slpblit::draw_row_span — PlanRows semantics
                                  // incl. the y:=0 quirk); y1 <= y0 = paints nothing
         slpblit::BlitContext ctx;         // frozen blitter state at the dispatch point
                                           // (sprites; spec draws only on the full-snapshot
-                                          // [P1-FAST=off] baseline path)
-        // [P1-RING] fast spec path: the draw derives ALL state at replay from
-        // the occluded node pointer + the ring header (g_specRings[ring]) —
-        // args, colours, mask table. Nothing else is stored for these entries.
-        DClipInfo_Node* node;             // occluded node (fast spec) / GDI node
-        int ring;                         // index into g_specRings (fast spec)
-        // sprite/spec args (the __cdecl draw-site ABI verbatim) — sprites and
-        // the [P1-FAST=off] spec baseline path only (ring spec derives them)
+                                          // baseline path)
+        slpblit::SpecCompactCtx sctx;     // compact spec snapshot (fast path —
+                                          // only the fields the spec interpreter reads)
+        // sprite/spec args (the __cdecl draw-site ABI verbatim)
         const void* slp;
         int x, y, w, h, data_off, outline_off, fog;
         // gdi args
         RGE_View* view;
+        DClipInfo_Node* node;
         TDrawArea* area;
     };
 
     std::vector<Entry> g_journal;
     bool g_capturing = false;
-    // [P1-RING] ring headers: the ring-constant blitter state (mask table +
-    // anchor + clip extents), snapshotted once per distinct
-    // ASMSetStaticClipMask parameter set; cleared per capture
-    std::vector<slpblit::SpecCompactCtx> g_specRings;
 
     // counters (render thread only; read by write_stats)
     std::uint64_t g_framesJoined = 0;
@@ -153,7 +150,6 @@ namespace {
 
     void begin_capture() {
         g_journal.clear();
-        g_specRings.clear();
         g_capturing = true;
     }
 
@@ -176,11 +172,12 @@ namespace {
     static void ctx_gdi_draw(const DClipInfo_Node* node, const slpblit::BlitContext& c,
                              const int band_y0, const int band_y1);
 
-    // [P1-RING] copy the ring-constant fields of a ring header into a
-    // (pre-zeroed) context — the per-draw special colours derive from the
-    // occluded node via the transcribed setters; the unread fields stay zero
-    // from the caller's clear
-    static void fill_ring_ctx(const slpblit::SpecCompactCtx& s, slpblit::BlitContext& sc) {
+    // [P1-FAST] copy the compact spec snapshot into a (pre-zeroed) context —
+    // only the 12 fields the spec interpreter reads (verified against every
+    // c. read in CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/
+    // SpecFillRun); the unread fields stay zero from the caller's clear.
+    // DEFERRED optimization — the baseline spec path snapshots the full ctx.
+    static void fill_spec_ctx(const slpblit::SpecCompactCtx& s, slpblit::BlitContext& sc) {
         sc.Buffer_Line_Ptrs = s.Buffer_Line_Ptrs;
         sc.Min_Line = s.Min_Line;
         sc.Max_Line = s.Max_Line;
@@ -190,6 +187,9 @@ namespace {
         sc.Draw_Y = s.Draw_Y;
         sc.static_clip_mask = s.static_clip_mask;
         sc.Line_List = s.Line_List;
+        sc.special_color1 = s.special_color1;
+        sc.special_color2 = s.special_color2;
+        sc.special_colors_enabled = s.special_colors_enabled;
     }
 
     // pre-clip + dispatch one entry to the band rows [y0, y1). Caller-side
@@ -223,31 +223,16 @@ namespace {
         const int data_off_c = e.data_off + skip * 4;
         const int outline_off_c = e.outline_off + skip * 4;
         if (e.kind == K_Spec) {
-            if (e.node) {
-                // [P1-RING] everything derives from the occluded node + the
-                // ring header (the journal stored only the node pointer):
-                //   args: node->Shape_Base/Draw_X/Draw_Y/Shape->{W,H,Data,Outline}/Draw_Flag&3
-                //   colours: the transcribed setters over OcclusionColor1/2
-                //   mask state: the ring-constant fields of the ring header
-                const DClipInfo_Node* occ = e.node;
-                fill_ring_ctx(g_specRings[e.ring], scratch);
-                slpblit::set_special_colors(static_cast<unsigned int>(occ->OcclusionColor1),
-                                            static_cast<unsigned int>(occ->OcclusionColor2), scratch);
-                slpblit::enable_special_colors(-1, occ->OcclusionColor2 <= 0 ? 0 : -1, scratch);
-                const int* si = reinterpret_cast<const int*>(occ->Shape);
-                const void* base = occ->Shape_Base;
-                const int xc = occ->Draw_X;
-                const int fog = occ->Draw_Flag & 3;
-                // skip is relative to the OCCLUDED NODE's Draw_Y (the vanilla
-                // draw argument), not the zeroed stored args — an absolute
-                // skip walks the row-header tables into unrelated memory
-                const int skip = y_c - occ->Draw_Y;
+            if (e.spec_compact) {
+                // [P1-FAST] compact snapshot (deferred optimization): fill
+                // the read fields of the per-band zeroed scratch ctx
+                fill_spec_ctx(e.sctx, scratch);
                 if (e.impl)
-                    slpblit::CtxSpecialDraw_SpriteOpt(scratch, base, xc, y_c, si[4], h_c,
-                                                      si[0] + skip * 4, si[1] + skip * 4, fog);
+                    slpblit::CtxSpecialDraw_SpriteOpt(scratch, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
                 else
-                    slpblit::CtxSpecialDraw_SpriteRef(scratch, base, xc, y_c, si[4], h_c,
-                                                      si[0] + skip * 4, si[1] + skip * 4, fog);
+                    slpblit::CtxSpecialDraw_SpriteRef(scratch, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
                 return;
             }
             if (e.impl)
@@ -689,35 +674,20 @@ namespace {
                 rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
                 ctx_gdi_draw(e.node, rc, 0, g_ab.rows);
             } else if (e.kind == K_Spec) {
-                if (e.node) {
-                    // [P1-RING] derive from the occluded node + ring header;
-                    // raw draw args (bands = 1 semantics: no pre-clip)
-                    fill_ring_ctx(g_specRings[e.ring], rc);
+                if (e.spec_compact) {
+                    // [P1-FAST] compact snapshot replay (deferred optimization)
+                    fill_spec_ctx(e.sctx, rc);
                     rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
-                    slpblit::set_special_colors(static_cast<unsigned int>(e.node->OcclusionColor1),
-                                                static_cast<unsigned int>(e.node->OcclusionColor2), rc);
-                    slpblit::enable_special_colors(-1, e.node->OcclusionColor2 <= 0 ? 0 : -1, rc);
-                    const int* si = reinterpret_cast<const int*>(e.node->Shape);
-                    const void* base = e.node->Shape_Base;
-                    const int xc = e.node->Draw_X;
-                    const int yc = e.node->Draw_Y;
-                    const int fog = e.node->Draw_Flag & 3;
-                    if (impl)
-                        slpblit::CtxSpecialDraw_SpriteOpt(rc, base, xc, yc, si[4], si[5],
-                                                          si[0], si[1], fog);
-                    else
-                        slpblit::CtxSpecialDraw_SpriteRef(rc, base, xc, yc, si[4], si[5],
-                                                          si[0], si[1], fog);
                 } else {
                     rc = e.ctx;
                     rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
-                    if (impl)
-                        slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
-                                                          e.data_off, e.outline_off, e.fog);
-                    else
-                        slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
-                                                          e.data_off, e.outline_off, e.fog);
                 }
+                if (impl)
+                    slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                      e.data_off, e.outline_off, e.fog);
+                else
+                    slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                      e.data_off, e.outline_off, e.fog);
             } else {
                 rc = e.ctx;
                 rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
@@ -844,25 +814,21 @@ void set_auto(int windows_per_phase) {
 int auto_windows_per_phase() { return g_autoWindows; }
 
 // [P1-AUTO] called by rendertiming at each report-window rollover. Returns
-// the phase stamp for the COMPLETED window and advances the 3-phase rotation
-// (seq -> MT -> MTF) at the window boundary — frame-aligned, so every window
-// is a pure-phase sample. With auto off, the stamp is the current manual
-// phase.
+// the phase stamp for the COMPLETED window and advances the 2-phase
+// baseline rotation (seq <-> plain-P1-MT) at the window boundary —
+// frame-aligned, so every window is a pure-phase sample. With auto off,
+// the stamp is the current manual phase.
 const char* auto_window_tick() {
     if (g_autoWindows <= 0)
         return g_enabled ? "MT" : "seq";
-    const char* stamp = (g_autoPhase == 0) ? "seq" : ((g_autoPhase == 1) ? "MT" : "MTF");
+    const char* stamp = (g_autoPhase == 0) ? "seq" : "MT";
     if (++g_autoCount >= g_autoWindows) {
         g_autoCount = 0;
-        g_autoPhase = (g_autoPhase + 1) % 3;
-        switch (g_autoPhase) {
-        case 0: g_enabled = false; break;
-        case 1: g_enabled = true; g_fastPath = false; break;   // current P1 MT
-        case 2: g_enabled = true; g_fastPath = true; break;    // [P1-FAST] package
-        }
+        g_autoPhase = (g_autoPhase + 1) % 2;
+        g_enabled = g_autoPhase == 1;
         char line[96];
-        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/3 -> %s\r\n",
-                      g_autoPhase, g_enabled ? (g_fastPath ? "MT+fast" : "MT") : "sequential");
+        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/2 -> %s\r\n",
+                      g_autoPhase, g_enabled ? "MT" : "sequential");
         Log(line);
     }
     return stamp;
@@ -969,6 +935,7 @@ bool journal_sprite(const void* slp, int x, int y, int width, int height,
     Entry& e = g_journal.emplace_back();
     e.kind = K_Sprite;
     e.impl = slpblit::get_impl();
+    e.spec_compact = false;
     slpblit::SnapshotGlobals(e.ctx);
     slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
     e.slp = slp;
@@ -985,46 +952,32 @@ bool journal_special(DClipInfo_Node* node, const void* slp, int x, int y, int wi
     Entry& e = g_journal.emplace_back();
     e.kind = K_Spec;
     e.impl = slpblit::get_impl();
+    (void)node;   // consumed only by the [SPEC-VERIFY] derivation; the compact
+                  // snapshot captures the setter RESULTS instead
     // snapshot AFTER the walk's ASMSetStaticClipMask/special-colour calls for
     // this node (the wrapper runs at the draw site — the state of record)
-    if (g_fastPath && node) {
-        // [P1-RING] node-pointer journaling: the draw args and the special
-        // colours are all derivable from the occluded node at replay time; only
-        // the RING-CONSTANT state is snapshotted, once per distinct
-        // ASMSetStaticClipMask parameter set (detected by the mask-set fields
-        // moving — a new ring). Ring-constant snapshot = ~48 bytes per ring
-        // instead of ~130+ bytes per draw.
-        slpblit::SpecCompactCtx snap;
-        slpblit::snapshot_spec_compact(snap);
-        if (g_specRings.empty()
-            || g_specRings.back().Line_List != snap.Line_List
-            || g_specRings.back().Draw_X != snap.Draw_X
-            || g_specRings.back().Draw_Y != snap.Draw_Y
-            || g_specRings.back().static_clip_mask != snap.static_clip_mask
-            || g_specRings.back().Buffer_Line_Ptrs != snap.Buffer_Line_Ptrs)
-            g_specRings.push_back(snap);
-        e.node = node;                                   // the occluded node
-        e.ring = static_cast<int>(g_specRings.size()) - 1;
-        // visible span (PlanRows clamp x mask extent) — computed at journal
-        slpblit::draw_row_span_compact(snap, y, height, &e.rows_y0, &e.rows_y1);
-        if (e.rows_y0 < snap.Draw_Y) e.rows_y0 = snap.Draw_Y;
-        const int mask_end = snap.static_clip_mask + 1;
+    if (g_fastPath) {
+        // [P1-FAST] compact snapshot — DEFERRED optimization (measured −3.3%
+        // frame vs full snapshot; baseline P1 MT runs the full snapshot below)
+        slpblit::snapshot_spec_compact(e.sctx);
+        e.spec_compact = true;
+        slpblit::draw_row_span_compact(e.sctx, y, height, &e.rows_y0, &e.rows_y1);
+        if (e.rows_y0 < e.sctx.Draw_Y) e.rows_y0 = e.sctx.Draw_Y;
+        const int mask_end = e.sctx.static_clip_mask + 1;
         if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
-        e.slp = nullptr;   // args derive from the node at replay
-        e.x = e.y = e.w = e.h = e.data_off = e.outline_off = e.fog = 0;
     } else {
-        // full-snapshot baseline path (fast package off — the A/B baseline)
+        // full-snapshot production path (the baseline P1 MT)
         slpblit::SnapshotGlobals(e.ctx);
-        e.node = nullptr;
+        e.spec_compact = false;
         slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
         if (e.rows_y0 < e.ctx.Draw_Y) e.rows_y0 = e.ctx.Draw_Y;
         const int mask_end = e.ctx.static_clip_mask + 1;
         if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
-        e.slp = slp;
-        e.x = x; e.y = y; e.w = width; e.h = height;
-        e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
     }
-    e.view = nullptr; e.area = nullptr;
+    e.slp = slp;
+    e.x = x; e.y = y; e.w = width; e.h = height;
+    e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
+    e.view = nullptr; e.node = nullptr; e.area = nullptr;
     ++g_specJournaled;
     return true;
 }

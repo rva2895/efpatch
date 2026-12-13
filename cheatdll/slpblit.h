@@ -26,7 +26,9 @@ namespace slpblit {
 
 // Blitter selection.
 enum BlitMode {
-    BLIT_MODE_ASM = 0,   // vanilla ASM blitter (fallback; default)
+    BLIT_MODE_ASM = 0,   // vanilla ASM blitter (fallback; NOT the default —
+                         // the compiled default is CTX + impl OPT since
+                         // 2026-12-14; env/chat still select any mode)
     BLIT_MODE_CTX = 1,   // context-based C++ blitter
     BLIT_MODE_AB = 2,    // verification: run BOTH on every call over the same
                          // state, diff the touched pixels, keep the ASM result
