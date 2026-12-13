@@ -1470,6 +1470,32 @@ Results (Dec 2026 sweep, post fog-family transcription):
   demo cannot provide it (0.0 tile-cache churn): P2 terrain-recomposition
   data, `stage5 reg` under real node churn (the §5.6 defer triggers), and
   the stage-8 baseline in scroll-heavy scenes.
+  **SCROLL-HEAVY MEASUREMENT (2026-12-14 ~01:32, baseline P1 MT, 100
+  phase-stamped windows / ~11.5K frames, live scrolling):** drawn frame
+  seq 4.00 → MT 2.75 ms (**−31%**), fps 108 → 126 (**+17%**), worst
+  window 7.28 → 4.40 ms. The P1 win carries fully to scrolling: stage-8
+  seq 1.91 ms/frame (spr 1.16 @ 4.9 µs/call + spec 0.74 @ 0.19 µs) →
+  MT 0.72 ms (journal 0.22 + band replay 0.51) = **−62%**.
+  **P2 TERRAIN DATA (first real measurement):** scrolling runs ~124
+  draw_tile recompositions+blits per frame = **0.34–0.38 ms/frame total**
+  (recomposition ≈ 0.19 + surface blit ≈ 0.19), i.e. ~10% of vft — the
+  §5.2 "second-largest cost while scrolling" estimate was optimistic for
+  this scene. P2 stays available but is NOT the next-biggest win; the
+  demo's zero-churn limitation is now closed with data.
+  **stage5 reg under scroll churn: 0.35 (SEQ windows) → 0.57 ms (MT
+  windows, 23% of vft — the #2 vft item)**, with span shape (mask adds)
+  +59% in the MT windows — real churn grows it toward the §5.6 trigger
+  (~1 ms) but does not cross it yet. The §5.6 DEFER stands; re-check on
+  late-game node-dense scenes.
+  **Post-P1 MT frame profile (scroll scene, vft ≈ 2.49 ms):** flat —
+  stage8 0.72, stage5 0.57, ol_capture 0.31, draw_tile 0.34, compose 0.28,
+  stage4 0.10, walk residual small. No single item dominates any more;
+  remaining stage-8 squeezing is exhausted at this scene density, and the
+  rest is spread thin across serial engine stages (each documented as
+  rejected/deferred in §5.4–5.6). **Stage-8 campaign: COMPLETE** —
+  validated (SVER/GDIV/AB at zero) and measured (−48% demo, −31% scroll,
+  −62% stage-8 internal) on the shipped baseline (ctx+opt, full-snapshot
+  journal).
   **[SPEC-VERIFY] RESULT (2026-12-14): 300 spec draws, 0 px-diffs** — the
   ring derivation (ring header + node-arg derivation + transcribed colour
   setters) is bit-exact against the engine's spec dispatch across a full
