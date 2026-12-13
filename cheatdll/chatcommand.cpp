@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "chatcommand.h"
 #include "worlddump.h"
+#include "slpblit.h"
 //#include "functionlist.h"
 
 extern unsigned int fog_param_a1;
@@ -639,6 +640,50 @@ bool check_chat_command(const char* str)
         chat("Dumping world to %s ...", name);
         dump_objects(name);
         chat("Dump complete");
+        return true;
+    }
+    else if (strstr(str, "/slpblit") == str)
+    {
+        // slp sprite blitter selection: /slpblit [asm|ctx|ab]
+        static const char* const mode_names[] = { "asm (vanilla)", "ctx (C++)", "ab (verify)" };
+        char arg[16] = {};
+        const char* sp = str + strlen("/slpblit");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "ctx") || !_stricmp(arg, "1"))
+        {
+            slpblit::set_mode(slpblit::BLIT_MODE_CTX);
+            chat("SLP blitter: ctx (C++)");
+        }
+        else if (!_stricmp(arg, "ab") || !_stricmp(arg, "2"))
+        {
+            slpblit::set_mode(slpblit::BLIT_MODE_AB);
+            chat("SLP blitter: A/B verify (3x sprite cost, watches gb-slpblit.log)");
+        }
+        else if (!_stricmp(arg, "asm") || !_stricmp(arg, "0"))
+        {
+            slpblit::set_mode(slpblit::BLIT_MODE_ASM);
+            chat("SLP blitter: asm (vanilla)");
+        }
+        else if (!_stricmp(arg, "guard"))
+        {
+            slpblit::set_bounds_guard(!slpblit::bounds_guard());
+            chat("SLP bounds guard: %s (clamps stream walks + dst writes; "
+                 "identical output on valid data)",
+                 slpblit::bounds_guard() ? "on" : "off");
+        }
+        else
+        {
+            chat("SLP blitter: %s (%llu ab calls, %llu mismatches, last %d,%d, guard %s)",
+                 mode_names[slpblit::get_mode() & 3],
+                 (unsigned long long)slpblit::ab_calls(),
+                 (unsigned long long)slpblit::ab_mismatches(),
+                 (int)slpblit::ab_last_mismatch_row(),
+                 (int)slpblit::ab_last_mismatch_col(),
+                 slpblit::bounds_guard() ? "on" : "off");
+            chat("usage: /slpblit asm|ctx|ab|guard");
+        }
         return true;
     }
     else if (!strcmp(str, "/worldtime"))

@@ -407,6 +407,7 @@
     <ClInclude Include="zannfort.h" />
     <ClInclude Include="zoom.h" />
     <ClInclude Include="rendertiming.h" />
+    <ClInclude Include="slpblit.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="advcheat.cpp" />
@@ -619,6 +620,7 @@
     <ClCompile Include="zannfort.cpp" />
     <ClCompile Include="zoom.cpp" />
     <ClCompile Include="rendertiming.cpp" />
+    <ClCompile Include="slpblit.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="res.rc" />

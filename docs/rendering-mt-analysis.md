@@ -559,6 +559,464 @@ x-origin; `outline_offset` drives the outline/HUD row pairs.
 4. Gate everything on core count (`getAffinityCount()`) and a config switch;
    the rendertiming harness is the before/after measurement.
 
+### 7.6 Status: implemented — `cheatdll/slpblit.cpp` + `slpblit.h`
+
+The interpreter is transcribed from the listing (the ASM module is hand-written
+assembly — the decompiler never saw it, so only the listing is the spec):
+
+* `BlitContext` (doc §7.3 sketch): persistent state only — surface row table,
+  span head/tail tables, Min/Max_Line, Min/Max_Span_Px, Xlate_Table,
+  color_xform/primary/alternate, shadowing_and/or[4], special colours, and the
+  ASMSetStaticClipMask state. The per-call/per-row scratch
+  (dword_7A400C..7A4054, color_and/or/xform_and) lives in locals inside the
+  draw functions, which is equivalent because none of it survives a call.
+* `SnapshotGlobals` copies the live ASM globals into a context before every
+  dispatch — the ctx blitter then always runs against byte-identical state
+  without hooking the ASMSet_* entries (zero extra hook surface). The same
+  function will initialize per-worker contexts for the band-parallel step.
+* Both interpreters are implemented, forward and mirror (Draw_Flag bit 1):
+  row-header decode, span selection (Head/Next forward, Tail/Prev mirror),
+  fast vs clipped command dispatch (whole-row-in-one-span selects the fast
+  path exactly like the ASM's `off_7A4044` entry choice), all 16 base
+  commands + the extended dispatcher + terminator, and
+  ASMSpecialDraw_Sprite (the occluded-unit spec pass over a Shape_Clip_Mask
+  with its flat {left,right} pair arrays and the raw special-colour fills).
+* Pixel semantics (verified against the loop families in the function
+  chunks): copy `(src&and)|or`, xform `((src|xform)&and)|or`, fills baked by
+  the handler, xlate `((Xlate[dst]|or)&and)` — the fog variants collapse into
+  the same forms once the per-row shadowing masks are substituted.
+* Wiring: the ctx/ASM choice is config-gated (`slpblit::set_mode`,
+  env `EFPATCH_SLPBLIT=asm|ctx|ab`, chat command `/slpblit [asm|ctx|ab]`).
+  Redirected call sites: TShape::shape_draw's internal ASMDraw_Sprite call
+  (0x00543238) and shape_mirror's (0x005433F4) via `setHookCall` — these are
+  the only two callers outside view_function_terrain; the four replay sites
+  (0x0060EB83/0x0060EBDD/0x0060F3AF/0x0060F4B3) route through rendertiming's
+  stage wrappers, which now call `slpblit::Dispatch[Special]Draw_Sprite`.
+  Together that covers every ASMDraw_Sprite/ASMSpecialDraw_Sprite call in the
+  exe; the ASM path stays intact as the fallback (mode asm).
+* Verification: `BLIT_MODE_AB` runs BOTH blitters over identical state on
+  every call — backs up the touched rows/columns, runs the ASM, snapshots,
+  rewinds, runs the ctx, diffs, then restores the ASM result so the frame
+  stays vanilla. Mismatches are logged to `gb-slpblit.log` (next to the DLL)
+  with coordinates and values, and the first 8 are dumped as
+  before/asm/ctx BMP tiles. The rendertiming stage buckets keep timing the
+  dispatch sites (read them for ctx-vs-asm perf only in mode ctx; A/B mode
+  costs ~3x by design).
+* Known intentional divergences (documented in slpblit.cpp): the ASM's int3
+  traps on unreachable extended encodings become benign no-ops, and clipped
+  0x2E/0x3E keep the current interpreter mode (the shipped mirror variants
+  would jump into the fast interpreter with a coordinate in the pointer
+  register — latent corruption the real data never triggers). Everything
+  else is bit-faithful, including the `y := 0` top-clamp quirk (the ASM
+  zeroes the y stack slot rather than clamping to Min_Line — safe because
+  the live span masks always carry Min_Line == 0), the mirror header-word
+  role swap, the mirror 0x0E/0x1E role swap, and the xlate or-then-and fog
+  order.
+
+#### 7.6.1 Differential validation status (tests/slpdiff harness)
+
+The offline A/B harness maps the game exe at its fixed addresses, runs the
+real ASM blitter and the ctx blitter over byte-identical state (patterned
+surface + span chains + fog masks), and diffs every surface byte per case.
+Build: `MSBuild tests\slpdiff\slpdiff_dll.vcxproj /p:Configuration=Release
+/p:Platform=Win32`; run via `tests\slpdiff\run_fresh.ps1` (fresh timestamped
+child names — hung children lock their exe/dll until reboot). Env knobs:
+`SLPDIFF_SLPDIR` (real-SLP corpus mode), `SLPDIFF_GUARD=1` (ctx bounds
+guard), `SLPDIFF_SYNTH=0` (corpus-only), `SLPDIFF_CASE=n` (run everything,
+report only case n), `SLPDIFF_SIDE=1|2` (dumpA/dumpB surface dumps).
+  `SLPDIFF_LIVE=1` (live-state replication: the logged xlate table, neutral
+  transforms, disabled specials, full-row spans, tall-sprite tiled tables),
+  `SLPDIFF_MAXFRAMES=n` (corpus frame cap, defaults to 40 in live mode),
+  `SLPDIFF_TRUTH=1` (chunk ground-truth matrix behind the fog lane tables),
+  `SLPDIFF_CLIP=1` (clipped-path truth matrix — runs exclusively, pair with
+  `SLPDIFF_SIDE=1` for ASM-only), `SLPDIFF_C401=1|2` (the sprite-401 repro
+  under a position-unique even dst pattern and/or a bijection xlate so
+  painted bytes name their sources), `SLPDIFF_DISPATCH=1` (binary-instruments
+  the game image copy to trace the clipped xlate/draw dispatches; see the
+  fixed-class bullet below).
+`SLPDIFF_VARIANTS` bit0/bit1 select fog/mirror variants.
+
+Results (Dec 2026 sweep, post fog-family transcription):
+
+* **Real-SLP corpus, x2 (40 files from slpcorpus, ≤3 frames × 4 placements,
+  variants 0-3, with real span chains and the corpus+sweep running before
+  the synthetic matrix): 3274 cases, 0 failures** — first measured with
+  spans that actually clip (the earlier "376 cases 0 failures"/"3274/0"
+  numbers predate both the real-span runs and the corpus-first ordering;
+  with SLPDIFF_SYNTH=0 the old harness had NULL span chains and drew
+  nothing). Identical 0 with the bounds guard ON (`SLPDIFF_GUARD=1
+  SLPDIFF_SYNTH=0`). p1 corpus (graphics_p1 2438 + the 165x104 id 401):
+  0 failures. The remaining failures in the default (SYNTH=1) runs are
+  ALL in the synthetic matrix (case ids ≥ 3274 / ≥ 1972).
+* **Truth matrix (SLPDIFF_TRUTH=1): every mirror fog chunk bit-exact** —
+  5 pixel families × counts 1..92 × 4 dst alignments under the live-state
+  globals, 2532/0 with the p1 corpus. This is the ground truth behind the
+  generated lane tables; the run also re-validates the count-7 and live
+  micro repros.
+* **Live-state matrix (SLPDIFF_LIVE=1): 692/0** — the logged live
+  globals (neutral transforms, special colors disabled, the session's
+  fog-remap xlate table, full-row spans, every dst alignment, tall-sprite
+  rows via the tiled tables) over the p1 corpus, plus the byte-exact
+  row-22 micro repro and the sprite-401 FAST + span-split sweeps.
+* Synthetic matrix: the spec pass (mirror included) is now fully clean.
+  Two real ctx bugs in the mirror spec path were found via the live A/B
+  log and fixed 2026-12-12: (1) `SpecDrawRows` started the mirror walk's
+  dst cursor at the row's LEFT edge — the ASM loads dword_7A4014 =
+  `row_base + (x_end − w1)` for mirror (0x653738), i.e. the RIGHT edge,
+  descending; every mirror occlusion-mask fill painted at a wrong
+  position. (2) `SpecFillRun`'s mirror partial-advance computed the
+  undrawn window edge as `draw_x − draw_len − 1`, dropping exactly one
+  pixel at every pair boundary the ASM's resume (loc_653760, full-run
+  re-clip against the next pair) still paints. The harness gained a
+  deterministic micro repro (mirror special fill across adjacent mask
+  pairs {40,80}/{10,39}) and the spec block now runs FIRST in the sweep
+  so its results survive the ASM's layout-dependent wild writes later in
+  the run (specimen 5 below). The three spec failures in earlier runs
+  (old cases 90/91/95) were this mirror-spec cursor bug, not BUG-1.
+  Remaining draw-matrix failures (24/99 in the current layout) are the
+  documented classes: BUG-1 specimens and clipped-mirror BUG-1-twin rows
+  (verified: the ctx paints the model-intent pixels, the ASM's skip-rest
+  drops them).
+* Synthetic matrix (hand-crafted sprite × variants × span profiles, micro
+  regression cases, random sprites × placements, spec pass): stable
+  failure sets per layout, every failure one of the documented divergence
+  classes: the fixed-spans BUG-1 specimens, random-matrix rows carrying
+  mid-row 0x1E/0x0E that render clipped (vanilla drops the row tail, the
+  ctx draws the intent — failures cluster on the sprites whose streams
+  carry those commands), and — before 2026-12-12 — the mirror spec cases
+  failing on the ctx's two spec-path bugs (fixed, see above; the harness
+  now runs the spec block first and it is fully clean). The remaining
+  `NOTE` lines are the cosmetic return-value difference (the ASM returns
+  the row counter, the ctx returns 0; the game ignores the value).
+* The mirror-xlate "renderer fix" transcription: efpatch's miscbugfix
+  `writeNops(0x0064DC8D, 25)` NOPs out the body of loc_64DC8D — the
+  mirror-xlate 4-byte lane handler for the (count ≡ 3 mod 4, dst ≡ 2
+  mod 4) chunk of `off_651200` — so the patched game leaves those three
+  dst pixels un-translated (the handler reduces to `edi -= 3; jmp`).
+  `Emit` skips mirror-xlate runs of exactly 3 pixels whose right edge is
+  ≡ 2 (mod 4), matching the patched ASM; offline repro via the
+  span-boundary sweep failed 4 cases (all pure-xlate rows of one 70x34
+  sprite) before the fix and 0 after.
+* The live A/B npix=2/4 fog=2 mirror draw class (sprite = graphics_p1.drs
+  id 2438 frame 31, the dominant live class — 300+ mismatches/session) is
+  **FIXED 2026-12-13**: a ctx transcription miss in the vanilla mirror
+  count-7 xform handlers (loc_64C7E2/64C7BB/64C796/64C770, selected by dst
+  alignment via off_650E00 entries 0x1C-0x1F). All four chunks paint
+  px_j ← src[j] STRAIGHT (the earlier "dst≡0 paints px1..4 reversed" note
+  was a transcription miss — the `bswap` before `mov [edi-4], eax`
+  un-reverses the dword lanes); only the dst≡3 chunk has a quirk: it
+  reuses the stale dl (= src[4]) for px6 after `shr ebx,16` instead of
+  reloading src[6]. The xform transform byte (ebx = ds:color_xform, OR'd
+  raw — no color_and/color_or in the xform family) rotates per chunk; the
+  ctx now carries the true per-alignment lane tables. Repro: the harness
+  live-state micro (the exact row-22 stream at four placements) failed
+  with the old reversed table (asm=04 ctx=05, exactly the live signature)
+  and passes 516/0 after the fix.
+* **The whole mirror FOG chunk family is now transcribed exactly
+  (2026-12-13)** — this was a previously-invisible transcription gap that
+  the live log never reached but the corpus did. The ASM dispatches fog
+  rows (Draw_Flag bit 0 → dword_7A4048 bit 7) into COMPLETELY SEPARATE
+  chunk sets: off_650600 / off_650E00 table halves 0x80+ (draw handlers
+  0x64BC19.., xform handlers 0x64CB32..), plus the fog XLATE chunks
+  (off_651200 0x80+ half) which are AND-then-OR — `(Xlate[dst] & and) |
+  or` — the reverse of the forward handler's or-then-and. The ctx's
+  generic "absolute address lane" model matched the fog chunks only
+  accidentally (the game's shadowing masks alternate 00/FF per lane, so
+  lane parity mostly coincided). The lanes were transcribed from
+  MEASUREMENT: the harness gained a TRUTH matrix (SLPDIFF_TRUTH=1) that
+  runs one command per case — all five pixel families (draw/xform/xlate/
+  fill/fillx) × counts 1..92 × four dst alignments — under distinctive
+  per-lane masks, so every painted byte identifies the consumed mask-lane
+  byte and src position. Generated tables (cheatdll/slpdiff_fog_lanes_*.inc)
+  drive Emit's Mirror+fog path; every measured count is bit-exact
+  (2532/0), and the FogChunk fallback for counts > 92 is the descending
+  byte-position cycle. Also fixed while here: the renderer-fix skip
+  (len-3 dst≡2 mirror xlate) applies ONLY to the non-fog chunk
+  loc_64DC8D = off_651200 entry 0x0E; the fog half's len-3 dst≡2 chunk
+  (loc_64E5CE, entry 0x8E) is a different handler and is NOT patched.
+* Harness validation-hygiene fixes (2026-12-13): the real-SLP corpus +
+  span-boundary sweep now run BEFORE the synthetic matrix (the unguarded
+  ASM's layout-dependent wild writes used to poison the in-memory corpus
+  blobs — adding the fog tables shifted the heap layout and turned 5 ASM
+  faults into 30 phantom corpus fails), and BuildSpans runs even with
+  SLPDIFF_SYNTH=0 (the old corpus-only runs had NULL span chains and drew
+  nothing — the historical "corpus 0 failures" numbers were vacuous).
+  The surface is now 112 wide and the row/span tables are tiled to 256
+  rows so tall sprites (h > 48, e.g. the 165x104 class-2 sprite) draw
+  their lower rows inside the diffed surface like the live game's
+  2048-row table.
+* The remaining live A/B class (ONE pixel per draw, fog=0 FORWARD,
+  sprite = EF-mod graphics_p1.drs id 401 frame 0, 165x104, row 93,
+  w1=0x27 w2=0x2B, extracted to tests/slpdiff/slpcorpus_p1/
+  graphics_p1_401.slp — the live stream matched the extraction byte for
+  byte) is **FIXED 2026-12-13 (harness case 668 → 0)**. The live row runs
+  the CLIPPED path (spans [1028..1047] [1112..1119] split it; the failing
+  pixel = the FIRST pixel of an xlate-2 run whose px1 falls outside the
+  span). Root cause, established by a purpose-built **dispatch tracer**
+  (SLPDIFF_DISPATCH=1: the harness binary-instruments the game image copy,
+  redirecting the clipped xlate dispatch at 0x6521AC and the draw dispatch
+  at 0x651EE5 into a private ring-buffer tracer that logs (edi, esi, ecx)
+  per dispatch and re-emits the original bytes verbatim — verified
+  faithful: traced and untraced ASM surfaces diff 0): the vanilla keeps
+  the span-chain position in the GLOBAL dword_7A403C (= the row's first
+  intersecting span); the per-command walk advances a LOCAL pointer that
+  is never stored back, and when a run right-clips the command arms
+  off_7A4044 = 651DE0 and the chunk tail jumps there immediately. The
+  resume restores (esi, edi) from the command's entry state, advances
+  dword_7A403C by ONE node (cur → cur->Next) and re-runs the ENTIRE
+  command against that span. When the walk had advanced locally past cur
+  before intersecting, the resume re-intersects the SAME span, so the
+  segment is PAINTED TWICE (traced: chunk fires twice at dst[111], first
+  pass reads 0xBB → writes X[0xBB] = 0xC3, second pass reads its own
+  paint 0xC3 → writes X[0xC3] = 0x01 — a DOUBLE TRANSLATION; under the
+  XOR-xlate probe the second pass reads 0x44 → writes 0xBB, i.e. looks
+  like "no paint", which is what the earlier probe runs saw). Draws,
+  fills and xforms re-paint their stream-derived bytes and are
+  idempotent — only dst-reading XLATE makes the double paint visible,
+  which is why every logged live mismatch was asm=translated vs
+  ctx=raw/translated. The ctx's clipped path now implements the exact
+  resume machine (cur = dword_7A403C, local walk pointer, arm →
+  cur->Next → full command re-run, row-done when cur->Next is NULL — the
+  rest of the row is dropped, matching the vanilla). The mirror clipped
+  loop keeps the plain model (its live exposure is clean; its fog xlate
+  is AND-then-OR through measured lane tables). Validation: a new
+  **CLIP truth matrix** (SLPDIFF_CLIP=1, runs exclusively, ASM-only via
+  SLPDIFF_SIDE=1; identity xlate + neutral masks + position-unique dst
+  (dst[x] = 2x) and odd stream data so every painted byte names its
+  source) — 5 families × counts 1..92 × 4 dst alignments × 7 clip shapes
+  (end-straddle into gap/next span, live-min, fill-clipped, gap swallow,
+  head-clip, chain-end right-clip) × fog 0/1 = **25760 cases 0 failures**
+  with the new machine; the earlier fog=1 half of the first measurement
+  run collapsed to zeros because the clip block had not neutralized
+  shadowing_and/or — fixed. Full battery after the fix: x2 corpus 3274/0
+  (guard ON also 0), p1 corpus live-state 688/0, truth matrix 2528/0,
+  default battery unchanged (35 = the documented BUG-1/specimen classes).
+  The dispatch tracer is kept behind SLPDIFF_DISPATCH=1 for future clipped
+  questions; the SLPDIFF_C401=1/2 probe (401 repro under a position-unique
+  even dst pattern and/or a bijection xlate) is kept as well. Note: the
+  identity-xlate "clean repro" from the earlier round was vacuous — an
+  identity table makes any same-position xlate paint invisible, so it
+  could not distinguish read positions; the bijection-xlate probe
+  replaced it.
+* **The mirror clipped class is FIXED 2026-12-13 (the post-fog-fix live
+  class)**: gb-slpblit.log 13.12 03:05 — `fog=2 sprite (47,2) npix=1
+  asm=0B ctx=CE`, sprite 97x50, row stream `9B 31 2B 0F` = xlate-9,
+  skip-12 (0x31>>2 = 12), xlate-2, end; spans [200..207][211..231] after
+  [60..179]. The mirror clipped interpreter (0x652EC0 xlate / 0x652C0B
+  draw, resume 0x652B40) is the SAME resume machine as the forward path,
+  mirrored: dword_7A403C = the row's found span, the walk advances a
+  LOCAL Prev pointer, a run crossing the span's StartPx arms
+  off_7A4044 = 652B40 and the chunk tail resumes cur → cur->Prev with
+  the whole command re-run — the same double-paint. Live decode: the
+  xlate-2 lands at x200, left-clips against [200..207], paints
+  X[terrain] once (the ctx's output), the resume re-paints
+  X[X[terrain]] (the asm's output); the earlier fog=0 class was the
+  identical mechanism on the forward side. The ctx's mirror clipped loop
+  now implements the machine (arm = LEFT clip, resume = cur->Prev, row
+  done when cur->Prev is NULL). ALSO fixed while measuring: the mirror
+  xlate dispatches through TWO sites (loc_652988 = the FAST mirror,
+  loc_652F00 = the CLIPPED mirror, both → off_651200); the dispatch
+  tracer now covers both plus the mirror entry (652BAE) and the clipped
+  mirror entry (6527D5); the tracer ring grew to 4096 entries (the
+  256-entry ring rolled over mid-sprite and its in-ring index slot was
+  being clobbered by entry stores — the index now lives outside the
+  ring). Validation: the CLIP matrix extended to fog/mirror variants
+  0-3 (bit0 = fog, bit1 = mirror) = **51520 cases 0 failures**; p1
+  live-state 692/0 (the new mirror micro case 672 = the exact live
+  geometry, transplanted spans and 4-byte stream, now passes); truth
+  2532/0; x2 corpus 3274/0 (guard ON also 0); default battery unchanged
+  (the documented BUG-1/specimen classes). Note the stream decoder
+  gotcha: skip-family counts are byte>>2 (0x31 = skip-12, NOT skip-3).
+* **The fog=1 (FORWARD fog) class is FIXED 2026-12-13 (clean re-capture +
+  listing decode + Emit wire-up)**: the live class = gb-slpblit.log 13.12
+  03:31, npix in the hundreds, sprites slp=2124DF18 (126x137) /
+  2893A008 (150x82), single fog-slab spans ([1992..2111]). Root cause: the
+  ctx's forward-fog Emit used the generic absolute-address lane model, and
+  the first fog=1 measurement was made through the BUGGY 652400 dispatch
+  tracer — that capture (`res_truth_fog_dispatch.txt`, kept for the
+  tracer-bug post-mortem: 1339 fails / 168 faults int3 at 6526A6) produced
+  a WRONG model ("the whole padded row is rewritten dst − ((and+1)>>1)";
+  the pre-fix lane tables were generated from it AND were shifted by 8
+  pixels because the old analyzer read `row[8+p]` and let the fog=3 mirror
+  lines overwrite the fog=1 keys — the tables were committed from the
+  perturbed file, not the clean one as assumed). CLEAN re-capture (no
+  -Dispatch, 4372 cases / 964 fails / **0 faults** — tests/slpdiff/
+  res_truth_fog.txt) + listing decode settled the machine:
+  - dispatch: index = (edi&3) | byte_650300[count] | mode(0x80); tables
+    off_64F300 (draw), off_64FB00 (xform), off_64F700 (fill/fillx),
+    off_64FF00 (xlate); byte_650300[n] = n<<2 for n<16, else
+    0x40|((n&15)<<2) — for n ≥ 16 the body depends on n mod 16 only.
+  - bodies = head stub + dword loop + tail stub; the mask byte = the EAX
+    BYTE POSITION of each partial write (`mov [edi],ah` = lane 1 etc.),
+    NOT the address lane — e.g. n=7 align2 (6488A7) = word [0,1] + dword
+    [0,1,2,3] + byte [0]; n=16 align2 (648BAA) = word + dwords + word.
+  - values: draw (src&and)|or; xform (src&and)|color_xform_and (649D52);
+    fill/fillx precomputed by the dispatcher as (fill4&and)|or /
+    |xform_and; xlate = (xlate[dst]|or)&and — DST-based, or-then-and
+    (64B0A9) — the truth showed high-nibble 0 (no or visible under
+    uniform 0F and), which kills the earlier "dst − 8 darkening" model.
+  - skips never paint (loc_652460 = `edi += count` only); paint is
+    EXACTLY the run pixels (no overshoot: the head/tail stubs eat the
+    remainder) — the earlier "whole-row scope" claim was also an artifact.
+  - the run starts at padded col 18+k in the truth geometry, so the true
+    dst align = (k+2)&3; the regenerated tables are in TRUE-ALIGN order.
+  - counts > 92: same body class (len mod 16) with the dword loop
+    stretched — the lane rows decompose into head + period-4 cycle + tail
+    (emitted as the _ext_* tables; decomposition verified exact against
+    all measured rows).
+  The xlate family's lane is unobservable in the truth capture (uniform
+  0F and kills the or lane); its bodies are shape clones of the draw
+  bodies (verified in the listing), so Emit reuses the DRAW lane tables
+  with the xlate value formula. The ctx's forward+fog branch now
+  implements all of this (slpblit.cpp, the !Mirror && m.fog block; the
+  tables = cheatdll/slpdiff_fwd_fog_lanes_{xform,draw,fill,fillx}.inc,
+  analyzer = tests/slpdiff/analyze_truth_fog_full.py). Validation: truth
+  matrix + live corpus **4372 cases 0 failures 0 faults** (was 964);
+  the CLIP matrix extended to REAL live-style masks — SLPDIFF_CLIP=2
+  (and = 00FFFFFF, cxform 10101010/20202020) and CLIP=3 (00FF00FF,
+  swapped cxform) — **2 × 51520 cases 0 failures**; default battery
+  unchanged (99/35 = the documented BUG-1/specimen classes). The
+  live-class mechanism fits: with live and0 = 00FFFFFF the lane-3 pixels
+  of each run paint 0x00 (asm=00), while the ctx's old absolute-lane
+  model picked the wrong lane there (ctx=29) — npix ≈ a few per run ×
+  the sprite's rows = the observed hundreds.
+* **The mirror fog >92 class is FIXED 2026-12-13 ~05:07 (the extended
+  gameplay session class)**: gb-slpblit.log 13.12 04:52 — four fog=3
+  mismatches, npix 1..9, sprites 129x63 / 229x30 / 145x68 / 189x92
+  (261AE008 / 2923DC70 / 25D0D0B8 / 22D9DFC8), every one a MIRROR fog
+  XLATE run LONGER THAN 92 px (`0B 6B` = xlate-107 — the row extent
+  1+107+21 = 129 proves the count; likewise 218, 135, 156) wrapped in
+  0x4E/0x5E/0x6E/0x7E player-colour commands (extents verified: 2+2+218+
+  3+2 = 227, 1+1+135+1+1 = 139, 6+3+156+2+2 = 169). Those runs hit the
+  ctx's old "descending-cycle approximation" fallback for unmeasured
+  lengths (the >92 mirror path was NEVER ASM-validated — the truth and
+  CLIP matrices both cap n at 92) and diverged at the head/tail stub
+  positions (a few px per run = the small npix). Extended gameplay simply
+  reached sprites whose rows wrap long xlate runs between player-colour
+  commands — the first geometry needing len > 92. Fix: the mirror fog
+  lane tables regenerated from the clean capture with the CORRECT mirror
+  geometry (the paint span = dump idx [102+k−n .. 101+k], run pixel j at
+  101+k−j, rows plain k-order — the pre-13.12 files' convention CONFIRMED:
+  all 17112 measured slots per family agree, 0 disagreements) — now FULL
+  coverage (the old files were sparse with 255 don't-cares) — plus the
+  s_fog_<fam>_ext_{ht,head,cyc,tail} tables (head + period-4 cycle + tail
+  per n = 16..31 row, decomposition asserted exact) wired as the mirror
+  >92 path. CAUTION learned the hard way: OP_XLATE must use its OWN ext
+  tables — the forward fog xlate reuses the DRAW tables because its lane
+  is unobservable, but the MIRROR fog xlate is AND-then-OR with a
+  measured lane table; the first wiring pointed xlate at the draw ext and
+  produced exactly the old-approximation values (caught by the truth
+  extension below). The mirror dispatch classes follow byte_650300
+  (len mod 16) like the forward ones, so the live runs (107/218/135/156 =
+  classes 11/10/7/12) all map onto the n = 16..31 measured rows.
+  Validation: the truth matrix extended to n = 93/94 (classes 13/14; n
+  capped at 94 — the truth sprite is 96 px wide and w2 = 96−2−n goes
+  negative above, the 95+ lines painted non-lane garbage geometry) =
+  **4452 cases 0 failures 0 faults** (the 5 fails of the first attempt
+  were the xlate→draw-ext mis-wiring, exactly reproducing the old
+  approximation's values); CLIP real masks re-run after the table
+  regeneration **2 × 51520 cases 0 failures**; default battery unchanged
+  (99/35). Analyzers: tests/slpdiff/analyze_mirror_fog_tables.py (mirror)
+  and analyze_truth_fog_full.py (forward); both skip n > 92 lines.
+* The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
+  heap-layout-dependent wild write**: with certain malloc layouts the ASM
+  writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)
+  into unrelated surface-row allocations, or trips the mirror fast 0x2E
+  int3 (0x652AAA), or (most layouts) does nothing visible. The ctx is
+  provably clean in the same runs — its pixels equal the untouched pattern
+  at every diff. Mechanism: the mirror fast path selects its pixel-lane
+  handlers by `dst & 3 | count parity | fog`; the alignment class of a row
+  block varies with heap layout, and at least one original lane handler
+  mis-writes for a specific class. Not a transcription error; see §7.7
+  (specimen 5). This also resolves the earlier "mirror geometry" question:
+  the ctx header decode (start = x + w2, end = x_end − w1, dst descending,
+  src[0] on the rightmost pixel) matches the listing (0x652742, 0x652799,
+  0x652800) byte-for-byte — verified by dumpA against a hand-traced row.
+* Historical note: an earlier corpus run reported "30 failures". Those
+  were *not* corpus divergences — the synthetic BUG-1 specimens ran first
+  in the same process and the ASM's wild writes silently corrupted the
+  in-memory corpus blobs before the corpus cases executed. Run corpus-only
+  (`SLPDIFF_SYNTH=0`) for clean numbers.
+* Harness ergonomics added this round: sweep-level `__try` so unguarded
+  ASM heap corruption degrades to a logged abort + summary instead of a
+  silent process death (writes that hit the SEH chain itself still kill),
+  live interpreter state logged at ASM fault time (row counter, stream/dst
+  pointers, return dispatch, clipped-interpreter slots), active span table
+  printed in case dumps, and the removed leftover TRACE block in
+  RunScenario.
+
+### 7.7 Original memory-safety bugs in the SLP blitter (enumerated)
+
+All verified against the listing and by differential-harness experiments;
+the ctx transcribes the *intent* and the bounds guard (§7.6, `BlitContext::
+bounds_guard`, env `EFPATCH_SLPBLIT_GUARD`, `/slpblit guard on|off`) clamps
+the rest. Guard OFF is bit-faithful to the original including these bugs
+(default); ON is graceful and output-identical on valid data. Band-parallel
+workers must always run guarded.
+
+1. **Clipped 0x0E/0x1E corrupt the destination base (forward and mirror).**
+   In both clipped interpreters the loop head keeps `edi` as a
+   stream-relative *offset* (`sub edi, ds:dword_7A4020` per command) while
+   `dword_7A4054` holds the dst *pointer*. The extended handlers jump
+   straight back to the loop head with the offset still in `edi`, which the
+   head then stores into the pointer variable:
+   forward `0x0E` = `slp_draw_extended_commands[0]` = the loop head itself;
+   forward `0x1E` = 0x652300 (`call sub_653100; add edi, ecx; jmp
+   slp_command_0x0E`); mirror roles swap — `0x0E` = loc_653060
+   (`call sub_653100; sub edi, ecx; jmp loc_652BA0`) and `0x1E` =
+   off_650580[1] = the mirror loop head itself. The *fast* handlers
+   (0x652640 forward, loc_652A80 mirror) are correct (pointer-based).
+   Consequences from the first trigger onward in the row: (a) subsequent
+   draws compare garbage run bounds against the span and take the skip-rest
+   path — the rest of the row silently draws nothing (vanilla-visible on
+   any valid sprite with 0x0E/0x1E rendered clipped, e.g. behind fog);
+   (b) if garbage passes the span test, the left-clip computes
+   `span_left − garbage_edi (~+2GB)` and `add esi, eax` throws esi
+   megabytes past the stream; (c) dst writes through the garbage base land
+   outside the surface row (heap corruption, C0000005 reproduced). The ctx
+   keeps the transcribed intent (advance by the skip extent, keep drawing).
+   **Prevalence: zero in shipped data** — a stream analyzer over the 73-file
+   slpcorpus (tests/slpdiff/analyze_bug1.ps1; 2542 frames, 131,050 rows,
+   130,567 drawn rows) found **no mid-row 0x0E/0x1E at all** and 100% exact
+   per-row extent coverage, no stream overruns, no unterminated rows. The
+   bug is latent for the shipped interfac/terrain/graphics archives and
+   fires only on data that carries the long-skip commands (custom/EP art).
+2. **No destination bounds anywhere.** Neither interpreter clamps writes to
+   the surface row; command counts are trusted and the mirror walk descends
+   from `row_base + (x_end − w1)`, so a cleanly-decoding stream with a run
+   past the row extent writes into the previous heap block (reproduced: a
+   single mis-decoded draw-45 corrupted the heap and crashed the process at
+   the next allocation). The guard clamps every write to
+   `[row_base + Min_Span_Px, row_base + Max_Span_Px]`.
+3. **The stream walk has no end bound.** Rows terminate only on 0x0F; a
+   desynced (BUG 1/2) or malformed stream is walked into adjacent heap,
+   decoding arbitrary bytes as commands (12-bit counts up to 4095, int3
+   traps, wild pixel data). Reproduced: fault at 0x651E4E (`mov al,[esi]`).
+   The guard bounds each row's walk at the next row's stream offset (last
+   row: `8*width + 64` slack), clamping copy/xform counts only — fills and
+   xlate carry no stream data, and clamping their counts would break valid
+   fills near a row end.
+4. **The spec-pass pair walkers stop only on their sentinels** (negative
+   left for the find walks, the 0x4C4B400 marker for the fill walks); a
+   Shape_Clip_Mask missing its marker walks the fill into adjacent heap.
+   Not guarded — the real mask format always carries the marker.
+5. **Mirror fast-path lane-handler specimen (heap-layout dependent).** The
+   mirror fast draws/fills/xlates dispatch through per-lane tables
+   (off_650600/off_650A00/off_650E00/off_651200) indexed by
+   `dst&3 | count parity | fog byte`. For at least one alignment class an
+   original lane handler mis-writes: observed as fog-masked copies of
+   *adjacent heap bytes* (UTF-16 string fragments) landing in unrelated
+   surface-row allocations, and as the mirror fast 0x2E int3 (0x652AAA,
+   its 0x3E twin at 0x652AEA) tripping instead. Which behaviour appears
+   varies per process (malloc alignment of the row blocks); hand-crafted
+   mirror cases 2/3 of the harness provoke it in some layouts, the real
+   corpus never shows visible damage. Additionally the mirror fast 0x8E
+   entry (off_6505C0[8] = byte_652B20) executes a bare 0xCC as an int3,
+   and the mirror clipped 0x2E/0x3E handlers (loc_653080/loc_6530A0) end
+   `jmp loc_652800` — entering the *fast* interpreter with the offset in
+   the pointer register (the divergence documented in slpblit.cpp; latent,
+   never present in real streams).
+
 ## Appendix — key addresses
 
 | Symbol | Address |

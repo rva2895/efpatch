@@ -152,6 +152,7 @@
 #include "mods.h"
 #include "zoom.h"
 #include "rendertiming.h"
+#include "slpblit.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -384,6 +385,7 @@ void setHooksCC()
     //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
     initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
     initializeRenderTiming(GetModuleHandleW(DLL_NAME));
+    slpblit::initializeSlpBlit(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }

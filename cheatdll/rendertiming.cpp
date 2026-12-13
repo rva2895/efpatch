@@ -45,6 +45,7 @@
 #include <cstring>
 
 #include "rendertiming.h"
+#include "slpblit.h"
 
 namespace {
 
@@ -114,10 +115,8 @@ constexpr std::uintptr_t kGdiNodes = 0x006142C0;             // DClipInfo_List::
 // recomposition (which shows up in the blend rows) ---
 constexpr std::uintptr_t kTileCreate = 0x00542A60;           // TShape::TShape2
 
-// ASMSpecialDraw_Sprite is not in idb_functions.h; the call at 0x60F4B3 has
-// the same (slp, x, y, w, h, data_off, outline_off, fog) __cdecl shape as
-// ASMDraw_Sprite.
-constexpr std::uintptr_t kASMSpecialDrawSprite = 0x006531E0;
+// ASMSpecialDraw_Sprite lives at 0x006531E0; the slpblit dispatchers own the
+// ASM fallback pointers now (rendertiming just routes through them).
 
 // SDI_Capture_Info (0x77FA70): shape_draw runs in capture mode (records a
 // DClipInfo node instead of blitting) while the tile walk collects objects.
@@ -487,13 +486,51 @@ void* installTrampoline(std::uintptr_t target, void* hook, std::size_t stolen) {
     return code;
 }
 
+// The stage wrappers below route through slpblit's dispatchers (config-gated
+// ASM-vs-ctx blitter plus the A/B verify mode) instead of calling the ASM
+// entry points directly — see slpblit.cpp. Timing lands in the same buckets,
+// so the before/after channel keeps working; A/B mode triples the cost by
+// design and is for verification, not for timing reads.
+//
 // ASMDraw_Sprite (0x00651BC0) and ASMSpecialDraw_Sprite (0x006531E0) sit in
-// the commented-out THIS_COD block of idb_functions.h, so they are declared
-// here: __cdecl, same (slp, x, y, w, h, data_off, outline_off, fog) shape.
-using AsmDrawFn = int (__cdecl*)(void*, int, int, int, int, int, int, int);
-const AsmDrawFn asmdraw_sprite = reinterpret_cast<AsmDrawFn>(0x00651BC0);
-const AsmDrawFn asmspecial_draw_sprite =
-    reinterpret_cast<AsmDrawFn>(kASMSpecialDrawSprite);
+// the THIS_COD section; the dispatchers own the fallback pointers now.
+
+// ---------------------------------------------------------------------------
+// Call-site wrappers inside view_function_terrain.
+
+// levels 0-5 replay (normal/fog passes) and levels 6-40 replay: __cdecl like
+// the ASM callee, so the wrapper keeps the caller's stack contract exactly.
+int __cdecl RT_Stage4Normal(void* slp, int x, int y, int width, int height,
+                            int data_offset, int outline_offset, int fog) {
+    const std::uint64_t start = QpcNow();
+    const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    bucket_add(B_Stage4Normal, QpcNow() - start);
+    return result;
+}
+
+int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
+                         int data_offset, int outline_offset, int fog) {
+    const std::uint64_t start = QpcNow();
+    const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    bucket_add(B_Stage4Fog, QpcNow() - start);
+    return result;
+}
+
+int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
+                            int data_offset, int outline_offset, int fog) {
+    const std::uint64_t start = QpcNow();
+    const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    bucket_add(B_Stage8Sprite, QpcNow() - start);
+    return result;
+}
+
+int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
+                             int data_offset, int outline_offset, int fog) {
+    const std::uint64_t start = QpcNow();
+    const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    bucket_add(B_Stage8Special, QpcNow() - start);
+    return result;
+}
 
 // ---------------------------------------------------------------------------
 // Trampoline typedefs (thiscall member functions; the engine is 32-bit so
@@ -845,40 +882,8 @@ DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type
 
 // ---------------------------------------------------------------------------
 // Call-site wrappers inside view_function_terrain.
-
-// levels 0-5 replay (normal/fog passes) and levels 6-40 replay: __cdecl like
-// the ASM callee, so the wrapper keeps the caller's stack contract exactly.
-int __cdecl RT_Stage4Normal(void* slp, int x, int y, int width, int height,
-                            int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
-    const int result = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage4Normal, QpcNow() - start);
-    return result;
-}
-
-int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
-                         int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
-    const int result = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage4Fog, QpcNow() - start);
-    return result;
-}
-
-int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
-                            int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
-    const int result = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage8Sprite, QpcNow() - start);
-    return result;
-}
-
-int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
-                             int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
-    const int result = asmspecial_draw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage8Special, QpcNow() - start);
-    return result;
-}
+// (the ASMDraw_Sprite / ASMSpecialDraw_Sprite stage wrappers now live above,
+//  routed through slpblit's dispatchers)
 
 void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawArea* area) {
     const std::uint64_t start = QpcNow();
