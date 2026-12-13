@@ -647,23 +647,23 @@ extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int
 // `ret` keeps the site's cdecl stack contract (the caller cleans its own
 // 32 bytes of arguments).
 //
-// Offset note: the node is pushed FIRST, and after that every stack-arg
-// push sits at the CONSTANT [esp+24h] — the pushed args are read right-to-
-// left (fog → outline → … → slp) while ESP descends 4 bytes per push, so
-// source and ESP move together. (An earlier revision walked the offsets
-// down 24h/20h/1Ch/… as if ESP were fixed — that forwards every argument
-// shifted by one slot.)
+// Push order: cdecl args are pushed right-to-left, so fog (last impl
+// argument) goes first and the node (FIRST impl argument) goes LAST,
+// immediately before the call. With EDI deferred to the end, every
+// stack-argument push sits at the CONSTANT [esp+20h] (ESP and the target
+// slot descend 4 bytes per push together). The impl sees:
+//   [esp+4]=node, [esp+8]=slp, ... [esp+24h]=fog.
 __declspec(naked) void __cdecl RT_Stage8Special(void) {
     _asm {
-        push edi                   ; occluded node (last cdecl argument)
-        push dword ptr [esp+24h]   ; fog
-        push dword ptr [esp+24h]   ; outline_offset
-        push dword ptr [esp+24h]   ; data_offset
-        push dword ptr [esp+24h]   ; height
-        push dword ptr [esp+24h]   ; width
-        push dword ptr [esp+24h]   ; y
-        push dword ptr [esp+24h]   ; x
-        push dword ptr [esp+24h]   ; slp
+        push dword ptr [esp+20h]   ; fog           (last cdecl argument)
+        push dword ptr [esp+20h]   ; outline_offset (offsets self-adjust per push)
+        push dword ptr [esp+20h]   ; data_offset
+        push dword ptr [esp+20h]   ; height
+        push dword ptr [esp+20h]   ; width
+        push dword ptr [esp+20h]   ; y
+        push dword ptr [esp+20h]   ; x
+        push dword ptr [esp+20h]   ; slp
+        push edi                   ; node (first cdecl argument — pushed last)
         call RT_Stage8SpecialImpl
         add  esp, 24h              ; 9 pushed arguments
         ret
