@@ -88,11 +88,15 @@ namespace {
 
     bool g_enabled = false;   // /p1 on|off (env EFPATCH_P1_MT=1 seeds it); default OFF
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
-    int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): flip MT/seq every N
-                              // rendertiming windows (~N s each); 0 = off. rendertiming
-                              // drives the flip at window rollovers and stamps every
-                              // window with its phase, so demo runs produce pure-phase
-                              // windows end to end.
+    bool g_fastPath = true;   // [P1-FAST] the optimization package: compact spec snapshots +
+                              // per-band pre-partitioned journal lists. Default ON;
+                              // EFPATCH_P1_FAST=0 / /p1 fast off restores the pre-fast
+                              // behavior for the A/B (auto mode rotates it automatically).
+    int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): 3-phase rotation
+                              // seq -> MT -> MTF (MT + fast package), N windows each;
+                              // 0 = off. rendertiming stamps every window with its phase.
+    int  g_autoPhase = 0;     // 0 seq / 1 MT / 2 MTF
+    int  g_autoCount = 0;
 
     // ---------------------------------------------------------------------------
     // The journal.
@@ -106,10 +110,13 @@ namespace {
     struct Entry {
         int kind;
         int impl;                // slpblit impl selection at capture (sprite/spec)
+        bool spec_compact;       // K_Spec captured with the [P1-FAST] compact snapshot
         int rows_y0, rows_y1;    // visible span [y0, y1) under the ctx clip
                                  // (slpblit::draw_row_span — PlanRows semantics
                                  // incl. the y:=0 quirk); y1 <= y0 = paints nothing
         slpblit::BlitContext ctx;         // frozen blitter state at the dispatch point
+        slpblit::SpecCompactCtx sctx;     // compact spec snapshot (fast path —
+                                          // only the fields the spec interpreter reads)
         // sprite/spec args (the __cdecl draw-site ABI verbatim)
         const void* slp;
         int x, y, w, h, data_off, outline_off, fog;
@@ -132,6 +139,9 @@ namespace {
     std::uint64_t g_bandSkips[bandpool::kMaxWorkers + 1] = {};
     std::uint64_t g_bandCycles = 0;       // fork-join wall (QPC)
     std::uint64_t g_mainCycles = 0;       // main-list replay wall (QPC)
+    // [P1-FAST] per-band entry index lists (painter order; rebuilt every
+    // joined frame; cleared per frame — capacity retained)
+    std::vector<int> g_bandLists[bandpool::kMaxWorkers + 1];
 
     void begin_capture() {
         g_journal.clear();
@@ -145,14 +155,96 @@ namespace {
 
     struct BandArgs {
         const Entry* entries;
-        int count;
+        int count;              // total journal entries (full-scan path)
         int bands;
-        int rows;                 // view rows (ctx.Max_Line + 1)
+        int rows;               // view rows (ctx.Max_Line + 1)
+        bool use_lists;         // [P1-FAST] pre-partitioned per-band index lists
+        const int* const* lists;// lists[b] -> entry indices for band b (painter order)
+        const int* counts;      // lists[b] length
     };
 
     // (defined below — the GDI transcription block follows the band worker)
     static void ctx_gdi_draw(const DClipInfo_Node* node, const slpblit::BlitContext& c,
                              const int band_y0, const int band_y1);
+
+    // [P1-FAST] copy the compact spec snapshot into a (pre-zeroed) context —
+    // only the 12 fields the spec interpreter reads (verified against every
+    // c. read in CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/
+    // SpecFillRun); the unread fields stay zero from the caller's clear
+    static void fill_spec_ctx(const slpblit::SpecCompactCtx& s, slpblit::BlitContext& sc) {
+        sc.Buffer_Line_Ptrs = s.Buffer_Line_Ptrs;
+        sc.Min_Line = s.Min_Line;
+        sc.Max_Line = s.Max_Line;
+        sc.Min_Span_Px = s.Min_Span_Px;
+        sc.Max_Span_Px = s.Max_Span_Px;
+        sc.Draw_X = s.Draw_X;
+        sc.Draw_Y = s.Draw_Y;
+        sc.static_clip_mask = s.static_clip_mask;
+        sc.Line_List = s.Line_List;
+        sc.special_color1 = s.special_color1;
+        sc.special_color2 = s.special_color2;
+        sc.special_colors_enabled = s.special_colors_enabled;
+    }
+
+    // pre-clip + dispatch one entry to the band rows [y0, y1). Caller-side
+    // pre-clip: sprites/spec start the draw at its first in-band row with the
+    // header tables advanced (skip * 4 bytes — the same adjustment the
+    // interpreter's own PlanRows applies for the y<0 top-clamp; the spec path
+    // clamps identically at 0x653280/0x65328D). GDI nodes clip inside the
+    // transcribed primitives (ctx_hline's band check — the line run
+    // decomposition is row-local, so clipping is exact). The ctx calls start
+    // INSIDE the band with full mask bounds (Min_Line = 0 live), so the y:=0
+    // quirk can never fire and every row stays single-writer.
+    //
+    // Sprites, spec draws AND GDI nodes share this walk in painter order:
+    // all three are LEVEL-ORDERED CONTENT, not overlays — deferring any of
+    // them to main-after-join drew them on top of the world. Pre-clipping
+    // also deliberately replaces the "straddling draws redrawn by both
+    // adjacent bands" scheme: concurrent duplicate paints are byte-identical
+    // only for stream-derived ops — dst-reading XLATE runs would
+    // double-translate nondeterministically.
+    static void p1_paint_entry(const Entry& e, const int y0, const int y1,
+                               slpblit::BlitContext& scratch) {
+        const int y_c = e.rows_y0 > y0 ? e.rows_y0 : y0;   // max(span_top, band_top)
+        const int y_end = e.rows_y1 < y1 ? e.rows_y1 : y1; // min(span_bottom, band_bottom)
+        const int h_c = y_end - y_c;
+        if (h_c <= 0) return;
+        if (e.kind == K_Gdi) {
+            ctx_gdi_draw(e.node, e.ctx, y_c, y_end);
+            return;
+        }
+        const int skip = y_c - e.y;                        // >= 0: span top = max(y, 0)
+        const int data_off_c = e.data_off + skip * 4;
+        const int outline_off_c = e.outline_off + skip * 4;
+        if (e.kind == K_Spec) {
+            if (e.spec_compact) {
+                // [P1-FAST] compact snapshot: fill the read fields of the
+                // per-band zeroed scratch ctx (no per-entry 190-byte copy)
+                fill_spec_ctx(e.sctx, scratch);
+                if (e.impl)
+                    slpblit::CtxSpecialDraw_SpriteOpt(scratch, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
+                else
+                    slpblit::CtxSpecialDraw_SpriteRef(scratch, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
+                return;
+            }
+            if (e.impl)
+                slpblit::CtxSpecialDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                  data_off_c, outline_off_c, e.fog);
+            else
+                slpblit::CtxSpecialDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                  data_off_c, outline_off_c, e.fog);
+            return;
+        }
+        if (e.impl) {
+            slpblit::CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                       data_off_c, outline_off_c, e.fog);
+        } else {
+            slpblit::CtxDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                       data_off_c, outline_off_c, e.fog);
+        }
+    }
 
     void p1_band_fn(void* user, int band) {
         const BandArgs& a = *static_cast<const BandArgs*>(user);
@@ -160,65 +252,29 @@ namespace {
         const int rem = a.rows % a.bands;
         const int y0 = band * base + (band < rem ? band : rem);
         const int y1 = y0 + base + (band < rem ? 1 : 0);
+        // one zeroed scratch context per band call — the compact spec path
+        // fills its 12 read fields per entry (the spec interpreter reads
+        // nothing else), so no per-entry zeroing
+        slpblit::BlitContext scratch;
+        scratch.clear();
         std::uint64_t skipped = 0;
-        for (int i = 0; i < a.count; ++i) {
-            const Entry& e = a.entries[i];
-            if (e.rows_y1 <= e.rows_y0) { ++skipped; continue; }   // dead draw
-            if (e.rows_y1 <= y0 || e.rows_y0 >= y1) {          // node-level skip:
-                ++skipped;                                     // entirely outside
-                continue;                                      // this band's rows
-            }
-            // Caller-side pre-clip to this band's rows: sprites/spec start the
-            // draw at its first in-band row with the header tables advanced
-            // (skip * 4 bytes — the same adjustment the interpreter's own
-            // PlanRows applies for the y<0 top-clamp; the spec path clamps
-            // identically at 0x653280/0x65328D). GDI nodes clip inside the
-            // transcribed primitives (ctx_hline's band check — the line run
-            // decomposition is row-local, so clipping is exact). The ctx
-            // calls start INSIDE the band with full mask bounds
-            // (Min_Line = 0 live), so the y:=0 quirk can never fire and every
-            // row stays single-writer.
-            //
-            // Sprites, spec draws AND GDI nodes share this walk: all three
-            // are LEVEL-ORDERED CONTENT, not overlays — deferring any of them
-            // to main-after-join drew them on top of the world (the spec pass
-            // first, then the selection rings, which turned out to be GDI
-            // nodes from the RGE_Static_Object::*frame* capture functions).
-            // Walking the journal in painter order with pre-clip restores the
-            // exact vanilla layering per row.
-            //
-            // This deliberately replaces the earlier "straddling draws are
-            // drawn by both adjacent bands with untouched bounds" scheme:
-            // a concurrent duplicate paint is byte-identical only for
-            // stream-derived ops (draw/fill/xform) — dst-reading XLATE runs
-            // would double-translate depending on which band lands first
-            // (nondeterministic). Pre-clipping keeps the validated clip
-            // precision (the P1-VERIFY in-band clip was exact) at zero
-            // duplicated pixel work.
-            const int y_c = e.rows_y0 > y0 ? e.rows_y0 : y0;   // max(span_top, band_top)
-            const int y_end = e.rows_y1 < y1 ? e.rows_y1 : y1; // min(span_bottom, band_bottom)
-            const int h_c = y_end - y_c;
-            if (h_c <= 0) { ++skipped; continue; }             // (redundant with the span check)
-            if (e.kind == K_Gdi) {
-                ctx_gdi_draw(e.node, e.ctx, y_c, y_end);
-            } else {
-                const int skip = y_c - e.y;                    // >= 0: span top = max(y, 0)
-                const int data_off_c = e.data_off + skip * 4;
-                const int outline_off_c = e.outline_off + skip * 4;
-                if (e.kind == K_Spec) {
-                    if (e.impl)
-                        slpblit::CtxSpecialDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                                          data_off_c, outline_off_c, e.fog);
-                    else
-                        slpblit::CtxSpecialDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                                          data_off_c, outline_off_c, e.fog);
-                } else if (e.impl) {
-                    slpblit::CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                               data_off_c, outline_off_c, e.fog);
-                } else {
-                    slpblit::CtxDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                               data_off_c, outline_off_c, e.fog);
-                }
+        if (a.use_lists) {
+            // [P1-FAST] the band walks only its own entries in painter order
+            // (indices appended in journal order; dead/out-of-band entries
+            // were never added) — the B x N skip scan disappears
+            const int n = a.counts[band];
+            const int* idx = a.lists[band];
+            for (int k = 0; k < n; ++k)
+                p1_paint_entry(a.entries[idx[k]], y0, y1, scratch);
+        } else {
+            // full-scan path (fast package off — the A/B baseline): every band
+            // walks the whole journal in painter order and skips out-of-band
+            // entries
+            for (int i = 0; i < a.count; ++i) {
+                const Entry& e = a.entries[i];
+                if (e.rows_y1 <= e.rows_y0) { ++skipped; continue; }   // dead draw
+                if (e.rows_y1 <= y0 || e.rows_y0 >= y1) { ++skipped; continue; }
+                p1_paint_entry(e, y0, y1, scratch);
             }
         }
         g_bandSkips[band < bandpool::kMaxWorkers + 1 ? band : bandpool::kMaxWorkers] = skipped;
@@ -555,24 +611,34 @@ namespace {
         for (int i = 0; i < count; ++i) {
             const Entry& e = entries[i];
             if (e.rows_y1 <= e.rows_y0) continue;
-            slpblit::BlitContext rc = e.ctx;
-            rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
+            // [P1-FAST] compact spec entries rebuild their context from the
+            // compact snapshot; the pre-zeroed rc carries no other fields
+            slpblit::BlitContext rc;
+            rc.clear();
             const int impl = (g_abMode == 2) ? (e.impl ^ 1) : e.impl;
             if (e.kind == K_Gdi) {
+                rc = e.ctx;
+                rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
                 ctx_gdi_draw(e.node, rc, 0, g_ab.rows);
             } else if (e.kind == K_Spec) {
+                if (e.spec_compact) fill_spec_ctx(e.sctx, rc);
+                else rc = e.ctx;
+                rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
                 if (impl)
                     slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
                                                       e.data_off, e.outline_off, e.fog);
                 else
                     slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
                                                       e.data_off, e.outline_off, e.fog);
-            } else if (impl) {
-                slpblit::CtxDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
-                                           e.data_off, e.outline_off, e.fog);
             } else {
-                slpblit::CtxDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
-                                           e.data_off, e.outline_off, e.fog);
+                rc = e.ctx;
+                rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
+                if (impl)
+                    slpblit::CtxDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
+                                               e.data_off, e.outline_off, e.fog);
+                else
+                    slpblit::CtxDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
+                                               e.data_off, e.outline_off, e.fog);
             }
         }
 
@@ -679,8 +745,40 @@ void set_enabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
 void set_ab_mode(int mode) { g_abMode = mode < 0 ? 0 : (mode > 2 ? 0 : mode); }
 int ab_mode() { return g_abMode; }
-void set_auto(int windows_per_phase) { g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase; }
+void set_fast(bool on) { g_fastPath = on; }
+bool fast() { return g_fastPath; }
+
+void set_auto(int windows_per_phase) {
+    g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
+    g_autoCount = 0;
+    if (g_autoWindows >= 2) { g_autoPhase = 0; g_enabled = false; }   // rotation starts at seq
+}
 int auto_windows_per_phase() { return g_autoWindows; }
+
+// [P1-AUTO] called by rendertiming at each report-window rollover. Returns
+// the phase stamp for the COMPLETED window and advances the 3-phase rotation
+// (seq -> MT -> MTF) at the window boundary — frame-aligned, so every window
+// is a pure-phase sample. With auto off, the stamp is the current manual
+// phase.
+const char* auto_window_tick() {
+    if (g_autoWindows <= 0)
+        return g_enabled ? "MT" : "seq";
+    const char* stamp = (g_autoPhase == 0) ? "seq" : ((g_autoPhase == 1) ? "MT" : "MTF");
+    if (++g_autoCount >= g_autoWindows) {
+        g_autoCount = 0;
+        g_autoPhase = (g_autoPhase + 1) % 3;
+        switch (g_autoPhase) {
+        case 0: g_enabled = false; break;
+        case 1: g_enabled = true; g_fastPath = false; break;   // current P1 MT
+        case 2: g_enabled = true; g_fastPath = true; break;    // [P1-FAST] package
+        }
+        char line[96];
+        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/3 -> %s\r\n",
+                      g_autoPhase, g_enabled ? (g_fastPath ? "MT+fast" : "MT") : "sequential");
+        Log(line);
+    }
+    return stamp;
+}
 void arm_gdi_verify(bool on) { g_gdivArmed = on; }
 bool gdi_verify_armed() { return g_gdivArmed; }
 
@@ -696,6 +794,7 @@ bool journal_sprite(const void* slp, int x, int y, int width, int height,
     Entry& e = g_journal.emplace_back();
     e.kind = K_Sprite;
     e.impl = slpblit::get_impl();
+    e.spec_compact = false;
     slpblit::SnapshotGlobals(e.ctx);
     slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
     e.slp = slp;
@@ -714,14 +813,25 @@ bool journal_special(const void* slp, int x, int y, int width, int height,
     e.impl = slpblit::get_impl();
     // snapshot AFTER the walk's ASMSetStaticClipMask/special-colour calls for
     // this node (the wrapper runs at the draw site — the state of record)
-    slpblit::SnapshotGlobals(e.ctx);
-    // visible span like sprites, intersected with the clip-mask extent:
-    // SpecDrawRows only paints rows in [ctx.Draw_Y, ctx.static_clip_mask]
-    // (0x6532CB/0x6532D7) on top of the PlanRows clamp
-    slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
-    if (e.rows_y0 < e.ctx.Draw_Y) e.rows_y0 = e.ctx.Draw_Y;
-    const int mask_end = e.ctx.static_clip_mask + 1;
-    if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
+    if (g_fastPath) {
+        // [P1-FAST] compact snapshot: only the fields the spec interpreter
+        // reads (verified against every c. read in CtxSpecialDraw_SpriteImpl
+        // + SpecDrawRows/SpecFindPair/SpecFillRun) — ~1/4 the bytes of the
+        // full BlitContext
+        slpblit::snapshot_spec_compact(e.sctx);
+        e.spec_compact = true;
+        slpblit::draw_row_span_compact(e.sctx, y, height, &e.rows_y0, &e.rows_y1);
+        if (e.rows_y0 < e.sctx.Draw_Y) e.rows_y0 = e.sctx.Draw_Y;
+        const int mask_end = e.sctx.static_clip_mask + 1;
+        if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
+    } else {
+        slpblit::SnapshotGlobals(e.ctx);
+        e.spec_compact = false;
+        slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
+        if (e.rows_y0 < e.ctx.Draw_Y) e.rows_y0 = e.ctx.Draw_Y;
+        const int mask_end = e.ctx.static_clip_mask + 1;
+        if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
+    }
     e.slp = slp;
     e.x = x; e.y = y; e.w = width; e.h = height;
     e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
@@ -735,6 +845,7 @@ bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area) {
     Entry& e = g_journal.emplace_back();
     e.kind = K_Gdi;
     e.impl = 0;
+    e.spec_compact = false;
     // the surface/mask state of record (Buffer_Line_Ptrs, span chains,
     // Min/Max_Line, Min/Max_Span_Px) for the transcribed line primitives
     slpblit::SnapshotGlobals(e.ctx);
@@ -784,6 +895,37 @@ bool stage8_end() {
     if (!e0) { g_journal.clear(); return true; }   // capture with no sprites: nothing to replay
     const int rows = e0->ctx.Max_Line + 1;
     const int width = e0->ctx.Max_Span_Px + 1;
+    const int bands = bandpool::worker_count() + 1;
+
+    // [P1-FAST] per-band entry lists: O(N) partition (dead entries excluded,
+    // multi-band straddlers added to every band they touch, journal order
+    // preserved per band), so each band skips the B x N cross-band scan.
+    // band_of inverts the band layout arithmetic exactly (base/rem split).
+    bool use_lists = false;
+    const int* listsPtrs[bandpool::kMaxWorkers + 1] = {};
+    int listsCounts[bandpool::kMaxWorkers + 1] = {};
+    if (g_fastPath) {
+        use_lists = true;
+        const int base = rows / bands;
+        const int rem = rows % bands;
+        const int splitEnd = rem * (base + 1);
+        auto band_of = [&](int y) {
+            if (y < splitEnd) return y / (base + 1);
+            return rem + (y - splitEnd) / base;
+        };
+        for (int b = 0; b < bands; ++b) g_bandLists[b].clear();
+        for (int i = 0; i < count; ++i) {
+            const Entry& e = entries[i];
+            if (e.rows_y1 <= e.rows_y0) continue;              // dead: never painted
+            const int blo = band_of(e.rows_y0);
+            const int bhi = band_of(e.rows_y1 - 1);
+            for (int b = blo; b <= bhi; ++b) g_bandLists[b].push_back(i);
+        }
+        for (int b = 0; b < bands; ++b) {
+            listsPtrs[b] = g_bandLists[b].data();
+            listsCounts[b] = static_cast<int>(g_bandLists[b].size());
+        }
+    }
     // scratch stride = the render row stride (see AbState::stride)
     int stride = width;
     if (rows > 1 && e0->ctx.Buffer_Line_Ptrs[1] > e0->ctx.Buffer_Line_Ptrs[0]
@@ -798,7 +940,9 @@ bool stage8_end() {
     }
 
     const std::uint64_t t0 = QpcNow();
-    BandArgs args{ entries, count, bandpool::worker_count() + 1, rows };
+    BandArgs args{ entries, count, bands, rows, use_lists,
+                   use_lists ? listsPtrs : nullptr,
+                   use_lists ? listsCounts : nullptr };
     bandpool::run_parallel({ &p1_band_fn, &args, args.bands });
     const std::uint64_t t1 = QpcNow();
 
@@ -937,11 +1081,11 @@ int write_stats(char* out, int cap) {
     for (int i = 0; i < bandpool::kMaxWorkers + 1; ++i)
         skips += g_bandSkips[i];   // the last joined frame's per-band counts
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "P1 stage8: %s, pool %d worker(s), AB %d, auto %d win/phase | "
+                         "P1 stage8: %s, pool %d worker(s), AB %d, fast %d, auto %d win/phase | "
                          "frames %llu, sprites %llu, spec %llu, gdi %llu, skips/last-frame %llu | "
                          "band %.3f ms, main-list %.3f ms (avg/frame)\n",
                          g_enabled ? "armed" : "off",
-                         bandpool::worker_count(), g_abMode, g_autoWindows,
+                         bandpool::worker_count(), g_abMode, g_fastPath ? 1 : 0, g_autoWindows,
                          static_cast<unsigned long long>(g_framesJoined),
                          static_cast<unsigned long long>(g_spritesJournaled),
                          static_cast<unsigned long long>(g_specJournaled),
@@ -966,6 +1110,8 @@ void initializeSpritereplay(HMODULE module) {
     }
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_GDIV") && len > 0)
         g_gdivArmed = _stricmp(env, "1") == 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_FAST") && len > 0)
+        g_fastPath = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AUTO") && len > 0) {
         const int v = atoi(env);
         g_autoWindows = v >= 2 ? v : 0;

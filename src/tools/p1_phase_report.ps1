@@ -39,7 +39,7 @@ foreach ($line in [System.IO.File]::ReadLines($Log)) {
         continue
     }
     if (-not $cur) { continue }
-    if ($line -match "p1 phase: (MT|seq)") { $cur.phase = $matches[1]; continue }
+    if ($line -match "p1 phase: (MTF|MT|seq)") { $cur.phase = $matches[1]; continue }
     if ($line -match "^\[RT\]\s+(.+?)\s+([\d.]+) ms") {
         $label = $matches[1].Trim()
         if ($label -like "*$Stage*") {
@@ -77,7 +77,7 @@ function F3([double]$x) { $x.ToString("0.000", $script:inv) }
 function F2([double]$x) { $x.ToString("0.00", $script:inv) }
 function F0([double]$x) { $x.ToString("0", $script:inv) }
 
-foreach ($phase in @('seq', 'MT')) {
+foreach ($phase in @('seq', 'MT', 'MTF')) {
     $sel = @($stamped | Where-Object { $_.phase -eq $phase })
     if ($sel.Count -eq 0) { continue }
     $frameVals = [double[]]($sel | ForEach-Object { $_.frameAvg })

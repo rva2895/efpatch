@@ -324,7 +324,6 @@ double g_msPerCount = 0.0;
 std::uint64_t g_reportInterval = 0;    // QPC counts per window (~1000 ms)
 std::uint64_t g_nextReport = 0;        // QPC of the next report
 std::uint64_t g_mergeReturn = 0;       // stage-5 bracket anchor (Merge_n_Align return)
-unsigned int g_p1AutoCount = 0;        // [P1-AUTO] windows elapsed in the current phase
 
 std::uint64_t QpcNow() {
     LARGE_INTEGER c;
@@ -1292,23 +1291,15 @@ void TickReport() {
     ++g_windows;
     mergeWorkerSlots();
     Report();
-    // [P1-AUTO] stamp the completed window with its phase, then flip the MT
-    // gate at the window boundary when auto mode is armed. Flipping HERE
-    // means every window contains exactly one phase (the flip is frame-
-    // aligned: the next frame starts the new phase), so a whole demo run
-    // produces cleanly labeled alternating windows for the before/after
-    // aggregation (src/tools/p1_phase_report.ps1).
-    const bool p1WasOn = spritereplay::enabled();
-    Log(p1WasOn ? "[RT]   p1 phase: MT\r\n" : "[RT]   p1 phase: seq\r\n");
-    const int autoK = spritereplay::auto_windows_per_phase();
-    if (autoK > 0 && ++g_p1AutoCount >= autoK) {
-        spritereplay::set_enabled(!p1WasOn);
-        g_p1AutoCount = 0;
-        char flipLine[96];
-        std::snprintf(flipLine, sizeof(flipLine),
-                      "[RT]   p1 auto: switching to %s\r\n", p1WasOn ? "sequential" : "MT");
-        Log(flipLine);
-    }
+    // [P1-AUTO] stamp the completed window with its phase; the 3-phase
+    // rotation (seq -> MT -> MTF, see spritereplay::auto_window_tick) flips
+    // AT the window boundary — frame-aligned, so every window contains
+    // exactly one phase and a whole demo run produces cleanly labeled
+    // alternating windows for src/tools/p1_phase_report.ps1.
+    char stampLine[64];
+    std::snprintf(stampLine, sizeof(stampLine), "[RT]   p1 phase: %s\r\n",
+                  spritereplay::auto_window_tick());
+    Log(stampLine);
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;

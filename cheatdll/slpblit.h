@@ -132,6 +132,35 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
 // quirk logic exists in exactly one place.
 void draw_row_span(const BlitContext& ctx, int y, int height, int* y0, int* y1);
 
+// [P1-FAST] compact snapshot of ONLY the ASM state the spec interpreter
+// reads (CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/SpecFillRun:
+// Min/Max_Line, Min/Max_Span_Px, Buffer_Line_Ptrs, Draw_X/Y,
+// static_clip_mask, Line_List, special colors + enabled flags — nothing
+// else; verified against every c. field read in those functions). The spec
+// sub-pass journals thousands of entries per frame; the full BlitContext
+// snapshot costs ~4x this struct's copy. Apply by copying the fields back
+// into a BlitContext (the unread fields stay zeroed at the caller).
+struct SpecCompactCtx
+{
+    uint8_t** Buffer_Line_Ptrs;       // row-pointer table (the blitter's
+                                      // Buffer_Line_Ptrs type)
+    uint32_t Line_List;
+    int Min_Line;
+    int Max_Line;
+    int Min_Span_Px;
+    int Max_Span_Px;
+    int Draw_X;
+    int Draw_Y;
+    int static_clip_mask;
+    uint32_t special_color1;
+    uint32_t special_color2;
+    int special_colors_enabled;
+};
+
+void snapshot_spec_compact(SpecCompactCtx& out);
+// compact-span variant of draw_row_span (reads Min/Max_Line of the compact)
+void draw_row_span_compact(const SpecCompactCtx& c, int y, int height, int* y0, int* y1);
+
 void set_mode(int mode);
 int get_mode();
 

@@ -1578,6 +1578,28 @@ void draw_row_span(const BlitContext& ctx, int y, int height, int* y0, int* y1) 
     *y1 = p.y + p.h;      // exclusive; *y1 <= *y0 = paints nothing
 }
 
+void snapshot_spec_compact(SpecCompactCtx& out) {
+    out.Buffer_Line_Ptrs = *reinterpret_cast<uint8_t***>(kGBufferLinePtrs);
+    out.Line_List = ReadGlobal<uint32_t>(kGLineList);
+    out.Min_Line = ReadGlobal<int32_t>(kGMinLine);
+    out.Max_Line = ReadGlobal<int32_t>(kGMaxLine);
+    out.Min_Span_Px = ReadGlobal<int32_t>(kGMinSpanPx);
+    out.Max_Span_Px = ReadGlobal<int32_t>(kGMaxSpanPx);
+    out.Draw_X = ReadGlobal<int32_t>(kGDrawX);
+    out.Draw_Y = ReadGlobal<int32_t>(kGDrawY);
+    out.static_clip_mask = ReadGlobal<int32_t>(kGStaticClipMask);
+    out.special_color1 = ReadGlobal<uint32_t>(kGSpecial1);
+    out.special_color2 = ReadGlobal<uint32_t>(kGSpecial2);
+    out.special_colors_enabled = ReadGlobal<int32_t>(kGSpecialEnabled);
+}
+
+void draw_row_span_compact(const SpecCompactCtx& c, int y, int height, int* y0, int* y1) {
+    BlitContext tmp;
+    tmp.Min_Line = c.Min_Line;
+    tmp.Max_Line = c.Max_Line;
+    draw_row_span(tmp, y, height, y0, y1);   // reads Min/Max_Line only
+}
+
 void SnapshotGlobals(BlitContext& c) {
     c.Buffer_Line_Ptrs = *reinterpret_cast<uint8_t***>(kGBufferLinePtrs);
     c.Span_List_Head_Ptrs = *reinterpret_cast<VSpan_Node***>(kGSpanHead);

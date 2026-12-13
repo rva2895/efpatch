@@ -92,14 +92,19 @@ bool stage8_end();
 void frame_reset();
 
 // User config (chat /p1). on/off = the MT gate; ab 0|1|2 = the frame A/B
-// mode (0 off, 1 same-impl, 2 cross-impl); stats = a one-line status.
+// mode (0 off, 1 same-impl, 2 cross-impl); auto N = the 3-phase rotation
+// (seq -> MT -> MTF, N windows each); fast = the optimization package knob;
+// stats = a one-line status.
 void set_enabled(bool on);
 bool enabled();
 void set_ab_mode(int mode);   // 0 off / 1 same-impl / 2 cross-impl
 int ab_mode();
-void set_auto(int windows_per_phase);   // 0 = off; N >= 2 flips MT/seq every
-                                        // N rendertiming windows (~N s each)
+void set_auto(int windows_per_phase);   // 0 = off; N >= 2 rotates seq/MT/MTF
+                                        // every N rendertiming windows (~N s each)
 int auto_windows_per_phase();
+void set_fast(bool on);       // [P1-FAST] compact spec snapshots + per-band
+                              // partitioned journal lists (default on)
+bool fast();
 int write_stats(char* out, int cap);
 
 // [GDI-VERIFY] ground-truth check of the GDI transcription: call
@@ -111,5 +116,10 @@ void arm_gdi_verify(bool on);
 bool gdi_verify_armed();
 bool gdi_verify_begin(DClipInfo_Node* node);
 void gdi_verify_end(DClipInfo_Node* node);
+
+// [P1-AUTO] window rollover hook (rendertiming calls it once per report
+// window): stamps the completed window and advances the seq -> MT -> MTF
+// rotation. See set_auto.
+const char* auto_window_tick();
 
 } // namespace spritereplay

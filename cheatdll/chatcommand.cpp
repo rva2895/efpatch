@@ -777,18 +777,26 @@ bool check_chat_command(const char* str)
         }
         else if (strstr(arg, "auto") == arg)
         {
-            // /p1 auto [windows-per-phase] — flips MT/seq every N rendertiming
-            // windows (~1 s each) and stamps every window with its phase
+            // /p1 auto [windows-per-phase] — 3-phase rotation seq -> MT -> MTF
+            // (MT + fast package), N rendertiming windows (~1 s) each; every
+            // window is stamped with its phase
             const char* num = arg + strlen("auto");
             while (*num == ' ') ++num;
             const int k = atoi(num);
             spritereplay::set_auto(k);
             if (k >= 2)
-                chat("P1 auto: flipping MT/seq every %d report windows (~%d s per phase). "
-                     "Keep ab + gdiv OFF — run the demo, then aggregate "
+                chat("P1 auto: rotating seq/MT/MTF every %d report windows (~%d s per "
+                     "phase). Keep ab + gdiv OFF — run the demo, then aggregate "
                      "src/tools/p1_phase_report.ps1 over gb-render-timing.log", k, k);
             else
                 chat("P1 auto: off (manual /p1 on|off)");
+        }
+        else if (!_stricmp(arg, "fast"))
+        {
+            spritereplay::set_fast(!spritereplay::fast());
+            chat("P1 fast package (compact spec snapshot + per-band partition): %s "
+                 "(auto mode overrides it in the MTF phase)",
+                 spritereplay::fast() ? "on" : "off");
         }
         else if (!_stricmp(arg, "stats"))
         {
