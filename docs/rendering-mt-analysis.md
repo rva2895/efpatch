@@ -1444,6 +1444,13 @@ Results (Dec 2026 sweep, post fog-family transcription):
   GetClipMask argument — the mask cache key); both documented in the
   struct. The compact spec snapshot path was REMOVED (superseded by the
   ring path; full-snapshot remains as the [P1-FAST=off] A/B baseline).
+  **[SPEC-VERIFY] RESULT (2026-12-14): 300 spec draws, 0 px-diffs** — the
+  ring derivation (ring header + node-arg derivation + transcribed colour
+  setters) is bit-exact against the engine's spec dispatch across a full
+  real-draw sample. This also retroactively covers the naked thunk (a
+  garbled EDI forward — e.g. the two argument-push bugs caught in review
+  before any run — produces instant massive SVER diffs on vanilla frames,
+  since the thunk executes on every spec draw regardless of P1 state).
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
