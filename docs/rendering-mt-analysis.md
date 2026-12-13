@@ -1471,7 +1471,7 @@ Results (Dec 2026 sweep, post fog-family transcription):
   data, `stage5 reg` under real node churn (the §5.6 defer triggers), and
   the stage-8 baseline in scroll-heavy scenes.
   **SCROLL-HEAVY MEASUREMENT (2026-12-14 ~01:32, baseline P1 MT, 100
-  phase-stamped windows / ~11.5K frames, live scrolling):** drawn frame
+  phase-stamped windows / ~11.5K frames, live scrolling @1x):** drawn frame
   seq 4.00 → MT 2.75 ms (**−31%**), fps 108 → 126 (**+17%**), worst
   window 7.28 → 4.40 ms. The P1 win carries fully to scrolling: stage-8
   seq 1.91 ms/frame (spr 1.16 @ 4.9 µs/call + spec 0.74 @ 0.19 µs) →
@@ -1496,6 +1496,36 @@ Results (Dec 2026 sweep, post fog-family transcription):
   validated (SVER/GDIV/AB at zero) and measured (−48% demo, −31% scroll,
   −62% stage-8 internal) on the shipped baseline (ctx+opt, full-snapshot
   journal).
+  **0.5x ZOOM MEASUREMENT (2026-12-14 ~01:38, baseline P1 MT, ~123+53
+  windows / ~4.3K frames, scroll @0.5x — weighted per-frame values):**
+  the 0.5x render (supersampled surface, 4x map area) is a different
+  world: drawn seq ≈ 21.6 ms → MT ≈ 17.5 ms (**−19% weighted**), fps
+  33.5 → 35.9 (**+7% only — frame-bound**, wall ≈ 28 ms incl. the zoom
+  minify present ~2.4 ms). Stage-8 at 0.5x volume: **spec ~38.6K
+  draws/frame** (3× the 1x demo), stage8 SEQ 11.13 ms (spr 4.95 + spec
+  6.18) → MT 6.20 ms (spec journal 3.29 + band replay 2.86) = **−44%**
+  — P1 holds at 0.5x volume. THREE TRIGGERED FINDINGS:
+  1. **stage5 reg CROSSED the §5.6 re-evaluation trigger**: 2.06 ms (SEQ)
+     / **3.31 ms (MT)** — and the §5.6 SPLIT INVERTED: span shape (mask
+     adds) = 2.49 ms INSIDE the bracket, so the compare loops are only
+     ~0.8 ms while the MASK BUILD dominates. The §5.6 design (parallel
+     compares + serial build) would capture only ~0.15 ms; the real win
+     requires parallelizing the mask BUILD itself — the per-row span
+     chains are row-disjoint (the same argument as the blitter bands),
+     leaving the VSpan node-pool allocation as the shared resource (atomic
+     free-list or per-worker arenas + serial merge). Bigger design, much
+     bigger prize at 0.5x (stage5 3.31 → est. ~1 ms).
+  2. **compose = 1.45 ms in MT windows** — the huge mask + 4x area makes
+     the P3-rejected stage material at 0.5x; the rejection stands
+     (structural TDrawArea::Lock race) but its cost is now documented at
+     this zoom.
+  3. **spec volume 38.6K draws/frame** means the DEFERRED spec-journal
+     optimizations scale here: the compact snapshot (−3.3% frame at ~12K
+     draws) plausibly reaches ~−1 ms at 0.5x — re-test with
+     EFPATCH_P1_FAST=1 before dismissing it at high zoom.
+  Also: the zoom minify present (~2.4 ms at 0.5x, already multi-threaded)
+  is now a top-5 frame item outside the world render — a candidate only if
+  the frame-bound ceiling needs breaking further.
   **[SPEC-VERIFY] RESULT (2026-12-14): 300 spec draws, 0 px-diffs** — the
   ring derivation (ring header + node-arg derivation + transcribed colour
   setters) is bit-exact against the engine's spec dispatch across a full
