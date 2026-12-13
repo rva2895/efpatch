@@ -768,6 +768,13 @@ bool check_chat_command(const char* str)
             spritereplay::set_ab_mode(0);
             chat("P1 frame A/B: off");
         }
+        else if (!_stricmp(arg, "gdiv"))
+        {
+            spritereplay::arm_gdi_verify(!spritereplay::gdi_verify_armed());
+            chat("P1 GDI-verify: %s (next 300 GDI nodes: engine draw vs transcription diff, "
+                 "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
+                 spritereplay::gdi_verify_armed() ? "armed" : "off");
+        }
         else if (!_stricmp(arg, "stats"))
         {
             static char stats[1024];
@@ -785,7 +792,7 @@ bool check_chat_command(const char* str)
         }
         else
         {
-            chat("usage: /p1 on|off|ab|ab1|ab2|ab0|stats");
+            chat("usage: /p1 on|off|ab|ab1|ab2|ab0|gdiv|stats");
             chat("on = band-split stage-8 replay (ctx mode only), ab = per-frame "
                  "sequential-vs-bands diff (gb-p1replay.log)");
         }

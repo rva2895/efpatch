@@ -11,17 +11,19 @@
 //          journal in painter order, node-level skipping out-of-span draws,
 //          caller-side pre-clipping straddling draws to its own rows (every
 //          row single-writer; never touches Min_Line — the y:=0 quirk is
-//          structurally unable to fire). Sprites AND spec draws (the
-//          occluded-unit selection-ring pass) share this walk — the spec
-//          sub-pass is LEVEL-ORDERED CONTENT, not an overlay: deferring it
-//          put rings on top of units that should occlude them (13.12 live
-//          session regression, now fixed by painting it in-chain here)
-//        main-list replay in walk order: the deferred GDI nodes only
-//          (selection boxes / drag rect / panel rects — UI overlays where
-//          on-top is the intended semantics)
+//          structurally unable to fire). Sprites, spec draws AND GDI nodes
+//          share this walk: all three are LEVEL-ORDERED CONTENT, not
+//          overlays. The GDI nodes ARE the selection rings/footprints (the
+//          RGE_Static_Object::*frame* capture functions add them; they render
+//          as TDrawArea::DrawLine primitives via the transcribed
+//          ctx_gdi_draw below) — deferring them drew every ring on top of
+//          the world; in-chain restores vanilla layering
+//        nothing defers to main-after-join any more (every journaled kind is
+//          band-replayed in painter order)
 //        [A/B] sequential journal replay into a scratch surface (render
-//          stride, sprites+spec) + full-row diff vs the production result
-//          and an external-writer race probe (gb-p1replay.log)
+//          stride, sprites+spec+GDI via the transcribed primitives) +
+//          full-row diff vs the production result and an external-writer
+//          race probe (gb-p1replay.log)
 //   -> vanilla Unlock proceeds (frame still inside the render lock)
 //
 // Why journal replay instead of re-walking Draw_Level_Head[6..40] per band:
@@ -143,6 +145,10 @@ namespace {
         int rows;                 // view rows (ctx.Max_Line + 1)
     };
 
+    // (defined below — the GDI transcription block follows the band worker)
+    static void ctx_gdi_draw(const DClipInfo_Node* node, const slpblit::BlitContext& c,
+                             const int band_y0, const int band_y1);
+
     void p1_band_fn(void* user, int band) {
         const BandArgs& a = *static_cast<const BandArgs*>(user);
         const int base = a.rows / a.bands;
@@ -152,27 +158,29 @@ namespace {
         std::uint64_t skipped = 0;
         for (int i = 0; i < a.count; ++i) {
             const Entry& e = a.entries[i];
-            if (e.kind == K_Gdi) continue;                    // main-list stays on main
             if (e.rows_y1 <= e.rows_y0) { ++skipped; continue; }   // dead draw
             if (e.rows_y1 <= y0 || e.rows_y0 >= y1) {          // node-level skip:
                 ++skipped;                                     // entirely outside
                 continue;                                      // this band's rows
             }
-            // Caller-side pre-clip to this band's rows: start the draw at its
-            // first in-band row with the header tables advanced (skip * 4
-            // bytes — the same adjustment the interpreter's own PlanRows
-            // applies for the y<0 top-clamp; the spec path clamps identically
-            // at 0x653280/0x65328D). The ctx call starts INSIDE the band with
-            // full mask bounds (Min_Line = 0 live), so the y:=0 quirk can
-            // never fire and every row stays single-writer.
+            // Caller-side pre-clip to this band's rows: sprites/spec start the
+            // draw at its first in-band row with the header tables advanced
+            // (skip * 4 bytes — the same adjustment the interpreter's own
+            // PlanRows applies for the y<0 top-clamp; the spec path clamps
+            // identically at 0x653280/0x65328D). GDI nodes clip inside the
+            // transcribed primitives (ctx_hline's band check — the line run
+            // decomposition is row-local, so clipping is exact). The ctx
+            // calls start INSIDE the band with full mask bounds
+            // (Min_Line = 0 live), so the y:=0 quirk can never fire and every
+            // row stays single-writer.
             //
-            // Sprites AND spec draws (the occluded-unit ring pass) share this
-            // path: the spec sub-pass is LEVEL-ORDERED CONTENT, not an
-            // overlay — deferring it to main-after-join put selection rings
-            // on top of units that should occlude them (the 13.12 live
-            // session's "rings always on top" regression). Walking the
-            // journal in painter order with pre-clip restores the exact
-            // vanilla layering per row and parallelizes the pass.
+            // Sprites, spec draws AND GDI nodes share this walk: all three
+            // are LEVEL-ORDERED CONTENT, not overlays — deferring any of them
+            // to main-after-join drew them on top of the world (the spec pass
+            // first, then the selection rings, which turned out to be GDI
+            // nodes from the RGE_Static_Object::*frame* capture functions).
+            // Walking the journal in painter order with pre-clip restores the
+            // exact vanilla layering per row.
             //
             // This deliberately replaces the earlier "straddling draws are
             // drawn by both adjacent bands with untouched bounds" scheme:
@@ -186,26 +194,285 @@ namespace {
             const int y_end = e.rows_y1 < y1 ? e.rows_y1 : y1; // min(span_bottom, band_bottom)
             const int h_c = y_end - y_c;
             if (h_c <= 0) { ++skipped; continue; }             // (redundant with the span check)
-            const int skip = y_c - e.y;                        // >= 0: span top = max(y, 0)
-            const int data_off_c = e.data_off + skip * 4;
-            const int outline_off_c = e.outline_off + skip * 4;
-            if (e.kind == K_Spec) {
-                if (e.impl)
-                    slpblit::CtxSpecialDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                                      data_off_c, outline_off_c, e.fog);
-                else
-                    slpblit::CtxSpecialDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                                      data_off_c, outline_off_c, e.fog);
-            } else if (e.impl) {
-                slpblit::CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                           data_off_c, outline_off_c, e.fog);
+            if (e.kind == K_Gdi) {
+                ctx_gdi_draw(e.node, e.ctx, y_c, y_end);
             } else {
-                slpblit::CtxDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
-                                           data_off_c, outline_off_c, e.fog);
+                const int skip = y_c - e.y;                    // >= 0: span top = max(y, 0)
+                const int data_off_c = e.data_off + skip * 4;
+                const int outline_off_c = e.outline_off + skip * 4;
+                if (e.kind == K_Spec) {
+                    if (e.impl)
+                        slpblit::CtxSpecialDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                          data_off_c, outline_off_c, e.fog);
+                    else
+                        slpblit::CtxSpecialDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                          data_off_c, outline_off_c, e.fog);
+                } else if (e.impl) {
+                    slpblit::CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                               data_off_c, outline_off_c, e.fog);
+                } else {
+                    slpblit::CtxDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                               data_off_c, outline_off_c, e.fog);
+                }
             }
         }
         g_bandSkips[band < bandpool::kMaxWorkers + 1 ? band : bandpool::kMaxWorkers] = skipped;
     }
+
+    // ---------------------------------------------------------------------------
+    // [P1] GDI node primitives — transcription of RGE_View::Draw_GDI_Object
+    // (0x60F930) + TDrawArea::DrawLine (0x473C90) + ASMDraw_HLine (0x651A00),
+    // row-clipped for the band walk. THE SELECTION RINGS ARE GDI NODES: the
+    // capture walk (RGE_Map::OL_Draw -> RGE_Static_Object::draw ->
+    // capture_frame_3d_square) adds the selected object's footprint/ring as
+    // GDI nodes (types 1/6/7/8 point lists), and Draw_GDI_Object renders them
+    // as TDrawArea::DrawLine primitives — NOT sprite draws (the earlier
+    // theory that the spec pass drew them was wrong). Deferring GDI nodes to
+    // main-after-join drew every ring on top of the world; running them
+    // IN-CHAIN here restores vanilla layering per row.
+    //
+    // Exactness: ASMDraw_HLine (the listing, 0x651A00) clips y to
+    // [Min_Line, Max_Line], x to [Min_Span_Px, Max_Span_Px], walks
+    // Span_List_Head_Ptrs[y] and fills the FLAT colour over every
+    // span-intersected pixel of the run through the fill-lane dispatch — no
+    // and/or/xform masks, no dst-reading. The lane machinery is
+    // output-irrelevant for a constant fill: memset over the clipped run is
+    // byte-exact by construction. DrawLine's run decomposition is
+    // transcribed verbatim so the pixel SET matches the engine's.
+
+    static void ctx_hline(const slpblit::BlitContext& c, int x1, int x2, const int y,
+                          const std::uint8_t color, const int band_y0, const int band_y1) {
+        if (y < c.Min_Line || y > c.Max_Line) return;
+        if (y < band_y0 || y >= band_y1) return;      // [P1] caller-side band clip
+        if (x1 > x2) { const int t = x1; x1 = x2; x2 = t; }
+        if (x2 < c.Min_Span_Px || x1 > c.Max_Span_Px) return;
+        if (x1 < c.Min_Span_Px) x1 = c.Min_Span_Px;
+        if (x2 > c.Max_Span_Px) x2 = c.Max_Span_Px;
+        const VSpan_Node* span = c.Span_List_Head_Ptrs[y];
+        if (!span) return;
+        std::uint8_t* row = c.Buffer_Line_Ptrs[y];
+        while (span && x1 > span->EndPx) span = span->Next;   // spans left of the run
+        while (span) {
+            if (x2 < span->StartPx) return;                   // run left of this span -> done
+            const int s = x1 > span->StartPx ? x1 : span->StartPx;
+            const int e = x2 < span->EndPx ? x2 : span->EndPx;
+            if (e >= s) memset(row + s, color, static_cast<size_t>(e - s + 1));
+            if (x2 <= span->EndPx) return;                    // run fully painted
+            span = span->Next;                                // the asm resume machine:
+            if (!span) return;                                // continue against the next
+            x1 = span->StartPx;                               // span; gaps contribute none
+        }
+    }
+
+    static void ctx_draw_line(const slpblit::BlitContext& c, int x1, int y1, int x2, int y2,
+                              const std::uint8_t color, const int band_y0, const int band_y1) {
+        // TDrawArea::DrawLine — the HLine-run decomposition verbatim
+        if (x1 == x2) {
+            int ya = y1, yb = y2;
+            if (y1 > y2) { ya = y2; yb = y1; }
+            for (int y = ya; y <= yb; ++y)
+                ctx_hline(c, x1, x2, y, color, band_y0, band_y1);
+            return;
+        }
+        if (y1 == y2) {
+            ctx_hline(c, x1, x2, y1, color, band_y0, band_y1);
+            return;
+        }
+        int xa = x1, xb = x2, ya = y1, yb = y2;
+        if (x2 < x1) { xa = x2; xb = x1; ya = y2; yb = y1; }
+        int y = ya;
+        const int ydir = ya >= yb ? -1 : 1;
+        int ycount = ya >= yb ? ya - yb + 1 : yb - ya + 1;
+        const int xcount = xb - xa + 1;
+        if (xcount < ycount) {
+            // steep: one-pixel runs per row
+            int err = 0;
+            for (;;) {
+                ctx_hline(c, xa, xa, y, color, band_y0, band_y1);
+                if (y == yb) break;
+                const int t = xcount + err;
+                err += xcount;
+                if (err >= ycount) { ++xa; err = t - ycount; }
+                y += ydir;
+            }
+        } else {
+            // shallow: per-row x runs
+            int run_start = xa;
+            int err = 0;
+            for (int x = xa; x < xb; ++x) {
+                err += ycount;
+                if (err >= xcount) {
+                    ctx_hline(c, run_start, x, y, color, band_y0, band_y1);
+                    y += ydir;
+                    err -= xcount;
+                    run_start = x + 1;
+                }
+            }
+            ctx_hline(c, run_start, xb, y, color, band_y0, band_y1);
+        }
+    }
+
+    static void ctx_gdi_draw(const DClipInfo_Node* node, const slpblit::BlitContext& c,
+                             const int band_y0, const int band_y1) {
+        // Draw_GDI_Object's segment list verbatim (types 1-9; other types draw
+        // nothing there either)
+        const std::uint8_t color = static_cast<std::uint8_t>(node->Draw_Flag);
+        switch (node->Node_Type) {
+        case 1:
+            ctx_draw_line(c, node->xpt[0], node->xpt[1], node->xpt[2], node->xpt[3], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[2], node->xpt[3], node->xpt[4], node->xpt[5], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[4], node->xpt[5], node->xpt[6], node->xpt[7], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[6], node->xpt[7], node->xpt[0], node->xpt[1], color, band_y0, band_y1);
+            break;
+        case 2:
+        case 9: {
+            // hatched rect: rows [xpt[1], xpt[3]], first edge when xpt[5],
+            // red edge (global color_red @0x69B553) when xpt[7]. Clamp the
+            // row loop to the band (rows outside paint nothing either way).
+            const std::uint8_t red = *reinterpret_cast<const std::uint8_t*>(0x69B553);
+            int ya = node->xpt[1], yb = node->xpt[3];
+            if (ya < band_y0) ya = band_y0;
+            if (yb > band_y1 - 1) yb = band_y1 - 1;
+            for (int yrow = ya; yrow <= yb; ++yrow) {
+                if (node->xpt[5])
+                    ctx_draw_line(c, node->xpt[0], yrow, node->xpt[4], yrow, color, band_y0, band_y1);
+                if (node->xpt[7])
+                    ctx_draw_line(c, node->xpt[6], yrow, node->xpt[2], yrow, red, band_y0, band_y1);
+            }
+            break;
+        }
+        case 4:
+            ctx_draw_line(c, node->xpt[0], node->xpt[1], node->xpt[2], node->xpt[1], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[0], node->xpt[3], node->xpt[2], node->xpt[3], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[0], node->xpt[1], node->xpt[0], node->xpt[3], color, band_y0, band_y1);
+            ctx_draw_line(c, node->xpt[2], node->xpt[1], node->xpt[2], node->xpt[3], color, band_y0, band_y1);
+            break;
+        case 5:
+            ctx_draw_line(c, node->xpt[0], node->xpt[1], node->xpt[2], node->xpt[3], color, band_y0, band_y1);
+            break;
+        case 6: {
+            // closed 8-point polygon (the unit selection octagon): points as
+            // int16 pairs (xpt[0..7], ypt[0..7])
+            const int px[8] = { node->xpt[0], node->xpt[2], node->xpt[4], node->xpt[6],
+                                node->ypt[0], node->ypt[2], node->ypt[4], node->ypt[6] };
+            const int py[8] = { node->xpt[1], node->xpt[3], node->xpt[5], node->xpt[7],
+                                node->ypt[1], node->ypt[3], node->ypt[5], node->ypt[7] };
+            for (int k = 0; k < 7; ++k)
+                ctx_draw_line(c, px[k], py[k], px[k + 1], py[k + 1], color, band_y0, band_y1);
+            ctx_draw_line(c, px[7], py[7], px[0], py[0], color, band_y0, band_y1);
+            break;
+        }
+        case 7:
+        case 8: {
+            // open/closed point list: point k = (xpt[k], ypt[k]), k = 0..Point_Count
+            int pc = node->Point_Count;
+            if (pc > 7) pc = 7;
+            for (int k = 0; k < pc; ++k)
+                ctx_draw_line(c, node->xpt[k], node->ypt[k], node->xpt[k + 1], node->ypt[k + 1],
+                              color, band_y0, band_y1);
+            if (node->Node_Type == 8)
+                ctx_draw_line(c, node->xpt[pc], node->ypt[pc], node->xpt[0], node->ypt[0],
+                              color, band_y0, band_y1);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    // Visible row span of a GDI node (raw endpoint rows per type; the hline
+    // clip handles out-of-view rows). false = type Draw_GDI_Object renders
+    // nothing for.
+    static bool gdi_row_span(const DClipInfo_Node* node, int& y0, int& y1) {
+        int lo = 0, hi = -1;
+        switch (node->Node_Type) {
+        case 1:
+        case 6:
+            lo = hi = node->xpt[1];
+            for (const int yy : { node->xpt[3], node->xpt[5], node->xpt[7],
+                                  node->ypt[1], node->ypt[3], node->ypt[5], node->ypt[7] }) {
+                if (yy < lo) lo = yy;
+                if (yy > hi) hi = yy;
+            }
+            break;
+        case 2:
+        case 9:
+            lo = node->xpt[1];
+            hi = node->xpt[3];
+            break;
+        case 4:
+        case 5:
+            lo = node->xpt[1] < node->xpt[3] ? node->xpt[1] : node->xpt[3];
+            hi = node->xpt[1] < node->xpt[3] ? node->xpt[3] : node->xpt[1];
+            break;
+        case 7:
+        case 8: {
+            int pc = node->Point_Count;
+            if (pc > 7) pc = 7;
+            lo = hi = node->ypt[0];
+            for (int k = 1; k <= pc; ++k) {
+                if (node->ypt[k] < lo) lo = node->ypt[k];
+                if (node->ypt[k] > hi) hi = node->ypt[k];
+            }
+            break;
+        }
+        default:
+            return false;
+        }
+        y0 = lo;
+        y1 = hi + 1;
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------
+    // [GDI-VERIFY] engine-vs-transcription check on vanilla frames: snapshot
+    // the node's rows, let the engine Draw_GDI_Object draw, restore the frame,
+    // replay the node through ctx_gdi_draw into a scratch surface and diff.
+    // The A/B cannot validate the GDI transcription (both of its sides run
+    // it), so this is the transcription's ground-truth gate — run it on a
+    // /p1-off (vanilla dispatch) session before trusting MT rings.
+
+    constexpr int kGdivCap = 300;
+    bool g_gdivArmed = false;
+    int g_gdivCount = 0;
+    std::uint64_t g_gdivChecked = 0;
+    std::uint64_t g_gdivMismatches = 0;
+    int g_gdivRows = 0, g_gdivWidth = 0;
+    std::vector<std::uint8_t> g_gdivPre, g_gdivPost, g_gdivScratch;
+    std::vector<std::uint8_t*> g_gdivScratchRows;
+    slpblit::BlitContext g_gdivCtx;
+    int g_gdivY0 = 0, g_gdivY1 = 0;
+
+    void gdiv_ensure(const slpblit::BlitContext& c) {
+        const int rows = c.Max_Line + 1;
+        const int width = c.Max_Span_Px + 1;
+        if (g_gdivRows == rows && g_gdivWidth == width) return;
+        g_gdivRows = rows;
+        g_gdivWidth = width;
+        const size_t n = static_cast<size_t>(rows) * static_cast<size_t>(width);
+        g_gdivPre.assign(n, 0);
+        g_gdivPost.assign(n, 0);
+        g_gdivScratch.assign(n, 0);
+        g_gdivScratchRows.resize(rows);
+        for (int r = 0; r < rows; ++r)
+            g_gdivScratchRows[r] = &g_gdivScratch[static_cast<size_t>(r) * width];
+    }
+
+    void gdiv_copy_rows(std::vector<std::uint8_t>& dst, const slpblit::BlitContext& c,
+                        const int y0, const int y1) {
+        for (int r = y0; r < y1; ++r)
+            memcpy(&dst[static_cast<size_t>(r) * g_gdivWidth],
+                   c.Buffer_Line_Ptrs[r], g_gdivWidth);
+    }
+
+    void gdiv_restore_rows(const std::vector<std::uint8_t>& src, const slpblit::BlitContext& c,
+                           const int y0, const int y1) {
+        for (int r = y0; r < y1; ++r)
+            memcpy(c.Buffer_Line_Ptrs[r],
+                   &src[static_cast<size_t>(r) * g_gdivWidth], g_gdivWidth);
+    }
+
+    // ---------------------------------------------------------------------------
 
     // ---------------------------------------------------------------------------
     // [A/B] Frame diff tool: sequential journal replay into a scratch surface,
@@ -282,12 +549,13 @@ namespace {
                static_cast<size_t>(g_ab.rows) * static_cast<size_t>(g_ab.stride));
         for (int i = 0; i < count; ++i) {
             const Entry& e = entries[i];
-            if (e.kind == K_Gdi) continue;
             if (e.rows_y1 <= e.rows_y0) continue;
             slpblit::BlitContext rc = e.ctx;
             rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
             const int impl = (g_abMode == 2) ? (e.impl ^ 1) : e.impl;
-            if (e.kind == K_Spec) {
+            if (e.kind == K_Gdi) {
+                ctx_gdi_draw(e.node, rc, 0, g_ab.rows);
+            } else if (e.kind == K_Spec) {
                 if (impl)
                     slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
                                                       e.data_off, e.outline_off, e.fog);
@@ -406,6 +674,8 @@ void set_enabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
 void set_ab_mode(int mode) { g_abMode = mode < 0 ? 0 : (mode > 2 ? 0 : mode); }
 int ab_mode() { return g_abMode; }
+void arm_gdi_verify(bool on) { g_gdivArmed = on; }
+bool gdi_verify_armed() { return g_gdivArmed; }
 
 // ---------------------------------------------------------------------------
 // Journal hooks (called from rendertiming's stage-8 wrappers, render thread).
@@ -458,17 +728,32 @@ bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area) {
     Entry& e = g_journal.emplace_back();
     e.kind = K_Gdi;
     e.impl = 0;
+    // the surface/mask state of record (Buffer_Line_Ptrs, span chains,
+    // Min/Max_Line, Min/Max_Span_Px) for the transcribed line primitives
+    slpblit::SnapshotGlobals(e.ctx);
+    // visible row span from the node's geometry (per type); unknown types are
+    // dead entries — vanilla Draw_GDI_Object renders nothing for them either
     e.rows_y0 = e.rows_y1 = 0;
+    int y0 = 0, y1 = 0;
+    if (gdi_row_span(node, y0, y1)) {
+        // clamp to the view rows; dead when entirely outside
+        if (y0 < e.ctx.Min_Line) y0 = e.ctx.Min_Line;
+        const int end = e.ctx.Max_Line + 1;
+        if (y1 > end) y1 = end;
+        if (y0 < 0) y0 = 0;
+        if (y1 < y0) y1 = y0;
+        e.rows_y0 = y0;
+        e.rows_y1 = y1;
+    }
     e.slp = nullptr;
     e.x = e.y = e.w = e.h = e.data_off = e.outline_off = e.fog = 0;
-    e.ctx.clear();
     e.view = view; e.node = node; e.area = area;
     ++g_gdiJournaled;
     return true;
 }
 
 // ---------------------------------------------------------------------------
-// The join: band replay + main-list replay (+ A/B). Runs on the render thread
+// The join: band replay of the whole journal (+ A/B). Runs on the render thread
 // at the vft tail Unlock site, still inside the render lock.
 
 bool stage8_end() {
@@ -510,24 +795,20 @@ bool stage8_end() {
     bandpool::run_parallel({ &p1_band_fn, &args, args.bands });
     const std::uint64_t t1 = QpcNow();
 
-    // [A/B] banded state: the rows after the band replay, BEFORE the GDI
-    // main-list (the scratch covers the sprite+spec layer only — the diff
-    // must not see deferred-GDI pixels), plus an immediate re-copy as the
-    // external-writer race probe.
+    // [A/B] banded state: the rows after the band replay (sprites + spec +
+    // GDI all painted in-chain; the scratch replays the same three kinds).
+    // The GDI main-list no longer exists.
     if (g_abMode) {
         ab_copy_rows(g_ab.banded, e0->ctx);
         ab_copy_rows(g_ab.banded2, e0->ctx);
     }
 
-    // main-list replay: the deferred GDI nodes, walk order (engine drawer;
-    // selection boxes / drag rect / panel rects — UI overlays where on-top is
-    // the intended semantics). Spec draws no longer defer: they are
-    // level-ordered content and run inside the band walk (ring layering).
-    for (int i = 0; i < count; ++i) {
-        const Entry& e = entries[i];
-        if (e.kind == K_Gdi)
-            RGE_View__Draw_GDI_Object(e.view, e.node, e.area);
-    }
+    // No main-list remains: sprites, spec draws AND GDI nodes (the selection
+    // rings/footprints — the RGE_Static_Object::*frame* capture functions add
+    // them as GDI nodes; Draw_GDI_Object renders them as TDrawArea::DrawLine
+    // primitives) all replay IN-CHAIN inside the band walk, so painter order
+    // holds per band exactly as vanilla. RGE_View__Draw_GDI_Object /
+    // TDrawArea__DrawLine are no longer invoked in MT frames.
     const std::uint64_t t2 = QpcNow();
 
     ++g_framesJoined;
@@ -556,6 +837,82 @@ void frame_reset() {
 
 // ---------------------------------------------------------------------------
 // Stats (chat /p1 stats).
+
+// ---------------------------------------------------------------------------
+// [GDI-VERIFY] engine-vs-transcription check (see the anon-namespace block).
+// gdi_verify_begin snapshots the node's row slice; then the caller runs the
+// VANILLA engine draw; gdi_verify_end restores the frame and diffs the
+// transcription against it. Returns false when not armed / nothing to check.
+
+bool gdi_verify_begin(DClipInfo_Node* node) {
+    if (!g_gdivArmed || g_gdivCount >= kGdivCap) return false;
+    int y0 = 0, y1 = 0;
+    if (!gdi_row_span(node, y0, y1)) return false;    // unknown type: nothing drawn
+    slpblit::SnapshotGlobals(g_gdivCtx);
+    if (y0 < g_gdivCtx.Min_Line) y0 = g_gdivCtx.Min_Line;
+    int end = g_gdivCtx.Max_Line + 1;
+    if (y1 > end) y1 = end;
+    if (y0 < 0) y0 = 0;
+    if (y1 <= y0) return false;
+    gdiv_ensure(g_gdivCtx);
+    g_gdivY0 = y0;
+    g_gdivY1 = y1;
+    gdiv_copy_rows(g_gdivPre, g_gdivCtx, y0, y1);
+    return true;
+}
+
+void gdi_verify_end(DClipInfo_Node* node) {
+    gdiv_copy_rows(g_gdivPost, g_gdivCtx, g_gdivY0, g_gdivY1);
+    // restore the vanilla frame (the engine's draw is unwound; the frame the
+    // player sees stays exactly vanilla)
+    gdiv_restore_rows(g_gdivPre, g_gdivCtx, g_gdivY0, g_gdivY1);
+    // transcription into the scratch surface (seeded with the pre state),
+    // full rows — the primitive clipping is the transcription's own
+    memcpy(&g_gdivScratch[static_cast<size_t>(g_gdivY0) * g_gdivWidth],
+           &g_gdivPre[static_cast<size_t>(g_gdivY0) * g_gdivWidth],
+           static_cast<size_t>(g_gdivY1 - g_gdivY0) * g_gdivWidth);
+    slpblit::BlitContext rc = g_gdivCtx;
+    rc.Buffer_Line_Ptrs = g_gdivScratchRows.data();
+    ctx_gdi_draw(node, rc, 0, g_gdivRows);
+    // diff
+    std::uint64_t diffs = 0;
+    int first_row = -1, first_col = -1;
+    std::uint8_t first_eng = 0, first_mine = 0;
+    for (int r = g_gdivY0; r < g_gdivY1; ++r) {
+        const std::uint8_t* p = &g_gdivPost[static_cast<size_t>(r) * g_gdivWidth];
+        const std::uint8_t* q = &g_gdivScratch[static_cast<size_t>(r) * g_gdivWidth];
+        if (memcmp(p, q, static_cast<size_t>(g_gdivWidth)) == 0) continue;
+        for (int ccol = 0; ccol < g_gdivWidth; ++ccol) {
+            if (p[ccol] != q[ccol]) {
+                ++diffs;
+                if (first_row < 0) {
+                    first_row = r; first_col = ccol;
+                    first_eng = p[ccol]; first_mine = q[ccol];
+                }
+            }
+        }
+    }
+    ++g_gdivChecked;
+    g_gdivMismatches += diffs;
+    ++g_gdivCount;
+    if (diffs) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "[GDIV] DIFF node type %d: %llu px, first (row %d, col %d) eng %02X mine %02X\r\n",
+                      static_cast<int>(node->Node_Type),
+                      static_cast<unsigned long long>(diffs),
+                      first_row, first_col, first_eng, first_mine);
+        Log(line);
+    }
+    if (g_gdivCount >= kGdivCap) {
+        char line[160];
+        std::snprintf(line, sizeof(line),
+                      "[GDIV] done: %d nodes, %llu checked px-diffs total\r\n",
+                      g_gdivCount, static_cast<unsigned long long>(g_gdivMismatches));
+        Log(line);
+        g_gdivArmed = false;
+    }
+}
 
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
@@ -600,6 +957,8 @@ void initializeSpritereplay(HMODULE module) {
         const int v = atoi(env);
         g_abMode = (v >= 1 && v <= 2) ? v : 0;
     }
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_GDIV") && len > 0)
+        g_gdivArmed = _stricmp(env, "1") == 0;
 
     char line[160];
     std::snprintf(line, sizeof(line),

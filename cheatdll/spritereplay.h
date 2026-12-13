@@ -40,12 +40,13 @@
 // Fork-join uses the shared bandpool (worker_count + 1 bands, the caller
 // participates), kicked from the view_function_terrain tail Unlock call site
 // (0x0060F515 — the point where the stage-8 loop is complete and the frame
-// is still inside the render lock). The spec sub-pass (occluded-unit
-// selection rings) is LEVEL-ORDERED CONTENT and runs inside the band walk
-// like sprites — the earlier main-thread-after-join placement drew rings on
-// top of units that should occlude them (live-confirmed rendering
-// regression). Only the GDI nodes defer to main-after-join (selection boxes,
-// drag rect, panel rects — UI overlays; on-top is their intended semantics).
+// is still inside the render lock). NOTHING defers to main-after-join: the
+// GDI nodes — which ARE the selection rings/footprints (the
+// RGE_Static_Object::*frame* capture functions add them as point-list /
+// quad GDI nodes; Draw_GDI_Object renders them as TDrawArea::DrawLine
+// primitives) — are band-replayed in-chain through the transcribed
+// primitives below. Deferring them drew every ring on top of the world
+// (live-confirmed regression); the spec sub-pass had the same defect.
 //
 // Verification: EFPATCH_P1_AB=1 (or /p1 ab) replays the journal sequentially
 // into a scratch surface every frame and diffs it against the band-split
@@ -97,5 +98,15 @@ bool enabled();
 void set_ab_mode(int mode);   // 0 off / 1 same-impl / 2 cross-impl
 int ab_mode();
 int write_stats(char* out, int cap);
+
+// [GDI-VERIFY] ground-truth check of the GDI transcription: call
+// gdi_verify_begin before the vanilla engine draw of a GDI node; when it
+// returns true, call gdi_verify_end afterwards — the frame is restored to
+// vanilla and the transcription is diffed against the engine's pixels
+// (gb-p1replay.log, capped at 300 nodes per arm).
+void arm_gdi_verify(bool on);
+bool gdi_verify_armed();
+bool gdi_verify_begin(DClipInfo_Node* node);
+void gdi_verify_end(DClipInfo_Node* node);
 
 } // namespace spritereplay

@@ -1017,12 +1017,22 @@ DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type
 //  routed through slpblit's dispatchers)
 
 void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawArea* area) {
-    // [P1] GDI nodes defer to the main-list replay after the band join (they
-    // draw over the sprites — on top is the intended overlay semantics)
-    if (spritereplay::journal_gdi(view, node, area))
+    // [P1] GDI nodes (selection rings/footprints from the
+    // RGE_Static_Object::*frame* capture functions) are journaled INTO THE
+    // BAND WALK and replayed through the transcribed DrawLine primitives
+    // (ctx_gdi_draw) — in-chain, vanilla layering. The bucket carries the
+    // journal cost in MT mode. On vanilla frames the [GDI-VERIFY] knob wraps
+    // the engine draw to ground-truth the transcription.
+    if (spritereplay::journal_gdi(view, node, area)) {
+        const std::uint64_t jstart = QpcNow();
+        bucket_add(B_Stage8Gdi, QpcNow() - jstart);
         return;
+    }
+    const bool verify = spritereplay::gdi_verify_begin(node);
     const std::uint64_t start = QpcNow();
     RGE_View__Draw_GDI_Object(view, node, area);
+    if (verify)
+        spritereplay::gdi_verify_end(node);
     bucket_add(B_Stage8Gdi, QpcNow() - start);
 }
 

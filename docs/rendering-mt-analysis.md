@@ -281,6 +281,19 @@ stage [8'] (MT, replaces stage [8] when enabled):
   duplicate paints of straddling draws (the earlier "both adjacent bands
   redraw with untouched bounds" idea) are NOT safe — dst-reading XLATE runs
   double-translate nondeterministically.
+* **SECOND CORRECTION (live sessions, 2026-12-13): the selection rings are
+  NEITHER the spec sub-pass NOR sprite draws — they are GDI NODES.** The
+  capture walk (RGE_Map::OL_Draw → RGE_Static_Object::draw →
+  capture_frame_3d_square and friends) adds the selected object's
+  footprint/ring as GDI nodes (quads, octagons, point lists), and stage 8
+  renders them via RGE_View::Draw_GDI_Object → TDrawArea::DrawLine →
+  ASMDraw_HLine — software line primitives, in-chain at their draw level.
+  Deferring them to main-after-join drew every ring on top of the world.
+  The fix runs them IN-CHAIN inside the band walk through a transcription of
+  DrawLine + ASMDraw_HLine (row-clipped; the HLine fill is a flat colour —
+  no masks, no dst-reading — so the span-intersected memset is byte-exact).
+  With a typical multi-selection, GDI entries are present in essentially
+  EVERY gameplay frame, so they band-parallelize like any other entry.
 * sprites straddling band edges pay only setup duplication (header walk,
   clip-out) — pixel work stays disjoint; overhead ~5–10%.
 * the occlusion sub-pass (`ASMSetStaticClipMask` + `ASMSpecialDraw_Sprite`,
@@ -1164,21 +1177,20 @@ Results (Dec 2026 sweep, post fog-family transcription):
   Pre-clipping removes both the hazard and the duplicate pixel work.
   Wiring: the fork-join fires at view_function_terrain's tail Unlock call
   site **0x0060F515** (the stage-8 loop is complete, the frame still inside
-  the render lock; single call site, all paths reach it). GDI nodes stay
-  main-thread-after-join, replayed in walk order (selection boxes / drag
-  rect / panel rects — UI overlays, on-top is their intended semantics).
-  **THE SPEC SUB-PASS IS NOT DEFERRED (first live session, 2026-12-13
-  ~19:30): it is LEVEL-ORDERED CONTENT** — the occluded-unit selection-ring
-  redraw sits at its node's chain position, and main-after-join drew rings
-  on top of units that should occlude them (live-confirmed "rings always on
-  top" rendering regression, the §5.1 "keep it sequential on the main
-  thread after the band pass" placement was WRONG for rings). Spec entries
-  now join the band walk exactly like sprites: node-level skip +
-  caller-side pre-clip (CtxSpecialDraw_SpriteImpl clamps identically —
-  PlanRows + skip4 at 0x653280/0x65328D, rows walked as screen rows
-  `row = y + i`, pair table indexed `row − Draw_Y`, bounded by
-  `[Draw_Y, static_clip_mask]` — the journaled span intersects that extent),
-  so painter order holds per band and ring layering is vanilla-exact.
+  the render lock; single call site, all paths reach it). **NOTHING defers
+  to main-after-join any more.** The first design deferred GDI nodes
+  ("UI overlays"), which kept the selection rings on top of the world —
+  live-testing + the RGE_Static_Object::*frame* functions identified the
+  rings AS GDI nodes (created per selected object during the capture walk;
+  rendered as TDrawArea::DrawLine/ASMDraw_HLine primitives, NOT sprite
+  draws). GDI nodes now band-replay IN-CHAIN through the transcribed
+  primitives (`ctx_gdi_draw`: Draw_GDI_Object's type switch + DrawLine's
+  run decomposition + ASMDraw_HLine's clip/span-walk, byte-exact for flat
+  fills), with the same node-level skip. The spec sub-pass is likewise
+  in-chain (CtxSpecialDraw_SpriteImpl clamps identically — PlanRows +
+  skip4 at 0x653280/0x65328D, rows walked as screen rows `row = y + i`,
+  pair table indexed `row − Draw_Y`, bounded by
+  `[Draw_Y, static_clip_mask]` — the journaled span intersects that extent).
   Entries captured before the first sprite of a frame ran vanilla-inline
   (pixel-exact vanilla for the pre-capture tail). A capture leaked past its
   frame (Unlock never reached) is dropped at the next frame start
@@ -1231,6 +1243,22 @@ Results (Dec 2026 sweep, post fog-family transcription):
   Remaining open items: the same-impl A/B must re-run clean with the fixed
   harness; stage-4 (levels 0–5 into save_area1) band split follows the same
   scheme once stage-8 revalidates.
+  **SECOND LIVE SESSION (2026-12-13 ~19:40): rings STILL on top with the
+  spec fix** → the user's pointer ("the rings aren't sprite draws; clues in
+  RGE_Static_Object::*frame* functions") decoded the real mechanism: the
+  rings are GDI NODES from the capture functions (RGE_Map::OL_Draw →
+  RGE_Static_Object::draw → capture_frame_3d_square for the selected
+  object; Draw_GDI_Object renders them as DrawLine/ASMDraw_HLine line
+  primitives — never the sprite blitter). The GDI deferral was the bug.
+  Fix: GDI nodes band-replay IN-CHAIN through the transcribed primitives
+  (see §5.1 second correction) with a per-type visible-row span for the
+  node-level skip. Ground truth for the transcription: **[GDI-VERIFY]**
+  (`/p1 gdiv`, EFPATCH_P1_GDIV=1, capped 300 nodes) — on vanilla frames it
+  snapshots the node's rows, unwinds the engine draw, replays the node
+  through the transcription into a scratch and diffs: `GDIV: DIFF node
+  type N` lines = transcription bugs, zero lines = ground truth. The A/B
+  scratch replay includes the GDI entries (via the same transcription), so
+  the frame diff covers all three kinds.
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)
