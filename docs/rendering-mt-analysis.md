@@ -1407,9 +1407,19 @@ Results (Dec 2026 sweep, post fog-family transcription):
   the band bucket netted only −5%. Both optimizations are kept (default
   on, no downside), but **the structural spec cost is the ENTRY COUNT**
   (~9-12K spec draws/frame — the sub-pass loops over the occluded list
-  per ring node). The structural next step, if pursued: ring-level
-  sub-pass journaling (one entry per Special1Color node instead of one
-  per occluded draw — entry count drops ~20x). **IMPLEMENTED 2026-12-14
+  per ring node).
+  **[P1-FAST] RE-MEASURED AT VOLUME (2026-12-14 ~01:50, 0.5x scroll-heavy
+  3-phase demo: 57/50/49 windows, ~5.9K frames, ~57K spec draws/frame —
+  the volume case): the compact package delivers a VERIFIED −0.89 ms/frame
+  (−5.3%) vs the full-snapshot baseline** — MT 16.935 → MTF 16.043 ms
+  (fps ~59 → ~62), directly attributed: spec journal 2.933 → 2.746 ms
+  (−0.19), MT bucket 2.587 → 2.535 (−0.05); the remaining ~−0.65 ms is
+  consistent with reduced journal memory traffic (~5.7 MB/frame less on
+  the compact path) relieving cache pressure frame-wide. **The gain scales
+  with spec volume as predicted** (−3.3% frame at ~12K draws → −5.3% at
+  ~57K). The structural next step, if pursued: ring-level sub-pass
+  journaling (one entry per Special1Color node instead of one per
+  occluded draw — entry count drops ~20x). **IMPLEMENTED 2026-12-14
   — see the [P1-RING] note below; the compact path it references was
   superseded by the ring path, and its AB-validation debt transferred to
   the ring path's [SPEC-VERIFY].** The [P1-RING] implementation
