@@ -48,6 +48,7 @@
 #include "bandpool.h"
 #include "slpblit.h"
 #include "spritereplay.h"
+#include "compose.h"
 
 namespace {
 
@@ -91,6 +92,19 @@ constexpr std::uintptr_t kStage8UnlockSite = 0x0060F515;     // call TDrawArea::
 constexpr std::uintptr_t kPickTileSite = 0x0060ECA8;         // call RGE_View::Pick_Tile
 constexpr std::uintptr_t kPick1Site = 0x0060ED72;            // call RGE_Main_View::pick1
 constexpr std::uintptr_t kPickTouchedSite = 0x0060EDC4;      // call RGE_View::pick_touched_object
+
+// [P4-split] the six mask-add call sites INSIDE the stage5 bracket
+// (Merge_n_Align return 0x0060EFF3 -> compose prep 0x0060F1C7), verified
+// against the listing: the rect-fill AddSpan loops (the futur/prior-side
+// preamble blocks) and the no-match branches of the two compare loops.
+// Retargeting these derives compare-vs-build without the flow-redirect
+// detour §5.6 assumed necessary for instrumentation.
+constexpr std::uintptr_t kS5AddSpanA = 0x0060F030;           // call TSpan_List_Manager::AddSpan (rect fill 1)
+constexpr std::uintptr_t kS5AddSpanB = 0x0060F079;           // call TSpan_List_Manager::AddSpan (rect fill 2)
+constexpr std::uintptr_t kS5AddShapeA = 0x0060F108;          // call TSpan_List_Manager::AddShape_Align (loop 1 no-match)
+constexpr std::uintptr_t kS5AddGdiA = 0x0060F11F;            // call RGE_View::Add_GDI_Clip_Mask (loop 1 no-match)
+constexpr std::uintptr_t kS5AddShapeB = 0x0060F1A7;          // call TSpan_List_Manager::AddShape_Align (loop 2 no-match)
+constexpr std::uintptr_t kS5AddGdiB = 0x0060F1B8;            // call RGE_View::Add_GDI_Clip_Mask (loop 2 no-match)
 
 // --- second-round entry hooks: attributing the walk residual ---
 constexpr std::uintptr_t kAddTiming = 0x004257A0;            // RGE_Base_Game::add_to_timing
@@ -281,6 +295,12 @@ enum {
     B_Stage5Region,      // bracket: Merge_n_Align return -> PtrSpanCopy entry
                          // (occlusion compares + master-mask building; both
                          // called once per frame, so the bracket is exact)
+    B_Stage5MaskAdd,     // mask-add share of the stage5 region: the six
+                         // call sites inside the bracket (2x AddSpan rect
+                         // fills, 2x AddShape_Align, 2x Add_GDI_Clip_Mask).
+                         // compare = Stage5Region - Stage5MaskAdd — the
+                         // §5.6 split without the mid-function detour
+                         // (call-site retargets only, existing patch shape)
     B_ObjectOutline,     // TRIBE_Main_View::draw_object_outline — the unmeasured
                          // vfptr stage-2 call: a full second tile walk via
                          // RGE_View::pick(0x28) plus check_placement
@@ -855,55 +875,13 @@ bool __fastcall RT_AlphaBlend(RGE_View* view, void*, TShape* dest, int dest_inde
     return result;
 }
 
-// [P3] compose band split: the band callback runs the ORIGINAL PtrSpanCopy
-// over a disjoint vertical sub-rect of src_rect (the span pointer array is
-// passed through unchanged — the function indexes rows consistently with the
-// rect, so sub-rects partition the work; dest_y shifts with the band). Rows
-// are fully disjoint, both surfaces are stable at this point in the frame
-// (docs §5.3), so the union of band writes is exactly the vanilla write set.
-struct ComposeArgs {
-    TDrawArea* area;
-    TDrawArea* dest;
-    int dest_x;
-    int dest_y;
-    tagRECT rect;
-    unsigned __int8** span_ptrs;
-    int bands;
-};
-
-static void compose_band_fn(void* user, int band)
-{
-    ComposeArgs& a = *static_cast<ComposeArgs*>(user);
-    const int h = a.rect.bottom - a.rect.top;
-    const int base = h / a.bands;
-    const int rem = h % a.bands;
-    const int y0 = band * base + (band < rem ? band : rem);
-    const int y1 = y0 + base + (band < rem ? 1 : 0);
-    tagRECT r = a.rect;
-    r.top += y0;
-    r.bottom = a.rect.top + y1;
-    reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(
-        a.area, a.dest, a.dest_x, a.dest_y + y0, &r, a.span_ptrs);
-}
-
-// gate: pool >= 2 workers (zoom init populated it; 4+ cores per the zoom
-// gating), rect tall enough to amortize the fork-join, env kill-switch
-// EFPATCH_COMPOSE_MT=1 (default OFF: the first live run showed the vanilla
-// PtrSpanCopy does NOT decompose along a vertical rect split — see the
-// decompiled body notes at the band callback; do not enable without
-// re-reading that analysis)
-static int g_composeMtEnv = -1;   // -1 unset, 0 off, 1 on
-
-static bool composeMtEnabled(int rect_h)
-{
-    if (g_composeMtEnv < 0) {
-        char v[8] = {};
-        size_t l = 0;
-        g_composeMtEnv = (!getenv_s(&l, v, sizeof(v), "EFPATCH_COMPOSE_MT") && l > 0)
-            ? (_stricmp(v, "1") == 0 ? 1 : 0) : 0;
-    }
-    return g_composeMtEnv != 0 && bandpool::worker_count() >= 2 && rect_h >= 64;
-}
+// [P3-RETRY] the stage-6 compose: RT_PtrSpanCopy routes to compose::run
+// (the own span-walk copy, bandpool bands over disjoint rows) while P1 MT
+// is active; the vanilla trampoline stays for MT-off frames. The 2026-12-13
+// P3 band split — which called the ORIGINAL per band and broke rendering
+// (TDrawArea::Lock never releases + Bits/Pitch/SetAccessOffsets rebasing) —
+// is gone; the retry never calls the original from a band
+// (docs/rendering-mt-analysis.md §5.3, cheatdll/compose.cpp).
 
 void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest_x, int dest_y,
                                tagRECT* src_rect, unsigned __int8** span_ptrs) {
@@ -914,13 +892,14 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
     // residual at deep zoom (it scales with node count, not tile count)
     if (g_mergeReturn)
         bucket_add(B_Stage5Region, start - g_mergeReturn);
-    const int rect_h = src_rect->bottom - src_rect->top;
-    if (composeMtEnabled(rect_h)) {
-        // [P3] band-split compose (docs §5.3): B = workers + 1, the calling
-        // thread participates via bandpool::run_parallel
-        ComposeArgs args{ area, dest, dest_x, dest_y, *src_rect, span_ptrs,
-                          bandpool::worker_count() + 1 };
-        bandpool::run_parallel({ &compose_band_fn, &args, args.bands });
+    // [COMPOSE-VERIFY] ground truth (the only gate that compares against the
+    // engine): snapshot -> VANILLA compose -> unwind -> own banded copy ->
+    // full-row diff (gb-compose.log). Armed explicitly; off otherwise.
+    if (compose::verify_begin(area, dest, dest_x, dest_y, src_rect, span_ptrs)) {
+        reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+        compose::verify_end(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+    } else if (compose::mt_active()) {
+        compose::run(area, dest, dest_x, dest_y, src_rect, span_ptrs);
     } else {
         reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
     }
@@ -972,6 +951,33 @@ void __fastcall RT_AddShapeAlign(TSpan_List_Manager* mask, void*, unsigned __int
     const std::uint64_t start = QpcNow();
     reinterpret_cast<Fn_AddShapeAlign>(g_tr_addShapeAlign)(mask, shape_base, shape, x, y, mirror);
     bucket_add(B_AddShapeAlign, QpcNow() - start);
+}
+
+// [P4-split] stage5-region mask-add call-site wrappers (see kS5AddSpanA..):
+// all six retargeted sites land here — the bucket is the mask-BUILD share of
+// the bracket; derived compare = B_Stage5Region - B_Stage5MaskAdd.
+// AddShape_Align routes through its entry trampoline so the bracket split
+// and the standalone B_AddShapeAlign row never double-count (AddSpan and
+// Add_GDI_Clip_Mask have no entry hooks — plain idb-pointer calls). The
+// rect-fill loops run per line, so their ~60 ns/call QPC pair can add up on
+// tall fills; read the avg column with that in mind.
+void __fastcall RT_S5AddSpan(TSpan_List_Manager* mask, void*, int left_px, int right_px, int line) {
+    const std::uint64_t start = QpcNow();
+    TSpan_List_Manager__AddSpan(mask, left_px, right_px, line);
+    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
+}
+
+void __fastcall RT_S5AddShape(TSpan_List_Manager* mask, void*, unsigned __int8* shape_base,
+                              Shape_Info* shape, int x, int y, int mirror) {
+    const std::uint64_t start = QpcNow();
+    reinterpret_cast<Fn_AddShapeAlign>(g_tr_addShapeAlign)(mask, shape_base, shape, x, y, mirror);
+    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
+}
+
+void __fastcall RT_S5AddGdi(RGE_View* view, void*, DClipInfo_Node* sdi, TSpan_List_Manager* clip_mask) {
+    const std::uint64_t start = QpcNow();
+    RGE_View__Add_GDI_Clip_Mask(view, sdi, clip_mask);
+    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
 }
 
 void __fastcall RT_AddMiniList(TSpan_List_Manager* mask, void*, VSpanMiniList* list, int x, int y) {
@@ -1188,6 +1194,7 @@ const StageLine kStageLines[] = {
     { B_UpdateDispSel,   "      disp sel    " },
     { B_TileMaskNum,     "      tile masks  " },
     { B_Stage5Region,    "      stage5 reg  " },
+    { B_Stage5MaskAdd,   "      s5 maskadd " },
     { B_ObjectOutline,   "      obj outline " },
     { B_MultiOutline,    "      multi outl  " },
     { B_PickWalk,        "      pick walk   " },
@@ -1247,13 +1254,20 @@ void Report() {
     const std::uint64_t tile_residual = sub(cyc(B_DrawTile),
         cyc(B_TerrainShape) + cyc(B_AlphaBlend) + cyc(B_NonAlphaBlend) + cyc(B_CacheTile));
     const std::uint64_t blit_other = sub(cyc(B_ShapeDrawBlit), cyc(B_TerrainShape));
+    // [P4-split] stage5 compare share: the bracket minus its mask-add call
+    // sites — the §5.6 compare-vs-build split (confirm at 0.5x; the
+    // duplicate-tick hypothesis predicts the compare share collapses in MT
+    // windows relative to SEQ)
+    const std::uint64_t s5_compare = sub(cyc(B_Stage5Region), cyc(B_Stage5MaskAdd));
 
     char line3[224]{};
     std::snprintf(line3, sizeof(line3),
                   "[RT]   derived: frame-residual %.3f (present/setup/misc), lock %.3f, "
-                  "walk %.3f, tile %.3f, shp-blit-other %.3f ms\r\n",
+                  "walk %.3f, tile %.3f, shp-blit-other %.3f, "
+                  "s5 compare %.3f / maskadd %.3f ms\r\n",
                   frame_residual * ms_per, lock_residual * ms_per, walk_residual * ms_per,
-                  tile_residual * ms_per, blit_other * ms_per);
+                  tile_residual * ms_per, blit_other * ms_per,
+                  s5_compare * ms_per, cyc(B_Stage5MaskAdd) * ms_per);
     Log(line3);
 
     // Tile cache churn: creations/frame against recompositions/frame —
@@ -1430,9 +1444,17 @@ bool installHooks() {
     setHookCall((void*)kPick1Site, RT_Pick1);
     setHookCall((void*)kPickTouchedSite, RT_PickTouched);
 
+    // [P4-split] the six stage5 mask-add sites (see kS5AddSpanA..)
+    setHookCall((void*)kS5AddSpanA, RT_S5AddSpan);
+    setHookCall((void*)kS5AddSpanB, RT_S5AddSpan);
+    setHookCall((void*)kS5AddShapeA, RT_S5AddShape);
+    setHookCall((void*)kS5AddGdiA, RT_S5AddGdi);
+    setHookCall((void*)kS5AddShapeB, RT_S5AddShape);
+    setHookCall((void*)kS5AddGdiB, RT_S5AddGdi);
+
     char line[160]{};
     std::snprintf(line, sizeof(line),
-                  "[RT] instrumentation installed: %d/%d entry trampolines, 9 call sites\r\n",
+                  "[RT] instrumentation installed: %d/%d entry trampolines, 15 call sites\r\n",
                   installed, kHookEntryCount);
     Log(line);
     return installed == kHookEntryCount;

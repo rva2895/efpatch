@@ -385,6 +385,46 @@ high zoom. Parallel gain at ~5 workers: compose → ~0.3–0.5 ms.
 **Risk:** very low. **Gain:** proportional to masked pixel area; on 1024-wide
 viewports with many sprites (large mask) this is several ms ST.
 
+**IMPLEMENTED (2026-12-14) - `cheatdll/compose.cpp` + `compose.h`.** What
+landed, plus the two transcription facts the listing added to the design:
+
+* The engine call site (0x0060F22D..0x0060F24D) passes `src_rect =
+  &save_area1->ClipRect` (embedded in the source area at +0x28),
+  `SpanListPtrs = Master_Clip_Mask->Line_Head_Ptrs` (mask +0x3C), dest_x /
+  dest_y from the vft scroll-shifted frame fields ([ebp+90h]/[ebp+94h],
+  shifted by the float-scroll delta around the call), `this` = save_area1
+  ([ebp+344h]), dest = render_area ([ebp+20h]). The wrapper sees all of it
+  in its arguments - no view-field reads needed.
+* The compose uses the two areas' **CurDisplayOffsets** row tables
+  (+0xC0), NOT Bits/Pitch; the span chain is indexed by the SOURCE row and
+  both rows advance in lockstep. Copy length per span = EndPx - StartPx + 1
+  (inclusive end, `inc ecx`); rows = bottom - top + 1 (inclusive bottom),
+  pre-clipped to dest->Height - dest_y.
+* The vanilla `TDrawArea::Lock(dest)` guard (only when
+  DrawSystem->DrawType == 2) is skipped: draw_view mode 0xA locks
+  render_area across view_function_terrain (0x0060C001..0x0060C054,
+  verified), the copy reads neither Bits nor Pitch, and a nested Lock is a
+  no-op (Bits already set) - skipping it is behavior-equal AND removes the
+  per-band engine-call hazard for good.
+* Routing: RT_PtrSpanCopy calls `compose::run` (capture on the render
+  thread, bandpool bands over disjoint row ranges, B = workers + 1, tiny
+  rects single-band) while `spritereplay::mt_ready()` is true (P1 MT
+  active, [P1-AUTO]-phase aware); the vanilla trampoline stays for MT-off
+  frames. Kill switch `EFPATCH_COMPOSE_MT=0` / chat `/compose off` (the
+  old P3 env semantics - opt-in - are retired with the P3 code).
+* [COMPOSE-VERIFY] gate in place (GDIV pattern, `compose::verify_begin` /
+  `verify_end` around the vanilla call in RT_PtrSpanCopy): snapshot the
+  touched render_area rows -> run the VANILLA compose -> save result ->
+  unwind -> run the OWN banded copy (the production path, so band math is
+  validated in the same gate) -> full-row diff (catches transcription
+  errors, band-math errors, and unmasked overwrites). Arms via
+  `EFPATCH_COMPOSE_VERIFY=1` or chat `/compose verify` (120 composes per
+  arm), logs to gb-compose.log. Validation order: (a) COMPOSE-VERIFY at
+  1x and 0.5x; (b) the regular frame A/B on top; (c) visual + perf at
+  1x and 0.5x.
+* Expected: compose 1.45 → ~0.3-0.5 ms at 0.5x with ~5 workers; 1x win
+  smaller (~0.1-0.15 ms).
+
 ### 5.4 Considered and rejected (with reasons)
 
 | Candidate | Verdict |
@@ -464,12 +504,28 @@ counters (compare vs build) inside the stub to confirm the duplicate-
 tick hypothesis.
 
 **Verdict (2026-12-13): DEFER.** In MT frames the parallelizable share
-is only ~0.15 ms — the detour risk outweighs the gain for now.
+is only ~0.15 ms - the detour risk outweighs the gain for now.
 Re-evaluate if (a) live heavy-scene play shows `stage5 reg` growing well
 past 1 ms (the compares scale with node count; demos under-represent
 late-game node churn), or (b) the present-cap limitation is lifted,
 making draw-time reductions convert to fps directly. Until then the
 region stays vanilla; this section is the recorded design.
+
+**SPLIT COUNTERS INSTRUMENTED (2026-12-14, no detour needed):** the
+"ANY stage5 work requires a mid-function detour" premise was too strong
+for MEASUREMENT - the mask-add share has six ordinary call sites inside
+the bracket, all retargetable with the existing setHookCall shape
+(AddSpan rect fills 0x0060F030/0x0060F079, AddShape_Align
+0x0060F108/0x0060F1A7, Add_GDI_Clip_Mask 0x0060F11F/0x0060F1B8).
+rendertiming now wraps all six into `B_Stage5MaskAdd` (AddShape_Align
+routed through its trampoline so B_AddShapeAlign never double-counts)
+and the report derives **s5 compare = stage5 reg - s5 maskadd** per
+window - the compare-vs-build split the duplicate-tick hypothesis needs,
+readable per phase in the [P1-AUTO] analyzer. The 0.5x estimate above
+(compare ~0.8 / mask-add ~2.5 ms, derived from the span-shape row alone)
+gets its exact counterpart once a 0.5x session runs with the new build.
+The flow-redirect detour stays a prerequisite ONLY for the actual
+parallelization (compare instrumentation no longer needs it).
 
 ## 6. Roadmap
 
@@ -1591,8 +1647,34 @@ Results (Dec 2026 sweep, post fog-family transcription):
   0.5x); 1x scroll + 0.5x scroll measurements recorded above (P2 terrain
   data, stage5 trigger CROSSED at 0.5x with the split inverted — mask
   adds dominate, see §5.6); span shape + compose explained and ranked as
-  the largest remaining cluster (~3.9 ms at 0.5x MT windows) — next
+  the largest remaining cluster (~3.9 ms at 0.5x MT windows) - next
   session: the compose re-implementation (§5.3 retry design).
+  **SESSION RECORD (2026-12-14, compose retry):** [P3-RETRY] implemented
+  per §5.3 as designed - `cheatdll/compose.cpp/.h`; the transcription is
+  instruction-exact against the listing with two facts the design had not
+  pinned down: (1) src_rect at the compose call site is
+  `&save_area1->ClipRect` (+0x28) and the span chains are indexed by the
+  SOURCE row (lockstep rows), (2) the row bases come from the two areas'
+  CurDisplayOffsets (+0xC0) - Bits/Pitch are never read, which makes the
+  "capture geometry once" step argument-only (no view reads) and the
+  vanilla Lock guard provably skippable (draw_view 0xA holds the render
+  lock across vft, 0x0060C001; nested Lock is a Bits-already-set no-op).
+  Routing: RT_PtrSpanCopy -> compose::run under spritereplay::mt_ready()
+  (so [P1-AUTO] phases pick vanilla/MT compose automatically); the old
+  P3 EFPATCH_COMPOSE_MT opt-in code removed, the env name reused as the
+  kill switch (=0 forces vanilla). [COMPOSE-VERIFY] gate added (GDIV
+  pattern, env EFPATCH_COMPOSE_VERIFY=1 or /compose verify, 120 arms,
+  gb-compose.log): snapshot -> vanilla compose -> unwind -> own BANDED
+  copy -> full-row diff, so one gate covers transcription + band math +
+  unmasked-overwrite; run it at 1x and 0.5x before trusting MT frames,
+  then the regular frame A/B on top. [P4-SPLIT] the §5.6 stage5
+  compare-vs-maskadd counters landed WITHOUT the flow-redirect detour:
+  the region's six mask-add call sites (2x AddSpan fills, 2x
+  AddShape_Align, 2x Add_GDI_Clip_Mask) are setHookCall retargets into
+  B_Stage5MaskAdd; the report derives "s5 compare = stage5 reg - s5
+  maskadd" (see §5.6 note). Gates run this session: build green
+  (Release|Win32); [COMPOSE-VERIFY], frame A/B and the 1x/0.5x visual +
+  perf runs are the next live-session steps (procedure in §5.3).
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
@@ -1733,6 +1815,10 @@ workers must always run guarded.
 | `RGE_View::Update_Render_Pointers` | 0x0060F550 |
 | `RGE_View::get_tile_mask_num` | 0x0060FCC0 |
 | `TDrawArea::PtrSpanCopy` / `OverlayMemCopy` | 0x004738F0 / 0x00473A40 |
+| compose call site (vft; src_rect = &save_area1->ClipRect) | 0x0060F22D..0x0060F24D |
+| draw_view render lock window (mode 0xA holds it across vft) | 0x0060C001..0x0060C054 |
+| stage5 bracket (Merge_n_Align return -> compose prep) | 0x0060EFF3..0x0060F1C7 |
+| stage5 mask-add sites (AddSpan / AddShape_Align / Add_GDI_Clip_Mask) | 0x0060F030 / 0x0060F079 / 0x0060F108 / 0x0060F11F / 0x0060F1A7 / 0x0060F1B8 |
 | `TShape::shape_draw` / `shape_mirror` | 0x005430C0 / 0x00543270 |
 | `RGE_Sprite::do_draw` / `draw` | 0x0054A3A0 / 0x0054A5C0 |
 | `RGE_Map::OL_Draw` / `GetCachedDynamicTile` / `Init_Dynamic_Tile_Cache` | 0x00496E80 / 0x004973E0 / 0x004970F0 |

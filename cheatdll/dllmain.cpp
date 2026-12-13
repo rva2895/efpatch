@@ -154,6 +154,7 @@
 #include "rendertiming.h"
 #include "slpblit.h"
 #include "spritereplay.h"
+#include "compose.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -388,6 +389,7 @@ void setHooksCC()
     initializeRenderTiming(GetModuleHandleW(DLL_NAME));
     slpblit::initializeSlpBlit(GetModuleHandleW(DLL_NAME));
     spritereplay::initializeSpritereplay(GetModuleHandleW(DLL_NAME));
+    compose::initializeCompose(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }

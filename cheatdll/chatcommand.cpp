@@ -3,6 +3,7 @@
 #include "worlddump.h"
 #include "slpblit.h"
 #include "spritereplay.h"
+#include "compose.h"
 //#include "functionlist.h"
 
 extern unsigned int fog_param_a1;
@@ -724,6 +725,43 @@ bool check_chat_command(const char* str)
                  (int)slpblit::ab_last_mismatch_row(),
                  (int)slpblit::ab_last_mismatch_col());
             chat("usage: /slpblit asm|ctx|ab|refab|guard|impl ref|impl opt|stats");
+        }
+        return true;
+    }
+    else if (strstr(str, "/compose") == str)
+    {
+        // [P3-RETRY] stage-6 compose: /compose [on|off|verify|stats]
+        char arg[16] = {};
+        const char* sp = str + strlen("/compose");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
+        {
+            compose::set_mt(true);
+            chat("compose MT: on (own span-walk copy whenever P1 MT is active)");
+        }
+        else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
+        {
+            compose::set_mt(false);
+            chat("compose MT: off (vanilla PtrSpanCopy even in P1 MT frames)");
+        }
+        else if (!_stricmp(arg, "verify"))
+        {
+            compose::arm_verify(!compose::verify_armed());
+            chat("compose verify: %s (next 120 composes: vanilla vs own span-walk "
+                 "full-row diff, watches gb-compose.log; works with /p1 on or off)",
+                 compose::verify_armed() ? "armed" : "off");
+        }
+        else if (!_stricmp(arg, "stats"))
+        {
+            char buf[192];
+            compose::write_stats(buf, sizeof(buf));
+            chat("%s", buf);
+        }
+        else
+        {
+            chat("usage: /compose on|off|verify|stats");
         }
         return true;
     }
