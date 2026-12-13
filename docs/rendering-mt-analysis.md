@@ -1259,6 +1259,23 @@ Results (Dec 2026 sweep, post fog-family transcription):
   type N` lines = transcription bugs, zero lines = ground truth. The A/B
   scratch replay includes the GDI entries (via the same transcription), so
   the frame diff covers all three kinds.
+  Validation results: GDIV 300 nodes / 0 px-diffs (transcription
+  ground-truthed); same-impl A/B ~2200 frames 0 diffs; cross ref/opt 0.
+  **FIRST PERF COMPARISON (2026-12-13 ~20:26, light scene ~150 fps):
+  sequential frame avg 3.03 ms → MT 2.08 ms (−31%)** in interleaved-phase
+  runs. The scene's spec sub-pass fires ~5400 calls/frame (~600 sprites,
+  ~560 GDI): sequential spec 0.96 ms/frame (0.16 µs/call dispatch) → MT
+  0.34 ms/frame (0.06 µs/call journal); `stage8 MT` (band replay of ~11.5K
+  journaled entries, workers+1 bands) ≈ 0.29 ms/frame. FINDING: the
+  MT-mode spec row is VOLUME-dominated (the sub-pass loops over the
+  occluded list), and its 0.06 µs/call was ~2/3 clock-read overhead — the
+  QPC pair (~40–60 ns) cost more than the journal itself (~30 ns), i.e.
+  the instrumentation burned ~0.3 ms/frame at this volume. Fix:
+  `RT_Stage8Special` now times a 1-in-16 sample and weights it ×16 into
+  the bucket (avg column honest, max column 16x-quantized;
+  sequential-mode timing stays exact-per-call). Expect the MT frame
+  ≈ 1.8 ms in the same scene after the fix — re-measure with the same
+  interleaved-phase protocol.
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)

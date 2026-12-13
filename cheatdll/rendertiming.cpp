@@ -589,15 +589,41 @@ int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
 
 int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
                              int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
     // [P1] spec sub-pass draws are journaled INTO THE BAND WALK (they are
     // level-ordered content — deferring them put selection rings on top of
-    // occluding units); the bucket carries the journal cost in MT mode
+    // occluding units). The site fires thousands of times per frame in busy
+    // scenes (the sub-pass loops over the occluded list), so a QPC pair per
+    // call costs more than the journal itself (~30 ns measured vs ~60 ns of
+    // clock reads). In journal mode, time a 1-in-16 sample and weight it
+    // into the bucket: the avg column stays comparable, the max column
+    // becomes 16x-quantized. Sequential mode keeps exact per-call timing.
+    static unsigned int journal_seq = 0;   // render thread only
+    const bool sample = (++journal_seq & 15u) == 0u;
+    if (sample) {
+        const std::uint64_t jstart = QpcNow();
+        const bool journaled = spritereplay::journal_special(slp, x, y, width, height,
+                                                             data_offset, outline_offset, fog);
+        const std::uint64_t jcost = QpcNow() - jstart;
+        if (journaled) {
+            // 16x the sampled journal cost ≈ the unsampled calls' share; the
+            // clock-read latency rides in both paths, so the avg stays honest
+            bucket_add(B_Stage8Special, jcost * 16u);
+            return 0;
+        }
+        // sequential: the journal attempt is tiny and the dispatch is the
+        // real cost — time both exactly
+        const std::uint64_t start = QpcNow();
+        const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height,
+                                                               data_offset, outline_offset, fog);
+        bucket_add(B_Stage8Special, jcost + (QpcNow() - start));
+        return result;
+    }
     if (spritereplay::journal_special(slp, x, y, width, height,
                                       data_offset, outline_offset, fog)) {
-        bucket_add(B_Stage8Special, QpcNow() - start);
+        bucket_add(B_Stage8Special, 0);   // count the call; cost rides in the weighted sample
         return 0;
     }
+    const std::uint64_t start = QpcNow();
     const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     bucket_add(B_Stage8Special, QpcNow() - start);
     return result;
