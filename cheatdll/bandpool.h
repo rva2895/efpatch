@@ -23,11 +23,22 @@
 
 namespace bandpool {
 
+constexpr int kMaxWorkers = 8;   // pool cap (kHookEntries-era zoom limit)
+
 struct Job {
     void (*band_fn)(void* user, int band);   // disjoint work for one band
     void* user;                              // per-frame shared context
     int bands;                               // band count (>= 1)
 };
+
+// Pool-worker identity for the instrumented paths. Returns the calling
+// thread's worker slot (0..count-1) inside a pool worker thread, -1 on the
+// main thread and every foreign thread. Timing accumulators keyed by this
+// slot (rendertiming buckets, slpblit path timing) stay race-free when band
+// workers execute instrumented code: each worker writes its own row, and the
+// consumer merges the rows at report time (all workers are parked between
+// frames by the join barrier, so the merge on the render thread is safe).
+int this_thread_slot();
 
 // Spawns the persistent worker pool once (idempotent). target = desired
 // worker count; capped internally. Returns the number of workers running

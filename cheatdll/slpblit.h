@@ -123,6 +123,15 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
 int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int height,
                                        int data_offset, int outline_offset, int fog);
 
+// Visible-row span of a draw under the ctx's clip: [*y0, *y1), using the
+// exact PlanRows semantics including the y:=0 top-clamp quirk (a draw
+// starting above Min_Line repositions to row 0 with its header tables
+// skipped). *y1 <= *y0 means the draw paints nothing. This is the span the
+// P1 band workers test for node-level skipping (the Min_Line/Max_Line
+// band-clip mechanism is dead — docs §7.6.1 P1-VERIFY); it lives here so the
+// quirk logic exists in exactly one place.
+void draw_row_span(const BlitContext& ctx, int y, int height, int* y0, int* y1);
+
 void set_mode(int mode);
 int get_mode();
 

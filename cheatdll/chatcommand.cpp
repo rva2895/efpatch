@@ -2,6 +2,7 @@
 #include "chatcommand.h"
 #include "worlddump.h"
 #include "slpblit.h"
+#include "spritereplay.h"
 //#include "functionlist.h"
 
 extern unsigned int fog_param_a1;
@@ -723,6 +724,70 @@ bool check_chat_command(const char* str)
                  (int)slpblit::ab_last_mismatch_row(),
                  (int)slpblit::ab_last_mismatch_col());
             chat("usage: /slpblit asm|ctx|ab|refab|guard|impl ref|impl opt|stats");
+        }
+        return true;
+    }
+    else if (strstr(str, "/p1") == str)
+    {
+        // [P1] stage-8 band replay: /p1 [on|off|ab|ab0|ab1|ab2|stats]
+        char arg[16] = {};
+        const char* sp = str + strlen("/p1");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
+        {
+            spritereplay::set_enabled(true);
+            chat("P1 stage8 replay: armed (gate: slpblit ctx + pool >= 2 workers; "
+                 "switch slpblit to ctx first)");
+        }
+        else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
+        {
+            spritereplay::set_enabled(false);
+            chat("P1 stage8 replay: off (vanilla sequential dispatch)");
+        }
+        else if (!_stricmp(arg, "ab"))
+        {
+            spritereplay::set_ab_mode(spritereplay::ab_mode() ? 0 : 1);
+            chat("P1 frame A/B: %s (watches gb-p1replay.log; inflates the stage8 MT bucket)",
+                 spritereplay::ab_mode() == 1 ? "same-impl diff" :
+                 spritereplay::ab_mode() == 2 ? "cross ref/opt diff" : "off");
+        }
+        else if (!_stricmp(arg, "ab2") || !_stricmp(arg, "cross"))
+        {
+            spritereplay::set_ab_mode(2);
+            chat("P1 frame A/B: cross ref/opt (sequential=ref vs bands=opt, frame-level refab)");
+        }
+        else if (!_stricmp(arg, "ab1") || !_stricmp(arg, "same"))
+        {
+            spritereplay::set_ab_mode(1);
+            chat("P1 frame A/B: same-impl (band math validation)");
+        }
+        else if (!_stricmp(arg, "ab0") || !_stricmp(arg, "aboff"))
+        {
+            spritereplay::set_ab_mode(0);
+            chat("P1 frame A/B: off");
+        }
+        else if (!_stricmp(arg, "stats"))
+        {
+            static char stats[1024];
+            const int n = spritereplay::write_stats(stats, sizeof(stats));
+            char* line = stats;
+            for (int i = 0; i <= n; ++i)
+            {
+                const char c = stats[i];
+                if (c != '\n' && c != '\0') continue;
+                stats[i] = '\0';
+                if (*line) chat("%s", line);
+                line = stats + i + 1;
+                if (c == '\0') break;
+            }
+        }
+        else
+        {
+            chat("usage: /p1 on|off|ab|ab1|ab2|ab0|stats");
+            chat("on = band-split stage-8 replay (ctx mode only), ab = per-frame "
+                 "sequential-vs-bands diff (gb-p1replay.log)");
         }
         return true;
     }

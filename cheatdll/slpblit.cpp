@@ -227,8 +227,12 @@ uint64_t g_abMismatches = 0;
 int g_abLastRow = -1;
 int g_abLastCol = -1;
 int g_abDumps = 0;            // cap on before/asm/ctx tile dumps
-uint64_t g_drawCalls = 0;     // periodic report ticker
+uint64_t g_drawCalls = 0;     // periodic report ticker (render thread)
 uint64_t g_specCalls = 0;
+// worker-side counters of the same tickers (rendertiming-style per-slot rows;
+// merged by the report on the render thread)
+uint64_t g_slotDrawCalls[bandpool::kMaxWorkers] = {};
+uint64_t g_slotSpecCalls[bandpool::kMaxWorkers] = {};
 
 uint64_t g_refabCalls = 0;
 uint64_t g_refabMismatches = 0;
@@ -305,6 +309,33 @@ struct TimeAcc {
     std::uint64_t max_counts = 0;
 };
 TimeAcc g_time[T_SLOTS];
+
+// Per-pool-worker timing rows (see bandpool::this_thread_slot). Band workers
+// that route through the dispatchers accumulate into their own row; the
+// consumer (write_stats, render thread — every worker is parked behind the
+// frame's join barrier at that point) merges the rows into g_time. Without
+// this, the first MT path that dispatches from a worker races the plain
+// uint64 accumulators (torn 64-bit RMWs on a 32-bit process included).
+TimeAcc g_slotTime[bandpool::kMaxWorkers][T_SLOTS];
+
+TimeAcc& time_acc(const int which) {
+    const int slot = bandpool::this_thread_slot();
+    return slot >= 0 ? g_slotTime[slot][which] : g_time[which];
+}
+
+void merge_slot_time() {
+    for (int s = 0; s < bandpool::kMaxWorkers; ++s) {
+        for (int i = 0; i < T_SLOTS; ++i) {
+            TimeAcc& w = g_slotTime[s][i];
+            if (!w.calls) continue;
+            TimeAcc& d = g_time[i];
+            d.counts += w.counts;
+            d.calls += w.calls;
+            if (w.max_counts > d.max_counts) d.max_counts = w.max_counts;
+            w = TimeAcc{};
+        }
+    }
+}
 
 // opt/ref ratio ring: ratio * 64, saturating (64 = 1.00x). 4096 samples ≈
 // the last ~4096 refab calls; median/p95 computed on demand.
@@ -1541,6 +1572,12 @@ void BlitContext::clear() {
     memset(this, 0, sizeof(*this));
 }
 
+void draw_row_span(const BlitContext& ctx, int y, int height, int* y0, int* y1) {
+    const Prologue p = PlanRows(y, height, ctx);
+    *y0 = p.y;
+    *y1 = p.y + p.h;      // exclusive; *y1 <= *y0 = paints nothing
+}
+
 void SnapshotGlobals(BlitContext& c) {
     c.Buffer_Line_Ptrs = *reinterpret_cast<uint8_t***>(kGBufferLinePtrs);
     c.Span_List_Head_Ptrs = *reinterpret_cast<VSpan_Node***>(kGSpanHead);
@@ -2405,10 +2442,15 @@ void MaybePeriodicReport() {
                  static_cast<unsigned long long>(g_refabMismatches),
                  g_refabLastRow, g_refabLastCol, g_impl ? "opt" : "ref");
     } else {
+        uint64_t draws = g_drawCalls, specs = g_specCalls;
+        for (int s = 0; s < bandpool::kMaxWorkers; ++s) {
+            draws += g_slotDrawCalls[s];
+            specs += g_slotSpecCalls[s];
+        }
         snprintf(line, sizeof(line), "[SLP] mode %d impl %d: %llu draws, %llu spec draws\r\n",
                  static_cast<int>(g_mode), g_impl,
-                 static_cast<unsigned long long>(g_drawCalls),
-                 static_cast<unsigned long long>(g_specCalls));
+                 static_cast<unsigned long long>(draws),
+                 static_cast<unsigned long long>(specs));
     }
     Log(line);
 }
@@ -2417,8 +2459,11 @@ void MaybePeriodicReport() {
 
 int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
                                 int data_offset, int outline_offset, int fog) {
-    ++g_drawCalls;
-    MaybePeriodicReport();
+    {
+        const int slot = bandpool::this_thread_slot();
+        if (slot >= 0) ++g_slotDrawCalls[slot];
+        else { ++g_drawCalls; MaybePeriodicReport(); }
+    }
     // [P1-VERIFY] per-draw band-replay verification: pre-snapshot, run the
     // vanilla path, then verify the ctx full-draw replay AND per-band clipped
     // replays against the vanilla result. The frame stays vanilla; the band
@@ -2469,7 +2514,7 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
         const int r = g_impl ? CtxDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
                              : CtxDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
         const std::uint64_t t1 = QpcNow();
-        TimeAcc& a = g_time[g_impl ? T_CTXOPT : T_CTXREF];
+        TimeAcc& a = time_acc(g_impl ? T_CTXOPT : T_CTXREF);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
         return r;
@@ -2484,8 +2529,9 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
         const std::uint64_t t0 = QpcNow();
         const int r = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
         const std::uint64_t t1 = QpcNow();
-        g_time[T_ASM].counts += t1 - t0; ++g_time[T_ASM].calls;
-        if (t1 - t0 > g_time[T_ASM].max_counts) g_time[T_ASM].max_counts = t1 - t0;
+        TimeAcc& a = time_acc(T_ASM);
+        a.counts += t1 - t0; ++a.calls;
+        if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
         return r;
     }
     }
@@ -2493,7 +2539,11 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
 
 int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int height,
                                        int data_offset, int outline_offset, int fog) {
-    ++g_specCalls;
+    {
+        const int slot = bandpool::this_thread_slot();
+        if (slot >= 0) ++g_slotSpecCalls[slot];
+        else ++g_specCalls;
+    }
     switch (g_mode) {
     case BLIT_MODE_CTX: {
         const std::uint64_t t0 = QpcNow();
@@ -2502,7 +2552,7 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
         const int r = g_impl ? CtxSpecialDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
                              : CtxSpecialDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
         const std::uint64_t t1 = QpcNow();
-        TimeAcc& a = g_time[g_impl ? T_CTXOPT : T_CTXREF];
+        TimeAcc& a = time_acc(g_impl ? T_CTXOPT : T_CTXREF);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
         return r;
@@ -2518,8 +2568,9 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
         const int r = asmspecial_draw_sprite(slp, x, y, width, height, data_offset,
                                              outline_offset, fog);
         const std::uint64_t t1 = QpcNow();
-        g_time[T_ASM].counts += t1 - t0; ++g_time[T_ASM].calls;
-        if (t1 - t0 > g_time[T_ASM].max_counts) g_time[T_ASM].max_counts = t1 - t0;
+        TimeAcc& a = time_acc(T_ASM);
+        a.counts += t1 - t0; ++a.calls;
+        if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
         return r;
     }
     }
@@ -2541,6 +2592,9 @@ uint64_t refab_mismatches() { return g_refabMismatches; }
 
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
+    // merge the pool-worker timing rows first (chat commands run on the render
+    // thread between frames — every worker is parked behind the join barrier)
+    merge_slot_time();
     int off = 0;
     auto app = [&](const char* fmt, ...) {
         if (off >= cap - 1) return;

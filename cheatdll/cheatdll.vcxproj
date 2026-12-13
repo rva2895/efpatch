@@ -409,6 +409,7 @@
     <ClInclude Include="rendertiming.h" />
     <ClInclude Include="bandpool.h" />
     <ClInclude Include="slpblit.h" />
+    <ClInclude Include="spritereplay.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="advcheat.cpp" />
@@ -623,6 +624,7 @@
     <ClCompile Include="rendertiming.cpp" />
     <ClCompile Include="bandpool.cpp" />
     <ClCompile Include="slpblit.cpp" />
+    <ClCompile Include="spritereplay.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="res.rc" />

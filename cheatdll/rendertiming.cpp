@@ -47,6 +47,7 @@
 #include "rendertiming.h"
 #include "bandpool.h"
 #include "slpblit.h"
+#include "spritereplay.h"
 
 namespace {
 
@@ -83,6 +84,10 @@ constexpr std::uintptr_t kStage4FogSite = 0x0060EBDD;        // call ASMDraw_Spr
 constexpr std::uintptr_t kStage8SpriteSite = 0x0060F3AF;     // call ASMDraw_Sprite (levels 6-40 replay)
 constexpr std::uintptr_t kStage8SpecialSite = 0x0060F4B3;    // call ASMSpecialDraw_Sprite (occluded replay)
 constexpr std::uintptr_t kStage8GdiSite = 0x0060F4E7;        // call RGE_View::Draw_GDI_Object
+constexpr std::uintptr_t kStage8UnlockSite = 0x0060F515;     // call TDrawArea::Unlock (vft tail —
+                                                             // the [P1] band-join point: the
+                                                             // stage-8 loop is complete and the
+                                                             // frame is still render-locked)
 constexpr std::uintptr_t kPickTileSite = 0x0060ECA8;         // call RGE_View::Pick_Tile
 constexpr std::uintptr_t kPick1Site = 0x0060ED72;            // call RGE_Main_View::pick1
 constexpr std::uintptr_t kPickTouchedSite = 0x0060EDC4;      // call RGE_View::pick_touched_object
@@ -261,6 +266,10 @@ enum {
     B_Stage8Sprite,      // levels 6-40 replay
     B_Stage8Special,     // occluded-unit replay
     B_Stage8Gdi,
+    B_Stage8Mt,          // [P1] band replay + main-list replay at the vft tail
+                         // Unlock join (only while a capture joined; the A/B
+                         // diff runs inside this window and inflates it —
+                         // read timings with AB off)
     B_PickTile,
     B_Pick1,
     B_PickTouched,
@@ -291,8 +300,18 @@ enum {
 constexpr int kTimingCategories = 32;
 Bucket g_engineTiming[kTimingCategories];   // cycles = engine milliseconds
 
-Bucket g_buckets[B_COUNT];     // per report window
-Bucket g_totals[B_COUNT];      // lifetime accumulators
+Bucket g_buckets[B_COUNT];     // per report window (render thread)
+Bucket g_totals[B_COUNT];      // lifetime accumulators (render thread)
+
+// Per-pool-worker rows for bucket_add (bandpool::this_thread_slot): any band
+// worker that executes a wrapped site accumulates into its own row. The
+// render thread merges the rows at the report tick — safe because every pool
+// worker is parked behind the frame's join barrier between frames, so no
+// worker is mid-add at merge time. Without this, the first MT path that
+// touches a hooked site races plain uint64 accumulators (torn 64-bit RMWs on
+// a 32-bit process included).
+Bucket g_slotBuckets[bandpool::kMaxWorkers][B_COUNT];
+Bucket g_slotTotals[bandpool::kMaxWorkers][B_COUNT];
 
 std::uint32_t g_frames = 0;            // frames in the current window
 std::uint64_t g_frameCycles = 0;       // sum of per-frame draw times in the window
@@ -313,6 +332,20 @@ std::uint64_t QpcNow() {
 }
 
 void bucket_add(int b, std::uint64_t cycles) {
+    const int slot = bandpool::this_thread_slot();
+    if (slot >= 0) {
+        Bucket& bucket = g_slotBuckets[slot][b];
+        Bucket& total = g_slotTotals[slot][b];
+        bucket.cycles += cycles;
+        ++bucket.calls;
+        if (cycles > bucket.max_cycles)
+            bucket.max_cycles = cycles;
+        total.cycles += cycles;
+        ++total.calls;
+        if (cycles > total.max_cycles)
+            total.max_cycles = cycles;
+        return;
+    }
     Bucket& bucket = g_buckets[b];
     Bucket& total = g_totals[b];
     bucket.cycles += cycles;
@@ -323,6 +356,26 @@ void bucket_add(int b, std::uint64_t cycles) {
     ++total.calls;
     if (cycles > total.max_cycles)
         total.max_cycles = cycles;
+}
+
+// Merge the per-worker rows into the report/lifetime accumulators and zero
+// them. Render thread only (called from TickReport; all workers parked).
+void mergeWorkerSlots() {
+    for (int s = 0; s < bandpool::kMaxWorkers; ++s) {
+        for (int b = 0; b < B_COUNT; ++b) {
+            Bucket& w = g_slotBuckets[s][b];
+            if (!w.calls) continue;
+            Bucket& d = g_buckets[b];
+            d.cycles += w.cycles;
+            d.calls += w.calls;
+            if (w.max_cycles > d.max_cycles) d.max_cycles = w.max_cycles;
+            Bucket& t = g_totals[b];
+            t.cycles += w.cycles;
+            t.calls += w.calls;
+            if (w.max_cycles > t.max_cycles) t.max_cycles = w.max_cycles;
+            w = Bucket{};
+        }
+    }
 }
 
 char g_logPath[MAX_PATH]{};
@@ -519,6 +572,13 @@ int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
 
 int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
                             int data_offset, int outline_offset, int fog) {
+    // [P1] while a capture is armed the draw is journaled (frozen blitter
+    // state + args + visible row span) and the band workers replay it at the
+    // vft tail Unlock join; the bucket then carries the journal cost (the
+    // replay shows up in B_Stage8Mt — before/after = this bucket vs MT mode)
+    if (spritereplay::journal_sprite(slp, x, y, width, height,
+                                     data_offset, outline_offset, fog))
+        return 0;
     const std::uint64_t start = QpcNow();
     const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     bucket_add(B_Stage8Sprite, QpcNow() - start);
@@ -527,6 +587,11 @@ int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
 
 int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
                              int data_offset, int outline_offset, int fog) {
+    // [P1] spec sub-pass draws defer to the main-list replay after the band
+    // join (docs §5.1 placement; journaled with the state set for this node)
+    if (spritereplay::journal_special(slp, x, y, width, height,
+                                      data_offset, outline_offset, fog))
+        return 0;
     const std::uint64_t start = QpcNow();
     const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     bucket_add(B_Stage8Special, QpcNow() - start);
@@ -605,6 +670,7 @@ void* g_tr_gdiNodes;
 // the patched entry (same stack layout; zoom.cpp uses the same pattern).
 
 void __fastcall RT_ViewDraw(RGE_View* view, void*) {
+    spritereplay::frame_reset();   // drop a leaked P1 capture before the frame
     const std::uint64_t start = QpcNow();
     reinterpret_cast<Fn_ViewDraw>(g_tr_viewDraw)(view);
     const std::uint64_t cycles = QpcNow() - start;
@@ -946,9 +1012,25 @@ DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type
 //  routed through slpblit's dispatchers)
 
 void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawArea* area) {
+    // [P1] GDI nodes defer to the main-list replay after the band join (they
+    // draw over the sprites — on top is the intended overlay semantics)
+    if (spritereplay::journal_gdi(view, node, area))
+        return;
     const std::uint64_t start = QpcNow();
     RGE_View__Draw_GDI_Object(view, node, area);
     bucket_add(B_Stage8Gdi, QpcNow() - start);
+}
+
+// [P1] the stage-8 join point: view_function_terrain's tail Unlock call
+// (0x0060F515 — after the Draw_Level_Head[6..40] loop, still inside the
+// render lock). While a P1 capture is armed this runs the band replay +
+// main-list replay before the vanilla unlock proceeds.
+void __fastcall RT_Stage8Unlock(TDrawArea* area, void*, const char* caller_name) {
+    const std::uint64_t start = QpcNow();
+    const bool joined = spritereplay::stage8_end();
+    if (joined)
+        bucket_add(B_Stage8Mt, QpcNow() - start);
+    TDrawArea__Unlock(area, caller_name);
 }
 
 int __fastcall RT_PickTile(RGE_View* view, void*, int x, int y, int* tile_x, int* tile_y) {
@@ -1016,6 +1098,7 @@ const StageLine kStageLines[] = {
     { B_Stage8Sprite,    "      stage8 spr  " },
     { B_Stage8Special,   "      stage8 spec " },
     { B_Stage8Gdi,       "      stage8 gdi  " },
+    { B_Stage8Mt,        "      stage8 MT   " },
     { B_PickTile,        "      pick tile   " },
     { B_Pick1,           "      pick1       " },
     { B_PickTouched,     "      pick touch  " },
@@ -1071,6 +1154,7 @@ void Report() {
         + cyc(B_MergeAlign) + cyc(B_AddShapeAlign) + cyc(B_Stage5Region)
         + cyc(B_PtrSpanCopy) + cyc(B_UpdateRenderPtrs)
         + cyc(B_Stage8Sprite) + cyc(B_Stage8Special) + cyc(B_Stage8Gdi)
+        + cyc(B_Stage8Mt)
         + cyc(B_PickTile) + cyc(B_Pick1) + cyc(B_PickTouched)
         + cyc(B_PickBestTarget) + cyc(B_UpdateDispSel) + cyc(B_TileMaskNum)
         + cyc(B_ObjectOutline) + cyc(B_MultiOutline) + cyc(B_PickWalk)
@@ -1164,6 +1248,7 @@ void TickReport() {
     }
     if (QpcNow() < g_nextReport) return;
     ++g_windows;
+    mergeWorkerSlots();
     Report();
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
@@ -1249,13 +1334,14 @@ bool installHooks() {
     setHookCall((void*)kStage8SpriteSite, RT_Stage8Sprite);
     setHookCall((void*)kStage8SpecialSite, RT_Stage8Special);
     setHookCall((void*)kStage8GdiSite, RT_Stage8Gdi);
+    setHookCall((void*)kStage8UnlockSite, RT_Stage8Unlock);
     setHookCall((void*)kPickTileSite, RT_PickTile);
     setHookCall((void*)kPick1Site, RT_Pick1);
     setHookCall((void*)kPickTouchedSite, RT_PickTouched);
 
     char line[160]{};
     std::snprintf(line, sizeof(line),
-                  "[RT] instrumentation installed: %d/%d entry trampolines, 8 call sites\r\n",
+                  "[RT] instrumentation installed: %d/%d entry trampolines, 9 call sites\r\n",
                   installed, kHookEntryCount);
     Log(line);
     return installed == kHookEntryCount;

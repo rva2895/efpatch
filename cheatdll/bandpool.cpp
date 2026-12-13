@@ -12,8 +12,6 @@
 
 namespace bandpool {
 
-constexpr int kMaxWorkers = 8;
-
 struct Pool {
     HANDLE kick_sem = NULL;      // one count releases one parked worker
     HANDLE done_event = NULL;    // auto-reset join barrier
@@ -29,8 +27,17 @@ struct Pool {
 
 Pool g_pool;
 
-static unsigned int __stdcall worker_thread(void*)
+// Pool-worker slot identity (see this_thread_slot in bandpool.h).
+thread_local int t_slot = -1;
+
+int this_thread_slot()
 {
+    return t_slot;
+}
+
+static unsigned int __stdcall worker_thread(void* arg)
+{
+    t_slot = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
     for (;;) {
         if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0)
             return 0;
@@ -53,7 +60,9 @@ int ensure_workers(int target)
     if (!g_pool.kick_sem || !g_pool.done_event) return 0;
     while (g_pool.count < target && g_pool.count < kMaxWorkers) {
         HANDLE h = reinterpret_cast<HANDLE>(_beginthreadex(
-            NULL, 0, worker_thread, nullptr, 0, nullptr));
+            NULL, 0, worker_thread,
+            reinterpret_cast<void*>(static_cast<uintptr_t>(g_pool.count)),
+            0, nullptr));
         if (!h) break;
         g_pool.handles[g_pool.count++] = h;
     }

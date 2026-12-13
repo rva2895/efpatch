@@ -269,6 +269,18 @@ stage [8'] (MT, replaces stage [8] when enabled):
 ```
 
 * level-0–5 early replay can use the same scheme into `save_area1` later.
+* **DESIGN CORRECTION (P1-VERIFY, 2026-12-13 — see §7.6.1): the
+  `Min_Line/Max_Line` band clip in the sketch above is DEAD** — the blitter's
+  `y := 0` top-clamp quirk repositions every draw starting above the band to
+  row 0. The implemented mechanism is node-level skipping against the
+  draw's PlanRows span, with **caller-side pre-clipping** of straddling
+  draws (start row + reduced height + header-table offsets advanced by the
+  dropped rows × 4 — the interpreter's own y<0 adjustment, applied by the
+  caller so the blitter call always starts inside the band and the quirk
+  cannot fire). Every pixel row keeps exactly one writer; concurrent
+  duplicate paints of straddling draws (the earlier "both adjacent bands
+  redraw with untouched bounds" idea) are NOT safe — dst-reading XLATE runs
+  double-translate nondeterministically.
 * sprites straddling band edges pay only setup duplication (header walk,
   clip-out) — pixel work stays disjoint; overhead ~5–10%.
 * the occlusion sub-pass (`ASMSetStaticClipMask` + `ASMSpecialDraw_Sprite`,
@@ -918,6 +930,270 @@ Results (Dec 2026 sweep, post fog-family transcription):
   regeneration **2 × 51520 cases 0 failures**; default battery unchanged
   (99/35). Analyzers: tests/slpdiff/analyze_mirror_fog_tables.py (mirror)
   and analyze_truth_fog_full.py (forward); both skip n > 92 lines.
+* **Ref/opt split + validation & bench infrastructure (2026-12-13 ~08:00,
+  landed BEFORE any optimization)**: the current validated ctx
+  implementation is FROZEN as the reference — Emit/DrawRows/SpecDrawRows
+  templated on `Opt` (0 = reference, 1 = the optimized copy, currently
+  byte-identical). New modes/knobs: BLIT_MODE_REFAB ("/slpblit refab", env
+  EFPATCH_SLPBLIT=refab) = reference-vs-optimized A/B on EVERY call, the
+  REF result kept as the frame output, zero divergence tolerated (any byte
+  diff is a bug in opt — the reference already encodes the intentional ASM
+  divergences); EFPATCH_SLPBLIT_IMPL=ref|opt ("/slpblit impl") selects the
+  implementation inside ctx mode; SLPDIFF_IMPL=opt routes the slpdiff
+  harness's comparisons through opt (validating opt against the ASM
+  directly); SLPDIFF_BENCH=N runs the ref-vs-opt bench over the live
+  corpus (run_fresh -Bench N; pair with -Synth 0 — the bench runs after
+  the sweep and a specimen crash would kill it first). Timing = QPC per
+  path (asm / ctx-ref / ctx-opt / ab-asm / ab-ctx / refab-ref / refab-opt /
+  copies+diff buckets — the same source as rendertiming; raw rdtsc
+  rejected as unreliable under frequency scaling), and refab feeds a
+  4096-sample opt/ref ratio ring (median/p90/p99 in the dump). Always-on
+  pixel-mix counters (per-op pixels, fog/clear, fwd/mir, fast/clipped,
+  run-length buckets; REF path only so refab doesn't double-count) — they pick
+  optimization targets by data. /slpblit stats dumps everything. The bench
+  corpus gained the four live-class sprites, located in the archives by
+  exact frame fingerprints (dims + data_off + outline_off + the failing
+  row's outline words; tests/slpdiff/find_live_sprites.ps1):
+  live129x63 = graphics_x1 id 3806, live145x68 / live189x92 / live229x30 =
+  graphics_x2 ids 4761 / 5452 / 12725, written to slpcorpus_p1.
+  Validated: truth matrix on BOTH impls (4772 cases each with the expanded
+  corpus) 0 failures 0 faults; CLIP=2 51520/0; bench identity self-test
+  ratios ≈ 1.0 (±noise — raise -Bench for small deltas).
+  BATTERY BASELINE MOVED — layout sensitivity (documented, NOT a ctx
+  regression): the default battery's synthetic specimen block is
+  layout-dependent on the ASM side (§7.7 specimen 5). The harness DLL grew
+  (the counters/BSS) → the heap layout shifted → the specimen ASM wild
+  write manifests differently run-to-run: one run tripped the documented
+  mirror-fast 0x2E int3 (SEH 80000003 @ 652AAA, case 11 → 99 cases /
+  36 failures / 1 fault), the next died at case ~12 with a C0000005 the
+  outer SEH could not catch (the ASM wild write smashes the SEH chain
+  itself). The ctx side is unaffected — impl=ref and impl=opt truth
+  matrices are green through the same build. Regression gating should use
+  the truth matrix + CLIP (deterministic); treat battery specimen faults
+  as ASM-side layout noise unless a non-specimen case fails.
+* **opt-1: non-fog copy/fill fast paths (2026-12-13 ~08:30)** — first
+  optimization, chosen by the pixel-mix counters (copy 82.4%, fill 11.8%,
+  xlate 3.9%, xform 0.9%, fillx 0.9%; the reference measured ≈ 3× the ASM
+  per pixel). In Emit, `Opt`-only: non-fog OP_COPY forward (len ≥ 16) =
+  memcpy, mirror = descending byte loop (no mask ops); non-fog OP_FILL =
+  memset / descending constant loop; non-fog OP_FILLX = the same when the
+  xform dword's four bytes are uniform (live cxform 10101010 always is),
+  else the reference loop. Bounds-guarded runs keep the reference loop
+  (guard is a validation mode). Everything else — fog runs, xlate, xform,
+  len < 16 forward copies — stays on the reference loop pending opt-2 (the
+  fog dword path: copy+fill are 94.2% of pixels, but half the bench
+  variants are fog). Validated: truth matrix impl=opt vs the ASM, 4772
+  cases 0 failures 0 faults (the fast paths are byte-exact incl. the
+  live-class sprites); impl=ref untouched; CLIP=2 51520/0. Bench (50
+  reps, live corpus): file-level opt/ref ratios 0.87–0.97 — real but
+  modest, bounded by the fog half of the bench variants and short slp
+  runs; the in-game non-fog-heavy mix should see more. refab now measures
+  every future opt change against the reference live.
+* **opt-2: structural inline of the dominant run (2026-12-13 ~09:30)** -
+  the fast interpreter draw commands (0x0/4/8/C and the 12-bit 0x2 form)
+  handle non-fog unguarded OP_COPY inline for Opt: memcpy for n >= 16,
+  a byte loop below, mirror descends - byte-identical to the reference
+  identity-mask generic loop, but with NO Emit call, no TryFast cascade,
+  no per-pixel mask arithmetic (the asm loc_648006 shape: the handler IS
+  the copy loop). Scope deliberately minimal: fill/xlate/xform, fog runs,
+  the clipped interpreter and the guarded mode still route through
+  EmitDispatch/Emit. Validated: truth matrix impl=opt 4772 cases 0
+  failures 0 faults (byte-exact incl. the live sprites); CLIP=2 51520/0.
+  Bench (100 reps x 2 runs, live corpus): TOTAL opt/ref 0.898 -> 0.876
+  across runs, per-file medians 0.90-0.99 - the first time opt beats the
+  reference on the MEDIAN case (the baseline median was 1.012: opt slower
+  per median case, faster only on the long-run heavy ones). Context: two
+  prior candidate sets (mirror dword loops unconditional; gated
+  dword/bswap variants) were A/B-ed and REJECTED at the +-3-4% level
+  (median regression on the mirror-heavy files) - the run-length data
+  (76% of runs = 1-7 px) shows why: the cost is per-RUN overhead, not
+  per-pixel op count, so only the call-eliminating structural change
+  clears the noise floor. The remaining gap to the asm: xlate/xform byte
+  loops, fog table paths, and the per-run decode - each a candidate for
+  Same gates: truth impl=opt 4772/0/0, bench (100 reps) and CLIP=2 51520/0,
+  then a refab gameplay session.
+* **opt-3: xlate inline + short-run dword copies (2026-12-13 ~10:30)** -
+  bundle of two single-shape changes, A/B-ed together as approved:
+  (1) EmitTryFast gains OP_XLATE non-fog (identity masks = pure xlate[dst]
+  table lookup; includes the miscbugfix mirror len-3 dst-2 skip) — fills
+  and xlate runs no longer pay the EmitDispatch/Emit call per run; and
+  (2) forward copies below 16 px use the asm loc_648006 dword loop instead
+  of the reference generic loop. Byte-exact: truth impl=opt 4772 cases 0
+  failures 0 faults; CLIP=2 51520/0. Bench (100 reps x 2 runs): TOTAL
+  opt/ref 0.863 -> 0.854 across runs (was 0.893 before the bundle); the
+  xlate-heavy live229x30 sprite (the 218-px xlate runs wrapped in
+  player-colour commands) dropped to 0.786. The mirror descending byte
+  loops stay: the bswap-dword variants were already rejected. Remaining
+  candidates: a fused decode loop for the common consecutive-draw command
+  sequence (attacks the indirect-branch mispredicts — the one structural
+  item left), then parity is the ceiling.
+  COUNTERS REMOVED (~08:50): the /slpblit-stats pixel-mix and run-length
+  counters (PixStats/g_pix, added with the infra above) cost ~18-22 memory
+  RMWs per run — uint64 counters emit add+adc pairs, and the opaque
+  memcpy/memset calls force the compiler to commit the global increments
+  every run (no register hoisting) — ~2/3 of the short-run per-run cost,
+  confirmed by the codegen audit (the emitted add [mem],1 / adc [mem],0
+  pairs in Emit and the inlined DrawRows blocks). They served their purpose
+  (the copy/fill/xlate mix and the 76%-short-runs distribution that drove
+  opt-1/opt-2 are recorded above); removed entirely, both impls ~3%
+  faster in absolute terms. If profiling is ever needed again, re-add
+  behind a diagnostic knob — the bench measures timing without them.
+* **opt-4: fused decode loop (2026-12-13 ~11:00)** - the fast interpreter
+  draw case (Opt, non-fog, unguarded) now processes consecutive 0x0-class
+  draws AND 0x1-class skips in one tight fused loop (decode + CopyInline,
+  no interpreter-switch round trip - the asm handler jumps back to its own
+  entry the same way). Skips are fused too: real rows alternate
+  [skip][draw][skip][draw], and breaking out at every skip would fall back
+  to the full switch per command. Anything non-draw/skip breaks out and
+  the outer switch handles it; stream_end clamping semantics identical to
+  the main loop. Byte-exact: truth impl=opt 4772/0/0; CLIP=2 51520/0.
+  Bench (100 reps, live corpus): TOTAL opt/ref 0.876 -> 0.835; the
+  short-run-heavy live129x63 sprite dropped to 0.705 - the run-length
+  data predicted this was the dominant cost. Also: the stats timing
+  avg column switched to avg_us (ms resolution was insufficient).
+  Remaining gap to the asm: fill/xlate/xform still round-trip to
+  EmitDispatch, fog paths, decode - parity is the ceiling, and the
+  blitter stage is a small slice of frame time anyway; MT is next.
+* **opt-5: fill inline in the fast interpreter (2026-12-13 ~11:30)** -
+  the 0x7/0xA cases handle non-fog unguarded fills inline (memset forward,
+  descending constant loop mirror; fillx requires the uniform-xform dword,
+  live cxform 10101010 always is, non-uniform falls back) — same shape as
+  the copy inline. A/B result: TOTAL opt/ref 0.835 -> 0.829 — within
+  noise, kept (byte-exact, same shape as the accepted copy inline, no
+  regression). Conclusion: the measurable per-run wins are exhausted at
+  this level; the blitter stands at ~0.83 of the reference (~2.5x the ASM
+  on the avg, with a 2.25x BETTER worst case: max_ms 0.465 vs 1.047).
+  Declared done — MT is the next work item.
+* **P3 (compose band split): bandpool extracted; the band split itself
+  INVESTIGATED AND REJECTED (2026-12-13 ~10:30)** - the zoom.cpp
+  present-threading machinery (semaphore-kick, atomic band grab,
+  main-as-last-worker join) is extracted verbatim into
+  cheatdll/bandpool.cpp+h as a shared pool with a job callback; zoom.cpp
+  migrates onto it (its kick/join sequences collapse to bandpool::
+  run_parallel calls; the worker thread, EnsurePresentWorkers and the pool
+  globals are deleted from zoom.cpp). P3 (compose band split) was
+  implemented on the helper - RT_PtrSpanCopy splits src_rect vertically
+  into worker_count+1 disjoint sub-rects, each band calling the ORIGINAL
+  PtrSpanCopy through the trampoline - and BROKE RENDERING COMPLETELY on
+  the first live run. Root cause (decompiled 0x4738F0, line 136804):
+  PtrSpanCopy takes TDrawArea::Lock(dest_area) - a real DDraw surface
+  Lock (DrawType != 1 path; the d3d11 shim surface) - and NEVER unlocks
+  (the engine releases it in the present path). B concurrent band calls
+  race IDirectDrawSurface::Lock and the shared Bits/Pitch/
+  SetAccessOffsets state; once one thread re-locks/rebases mid-frame, all
+  other bands write through stale CurDisplayOffsets - the whole
+  render_area trashes. (Secondary: the function treats bottom as
+  INCLUSIVE (v12 = bottom-top+1); the split used exclusive height and
+  dropped the bottom row.) LESSON: rows are disjoint as PIXELS, but the
+  call is not re-entrant - the surface-lock protocol makes the compose
+  stage un-parallelizable through the original function. State: the band
+  split is disabled by default (kill-switch EFPATCH_COMPOSE_MT=1 re-enables
+  it, do not); compose runs vanilla; bandpool STAYS - it is validated by
+  the zoom present and P1 uses it with per-band BlitContexts (the ctx
+  blitter never locks; it writes through Buffer_Line_Ptrs). The pool
+  spawns at startup now (initializeGameplayZoom, cores >= 4, workers =
+  cores - 2 cap 8) instead of lazily at the first present - the compose
+  gate and P1 both need it from frame 1.
+  BANDPOOL OFF-BY-ONE (found + fixed 2026-12-13 ~10:32): the pool
+* **[P1-VERIFY] RESULTS (2026-12-13 ~11:20): per-draw verify on the live
+  frame - 600 draws, full-diff 0 (the ctx replay is byte-exact vs the asm
+  on every real draw), and the band-clip experiment FALSIFIED the
+  Min_Line/Max_Line band-clipping mechanism: with Min_Line = the band
+  start, the ASM y:=0 top-clamp quirk (the blitter zeroes the y slot
+  instead of clamping - a documented blitter quirk from day one)
+  REPOSITIONS every draw starting above the band to row 0 (measured: a
+  draw at y=1190 with band clip [1280,1440) ran PlanRows -> y=0 h=160 and
+  painted the TOP of the screen instead of its own rows). Band clipping
+  via Min_Line/Max_Line is therefore UNSAFE in this engine - full stop.
+  THE CORRECT P1 MECHANISM (validated by the same data): node-level
+  skipping - each band worker walks the full chain in painter order and
+  simply does not call the draw for nodes entirely outside its band;
+  nodes straddling the boundary are drawn with the UNTOUCHED mask bounds
+  (Min_Line stays 0 live - the quirk never fires) by BOTH adjacent
+  workers, double-writing identical bytes to the straddle rows (benign).
+  Evidence: the full-bounds replay matched vanilla on all 600 draws
+  (full-diff 0), and in-band clips were exact (a [91,140) draw in clip
+  [0,133) drew exactly rows [91,133), leaving exactly 7 out-of-band rows
+  untouched - the clip machinery itself is precise when the draw starts
+  inside the band). P1 GO on the corrected mechanism; Min_Line/Max_Line
+  band clipping is dead and documented as such.
+  run_parallel set next_band = bands instead of the zoom original
+  nextBand = bands + 1 — the counter must count down THROUGH the
+  terminating empty grab; with = bands the loop ended after N-1 grabs and
+  the LAST band never ran: zoom cut the bottom horizontal stripe of the
+  view every frame, and the compose split lost its last band too (both
+  symptoms of the same off-by-one). Fixed: next_band = bands + 1.
+* **[P1] stage-8 band-parallel replay IMPLEMENTED (2026-12-13 ~11:45,
+  `cheatdll/spritereplay.cpp+h`, default OFF)** — the levels 6–40 replay
+  (the 40–55%-of-frame stage) runs on the shared bandpool. Prerequisite
+  instrumentation races fixed first:
+  - `bandpool::this_thread_slot()` — pool workers carry a TLS slot index
+    (set at thread spawn); main/foreign threads are -1.
+  - `rendertiming::bucket_add` writes per-slot rows
+    (`g_slotBuckets/g_slotTotals`), merged into the report/lifetime
+    accumulators at the report tick (render thread; every worker is parked
+    behind the frame's join barrier at that point, so no worker is mid-add).
+  - `slpblit` path timing (the dispatcher QPC rows) got the same per-slot
+    treatment (`time_acc` + merge in `write_stats`); the draw/spec tickers
+    are per-slot and `MaybePeriodicReport` stays render-thread-only.
+    AB/REFAB remain sequential-only by construction (captures only arm in
+    ctx mode; refab's rewind machinery is not worker-safe).
+  Design — JOURNAL REPLAY, not a per-band chain re-walk: the vanilla stage-8
+  loop keeps running on the render thread exactly as today (its per-node
+  ASMSet_* state is the state of record), but the three replay call sites
+  route into the journal while a capture is armed: each entry freezes the
+  blitter state (SnapshotGlobals at the exact dispatch point — bit-exact by
+  construction, zero setter-transcription risk), the draw args, the impl
+  selection, and the draw's visible row span (`slpblit::draw_row_span` — the
+  one copy of the PlanRows/y:=0-quirk math). The band workers then walk the
+  journal (the frozen walk, materialized) in painter order: node-level
+  skipping for out-of-band draws, caller-side pre-clip for straddling draws
+  (`y' = first in-band row`, `h'` reduced, both header offsets advanced by
+  the dropped rows × 4 — the interpreter's own y<0 adjustment; the blitter
+  call starts INSIDE the band with full mask bounds so the y:=0 quirk is
+  structurally unable to fire, and every row has exactly one writer).
+  A chain re-walk per band would need ASMSet_Color_Xform/Shadowing/
+  Special_Colors re-transcribed and re-validated for zero gain; the journal
+  is also cache-friendly (contiguous entries vs B cold chain walks).
+  STRADDLE REFINEMENT (differs from the earlier P1-VERIFY description):
+  "straddling draws are drawn by both adjacent bands with untouched bounds"
+  is NOT safe under concurrency — a duplicate paint is byte-identical only
+  for stream-derived ops; dst-reading XLATE runs double-translate depending
+  on which band lands first (nondeterministic; the per-draw verify ran both
+  band replays against the same pristine pre-state and could not see this).
+  Pre-clipping removes both the hazard and the duplicate pixel work.
+  Wiring: the fork-join fires at view_function_terrain's tail Unlock call
+  site **0x0060F515** (the stage-8 loop is complete, the frame still inside
+  the render lock; single call site, all paths reach it). GDI nodes and the
+  spec sub-pass stay main-thread-after-join, replayed in walk order (spec
+  through the ctx special interpreter with its JOURNALED ctx — never a fresh
+  snapshot; GDI through the engine drawer). Entries captured before the
+  first sprite of a frame ran vanilla-inline (pixel-exact vanilla for the
+  pre-capture tail). A capture leaked past its frame (Unlock never reached)
+  is dropped at the next frame start (`frame_reset` from RT_ViewDraw).
+  Gates/knobs: `EFPATCH_P1_MT=1` or `/p1 on` (default OFF), eligible only
+  when slpblit mode == ctx AND pool >= 2 workers (cores >= 4 — the pool
+  spawns at startup since the P3 round). `/p1 off|stats`; `/p1 ab` (or
+  `EFPATCH_P1_AB=1`) arms the per-frame A/B: the journal is replayed
+  sequentially into a scratch surface (seeded with the pre-band rows, full
+  draws, raw args) and full-row memcmp'd against the production result
+  (captured after the band replay, before the main-list, so the diff
+  isolates the sprite layer) — mismatches + a per-frame FNV checksum go to
+  `gb-p1replay.log` (per-frame lines only on diff frames, 500 ms window
+  summaries otherwise). `/p1 ab2`/`EFPATCH_P1_AB=2` runs the sequential
+  replay through the OTHER impl (ref vs opt) — the refab semantics at frame
+  level under MT. Rendertiming: new `stage8 MT` bucket = the band replay +
+  main-list wall at the join (before/after vs the `stage8 spr/spec/gdi`
+  journal-cost buckets; inflated while AB is armed — read timings with AB
+  off). GO/NO-GO protocol for the live session: ctx mode + impl=opt, /p1 on
+  + /p1 ab → extended gameplay with `gb-p1replay.log` all-zeros (same-impl),
+  then /p1 ab2 all-zeros (cross), rendertiming windows for the stage8 MT
+  vs sequential comparison, then eyes-on + the zoom present unchanged.
+  Not yet measured: the spec-pass placement decision (main-after-join vs
+  band-split) — the buckets above are the measurement; a band-split spec
+  pass would need worker-safe special-draw dispatch first. Stage-4
+  (levels 0–5 into save_area1) intentionally untouched — same scheme can
+  follow once stage-8 is validated live.
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)
