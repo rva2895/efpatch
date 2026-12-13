@@ -76,7 +76,7 @@ bool mt_ready();
 // so a not-yet-capturing frame behaves vanilla down to the first sprite.
 bool journal_sprite(const void* slp, int x, int y, int width, int height,
                     int data_offset, int outline_offset, int fog);
-bool journal_special(const void* slp, int x, int y, int width, int height,
+bool journal_special(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
                      int data_offset, int outline_offset, int fog);
 bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area);
 
@@ -116,6 +116,19 @@ void arm_gdi_verify(bool on);
 bool gdi_verify_armed();
 bool gdi_verify_begin(DClipInfo_Node* node);
 void gdi_verify_end(DClipInfo_Node* node);
+
+// [SPEC-VERIFY] ground-truth check of the ring-derived spec replay: call
+// spec_verify_begin before the vanilla dispatch of a spec draw; when it
+// returns true, call spec_verify_end afterwards — the frame is restored to
+// vanilla and the ring-derived replay (ring header + node args + transcribed
+// colour setters) is diffed against the engine's pixels (gb-p1replay.log,
+// capped at 300 draws per arm).
+void arm_spec_verify(bool on);
+bool spec_verify_armed();
+bool spec_verify_begin(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
+                       int data_offset, int outline_offset, int fog);
+void spec_verify_end(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
+                     int data_offset, int outline_offset, int fog);
 
 // [P1-AUTO] window rollover hook (rendertiming calls it once per report
 // window): stamps the completed window and advances the seq -> MT -> MTF

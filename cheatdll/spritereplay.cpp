@@ -110,24 +110,32 @@ namespace {
     struct Entry {
         int kind;
         int impl;                // slpblit impl selection at capture (sprite/spec)
-        bool spec_compact;       // K_Spec captured with the [P1-FAST] compact snapshot
         int rows_y0, rows_y1;    // visible span [y0, y1) under the ctx clip
                                  // (slpblit::draw_row_span — PlanRows semantics
                                  // incl. the y:=0 quirk); y1 <= y0 = paints nothing
         slpblit::BlitContext ctx;         // frozen blitter state at the dispatch point
-        slpblit::SpecCompactCtx sctx;     // compact spec snapshot (fast path —
-                                          // only the fields the spec interpreter reads)
-        // sprite/spec args (the __cdecl draw-site ABI verbatim)
+                                          // (sprites; spec draws only on the full-snapshot
+                                          // [P1-FAST=off] baseline path)
+        // [P1-RING] fast spec path: the draw derives ALL state at replay from
+        // the occluded node pointer + the ring header (g_specRings[ring]) —
+        // args, colours, mask table. Nothing else is stored for these entries.
+        DClipInfo_Node* node;             // occluded node (fast spec) / GDI node
+        int ring;                         // index into g_specRings (fast spec)
+        // sprite/spec args (the __cdecl draw-site ABI verbatim) — sprites and
+        // the [P1-FAST=off] spec baseline path only (ring spec derives them)
         const void* slp;
         int x, y, w, h, data_off, outline_off, fog;
         // gdi args
         RGE_View* view;
-        DClipInfo_Node* node;
         TDrawArea* area;
     };
 
     std::vector<Entry> g_journal;
     bool g_capturing = false;
+    // [P1-RING] ring headers: the ring-constant blitter state (mask table +
+    // anchor + clip extents), snapshotted once per distinct
+    // ASMSetStaticClipMask parameter set; cleared per capture
+    std::vector<slpblit::SpecCompactCtx> g_specRings;
 
     // counters (render thread only; read by write_stats)
     std::uint64_t g_framesJoined = 0;
@@ -145,6 +153,7 @@ namespace {
 
     void begin_capture() {
         g_journal.clear();
+        g_specRings.clear();
         g_capturing = true;
     }
 
@@ -167,11 +176,11 @@ namespace {
     static void ctx_gdi_draw(const DClipInfo_Node* node, const slpblit::BlitContext& c,
                              const int band_y0, const int band_y1);
 
-    // [P1-FAST] copy the compact spec snapshot into a (pre-zeroed) context —
-    // only the 12 fields the spec interpreter reads (verified against every
-    // c. read in CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/
-    // SpecFillRun); the unread fields stay zero from the caller's clear
-    static void fill_spec_ctx(const slpblit::SpecCompactCtx& s, slpblit::BlitContext& sc) {
+    // [P1-RING] copy the ring-constant fields of a ring header into a
+    // (pre-zeroed) context — the per-draw special colours derive from the
+    // occluded node via the transcribed setters; the unread fields stay zero
+    // from the caller's clear
+    static void fill_ring_ctx(const slpblit::SpecCompactCtx& s, slpblit::BlitContext& sc) {
         sc.Buffer_Line_Ptrs = s.Buffer_Line_Ptrs;
         sc.Min_Line = s.Min_Line;
         sc.Max_Line = s.Max_Line;
@@ -181,9 +190,6 @@ namespace {
         sc.Draw_Y = s.Draw_Y;
         sc.static_clip_mask = s.static_clip_mask;
         sc.Line_List = s.Line_List;
-        sc.special_color1 = s.special_color1;
-        sc.special_color2 = s.special_color2;
-        sc.special_colors_enabled = s.special_colors_enabled;
     }
 
     // pre-clip + dispatch one entry to the band rows [y0, y1). Caller-side
@@ -217,16 +223,27 @@ namespace {
         const int data_off_c = e.data_off + skip * 4;
         const int outline_off_c = e.outline_off + skip * 4;
         if (e.kind == K_Spec) {
-            if (e.spec_compact) {
-                // [P1-FAST] compact snapshot: fill the read fields of the
-                // per-band zeroed scratch ctx (no per-entry 190-byte copy)
-                fill_spec_ctx(e.sctx, scratch);
+            if (e.node) {
+                // [P1-RING] everything derives from the occluded node + the
+                // ring header (the journal stored only the node pointer):
+                //   args: node->Shape_Base/Draw_X/Draw_Y/Shape->{W,H,Data,Outline}/Draw_Flag&3
+                //   colours: the transcribed setters over OcclusionColor1/2
+                //   mask state: the ring-constant fields of the ring header
+                const DClipInfo_Node* occ = e.node;
+                fill_ring_ctx(g_specRings[e.ring], scratch);
+                slpblit::set_special_colors(static_cast<unsigned int>(occ->OcclusionColor1),
+                                            static_cast<unsigned int>(occ->OcclusionColor2), scratch);
+                slpblit::enable_special_colors(-1, occ->OcclusionColor2 <= 0 ? 0 : -1, scratch);
+                const int* si = reinterpret_cast<const int*>(occ->Shape);
+                const void* base = occ->Shape_Base;
+                const int xc = occ->Draw_X;
+                const int fog = occ->Draw_Flag & 3;
                 if (e.impl)
-                    slpblit::CtxSpecialDraw_SpriteOpt(scratch, e.slp, e.x, y_c, e.w, h_c,
-                                                      data_off_c, outline_off_c, e.fog);
+                    slpblit::CtxSpecialDraw_SpriteOpt(scratch, base, xc, y_c, si[4], h_c,
+                                                      si[0] + skip * 4, si[1] + skip * 4, fog);
                 else
-                    slpblit::CtxSpecialDraw_SpriteRef(scratch, e.slp, e.x, y_c, e.w, h_c,
-                                                      data_off_c, outline_off_c, e.fog);
+                    slpblit::CtxSpecialDraw_SpriteRef(scratch, base, xc, y_c, si[4], h_c,
+                                                      si[0] + skip * 4, si[1] + skip * 4, fog);
                 return;
             }
             if (e.impl)
@@ -486,6 +503,55 @@ namespace {
     }
 
     // ---------------------------------------------------------------------------
+    // [SPEC-VERIFY] ground-truth check of the RING journal path on vanilla
+    // frames (the analogue of [GDI-VERIFY]): snapshot the spec draw's rows,
+    // let the engine's spec dispatch draw, restore the frame, then replay the
+    // single draw through the ring derivation (ring header + node args +
+    // transcribed colour setters) into a scratch surface and diff. Validates:
+    // the ring-header fields, the node->arg derivation and the colour-setter
+    // transcription — everything the ring journal path adds over the plain
+    // spec draw. Run on /p1 OFF frames (the engine path must execute).
+    constexpr int kSverCap = 300;
+    bool g_sverArmed = false;
+    int g_sverCount = 0;
+    std::uint64_t g_sverChecked = 0;
+    std::uint64_t g_sverMismatches = 0;
+    int g_sverRows = 0, g_sverWidth = 0;
+    std::vector<std::uint8_t> g_sverPre, g_sverPost, g_sverScratch;
+    std::vector<std::uint8_t*> g_sverScratchRows;
+    slpblit::SpecCompactCtx g_sverSnap;
+    int g_sverY0 = 0, g_sverY1 = 0;
+
+    void sver_ensure(const slpblit::SpecCompactCtx& c) {
+        const int rows = c.Max_Line + 1;
+        const int width = c.Max_Span_Px + 1;
+        if (g_sverRows == rows && g_sverWidth == width) return;
+        g_sverRows = rows;
+        g_sverWidth = width;
+        const size_t n = static_cast<size_t>(rows) * static_cast<size_t>(width);
+        g_sverPre.assign(n, 0);
+        g_sverPost.assign(n, 0);
+        g_sverScratch.assign(n, 0);
+        g_sverScratchRows.resize(rows);
+        for (int r = 0; r < rows; ++r)
+            g_sverScratchRows[r] = &g_sverScratch[static_cast<size_t>(r) * width];
+    }
+
+    void sver_copy_rows(std::vector<std::uint8_t>& dst, const slpblit::SpecCompactCtx& c,
+                        const int y0, const int y1) {
+        for (int r = y0; r < y1; ++r)
+            memcpy(&dst[static_cast<size_t>(r) * g_sverWidth],
+                   c.Buffer_Line_Ptrs[r], g_sverWidth);
+    }
+
+    void sver_restore_rows(const std::vector<std::uint8_t>& src, const slpblit::SpecCompactCtx& c,
+                           const int y0, const int y1) {
+        for (int r = y0; r < y1; ++r)
+            memcpy(c.Buffer_Line_Ptrs[r],
+                   &src[static_cast<size_t>(r) * g_sverWidth], g_sverWidth);
+    }
+
+    // ---------------------------------------------------------------------------
     // [GDI-VERIFY] engine-vs-transcription check on vanilla frames: snapshot
     // the node's rows, let the engine Draw_GDI_Object draw, restore the frame,
     // replay the node through ctx_gdi_draw into a scratch surface and diff.
@@ -611,8 +677,6 @@ namespace {
         for (int i = 0; i < count; ++i) {
             const Entry& e = entries[i];
             if (e.rows_y1 <= e.rows_y0) continue;
-            // [P1-FAST] compact spec entries rebuild their context from the
-            // compact snapshot; the pre-zeroed rc carries no other fields
             slpblit::BlitContext rc;
             rc.clear();
             const int impl = (g_abMode == 2) ? (e.impl ^ 1) : e.impl;
@@ -621,15 +685,34 @@ namespace {
                 rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
                 ctx_gdi_draw(e.node, rc, 0, g_ab.rows);
             } else if (e.kind == K_Spec) {
-                if (e.spec_compact) fill_spec_ctx(e.sctx, rc);
-                else rc = e.ctx;
-                rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
-                if (impl)
-                    slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
-                                                      e.data_off, e.outline_off, e.fog);
-                else
-                    slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
-                                                      e.data_off, e.outline_off, e.fog);
+                if (e.node) {
+                    // [P1-RING] derive from the occluded node + ring header;
+                    // raw draw args (bands = 1 semantics: no pre-clip)
+                    fill_ring_ctx(g_specRings[e.ring], rc);
+                    rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
+                    slpblit::set_special_colors(static_cast<unsigned int>(e.node->OcclusionColor1),
+                                                static_cast<unsigned int>(e.node->OcclusionColor2), rc);
+                    slpblit::enable_special_colors(-1, e.node->OcclusionColor2 <= 0 ? 0 : -1, rc);
+                    const int* si = reinterpret_cast<const int*>(e.node->Shape);
+                    const void* base = e.node->Shape_Base;
+                    const int xc = e.node->Draw_X;
+                    const int fog = e.node->Draw_Flag & 3;
+                    if (impl)
+                        slpblit::CtxSpecialDraw_SpriteOpt(rc, base, xc, e.y, si[4], si[5],
+                                                          si[0], si[1], fog);
+                    else
+                        slpblit::CtxSpecialDraw_SpriteRef(rc, base, xc, e.y, si[4], si[5],
+                                                          si[0], si[1], fog);
+                } else {
+                    rc = e.ctx;
+                    rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
+                    if (impl)
+                        slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                          e.data_off, e.outline_off, e.fog);
+                    else
+                        slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                          e.data_off, e.outline_off, e.fog);
+                }
             } else {
                 rc = e.ctx;
                 rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
@@ -782,6 +865,93 @@ const char* auto_window_tick() {
 void arm_gdi_verify(bool on) { g_gdivArmed = on; }
 bool gdi_verify_armed() { return g_gdivArmed; }
 
+// [SPEC-VERIFY] ring-path ground truth (see the anon-namespace block):
+// spec_verify_begin before the vanilla dispatch of a spec draw; when it
+// returns true, call spec_verify_end after — the frame is restored to
+// vanilla and the ring-derived replay is diffed against the engine's pixels
+// (gb-p1replay.log, capped at 300 draws per arm).
+void arm_spec_verify(bool on) { g_sverArmed = on; }
+bool spec_verify_armed() { return g_sverArmed; }
+bool spec_verify_begin(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
+                       int data_offset, int outline_offset, int fog) {
+    if (!g_sverArmed || g_sverCount >= kSverCap) return false;
+    slpblit::snapshot_spec_compact(g_sverSnap);
+    slpblit::draw_row_span_compact(g_sverSnap, y, height, &g_sverY0, &g_sverY1);
+    if (g_sverY0 < g_sverSnap.Draw_Y) g_sverY0 = g_sverSnap.Draw_Y;
+    const int mask_end = g_sverSnap.static_clip_mask + 1;
+    if (g_sverY1 > mask_end) g_sverY1 = mask_end;
+    if (g_sverY1 <= g_sverY0) return false;           // paints nothing
+    sver_ensure(g_sverSnap);
+    sver_copy_rows(g_sverPre, g_sverSnap, g_sverY0, g_sverY1);
+    return true;
+}
+
+void spec_verify_end(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
+                     int data_offset, int outline_offset, int fog) {
+    sver_copy_rows(g_sverPost, g_sverSnap, g_sverY0, g_sverY1);
+    // restore the vanilla frame (the engine's draw is unwound)
+    sver_restore_rows(g_sverPre, g_sverSnap, g_sverY0, g_sverY1);
+    // replay via the ring derivation into the scratch surface: ring header
+    // + node args + transcribed colour setters, FULL raw draw (no band clip)
+    memcpy(&g_sverScratch[static_cast<size_t>(g_sverY0) * g_sverWidth],
+           &g_sverPre[static_cast<size_t>(g_sverY0) * g_sverWidth],
+           static_cast<size_t>(g_sverY1 - g_sverY0) * g_sverWidth);
+    slpblit::BlitContext rc;
+    rc.clear();
+    rc.Buffer_Line_Ptrs = g_sverScratchRows.data();
+    rc.Min_Line = g_sverSnap.Min_Line;
+    rc.Max_Line = g_sverSnap.Max_Line;
+    rc.Min_Span_Px = g_sverSnap.Min_Span_Px;
+    rc.Max_Span_Px = g_sverSnap.Max_Span_Px;
+    rc.Draw_X = g_sverSnap.Draw_X;
+    rc.Draw_Y = g_sverSnap.Draw_Y;
+    rc.static_clip_mask = g_sverSnap.static_clip_mask;
+    rc.Line_List = g_sverSnap.Line_List;
+    slpblit::set_special_colors(static_cast<unsigned int>(node->OcclusionColor1),
+                                static_cast<unsigned int>(node->OcclusionColor2), rc);
+    slpblit::enable_special_colors(-1, node->OcclusionColor2 <= 0 ? 0 : -1, rc);
+    const int* si = reinterpret_cast<const int*>(node->Shape);
+    slpblit::CtxSpecialDraw_SpriteOpt(rc, node->Shape_Base, node->Draw_X, node->Draw_Y,
+                                      si[4], si[5], si[0], si[1], node->Draw_Flag & 3);
+    // diff
+    std::uint64_t diffs = 0;
+    int first_row = -1, first_col = -1;
+    std::uint8_t first_eng = 0, first_mine = 0;
+    for (int r = g_sverY0; r < g_sverY1; ++r) {
+        const std::uint8_t* p = &g_sverPost[static_cast<size_t>(r) * g_sverWidth];
+        const std::uint8_t* q = &g_sverScratch[static_cast<size_t>(r) * g_sverWidth];
+        if (memcmp(p, q, static_cast<size_t>(g_sverWidth)) == 0) continue;
+        for (int c = 0; c < g_sverWidth; ++c) {
+            if (p[c] != q[c]) {
+                ++diffs;
+                if (first_row < 0) {
+                    first_row = r; first_col = c;
+                    first_eng = p[c]; first_mine = q[c];
+                }
+            }
+        }
+    }
+    ++g_sverChecked;
+    g_sverMismatches += diffs;
+    ++g_sverCount;
+    if (diffs) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "[SVER] DIFF spec draw: %llu px, first (row %d, col %d) eng %02X mine %02X\r\n",
+                      static_cast<unsigned long long>(diffs),
+                      first_row, first_col, first_eng, first_mine);
+        Log(line);
+    }
+    if (g_sverCount >= kSverCap) {
+        char line[160];
+        std::snprintf(line, sizeof(line),
+                      "[SVER] done: %d draws, %llu px-diffs total\r\n",
+                      g_sverCount, static_cast<unsigned long long>(g_sverMismatches));
+        Log(line);
+        g_sverArmed = false;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Journal hooks (called from rendertiming's stage-8 wrappers, render thread).
 
@@ -794,7 +964,6 @@ bool journal_sprite(const void* slp, int x, int y, int width, int height,
     Entry& e = g_journal.emplace_back();
     e.kind = K_Sprite;
     e.impl = slpblit::get_impl();
-    e.spec_compact = false;
     slpblit::SnapshotGlobals(e.ctx);
     slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
     e.slp = slp;
@@ -805,7 +974,7 @@ bool journal_sprite(const void* slp, int x, int y, int width, int height,
     return true;   // handled — the wrapper must NOT run the vanilla draw
 }
 
-bool journal_special(const void* slp, int x, int y, int width, int height,
+bool journal_special(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
                      int data_offset, int outline_offset, int fog) {
     if (!g_capturing) return false;   // before the first sprite: vanilla inline
     Entry& e = g_journal.emplace_back();
@@ -813,29 +982,44 @@ bool journal_special(const void* slp, int x, int y, int width, int height,
     e.impl = slpblit::get_impl();
     // snapshot AFTER the walk's ASMSetStaticClipMask/special-colour calls for
     // this node (the wrapper runs at the draw site — the state of record)
-    if (g_fastPath) {
-        // [P1-FAST] compact snapshot: only the fields the spec interpreter
-        // reads (verified against every c. read in CtxSpecialDraw_SpriteImpl
-        // + SpecDrawRows/SpecFindPair/SpecFillRun) — ~1/4 the bytes of the
-        // full BlitContext
-        slpblit::snapshot_spec_compact(e.sctx);
-        e.spec_compact = true;
-        slpblit::draw_row_span_compact(e.sctx, y, height, &e.rows_y0, &e.rows_y1);
-        if (e.rows_y0 < e.sctx.Draw_Y) e.rows_y0 = e.sctx.Draw_Y;
-        const int mask_end = e.sctx.static_clip_mask + 1;
+    if (g_fastPath && node) {
+        // [P1-RING] node-pointer journaling: the draw args and the special
+        // colours are all derivable from the occluded node at replay time; only
+        // the RING-CONSTANT state is snapshotted, once per distinct
+        // ASMSetStaticClipMask parameter set (detected by the mask-set fields
+        // moving — a new ring). Ring-constant snapshot = ~48 bytes per ring
+        // instead of ~130+ bytes per draw.
+        slpblit::SpecCompactCtx snap;
+        slpblit::snapshot_spec_compact(snap);
+        if (g_specRings.empty()
+            || g_specRings.back().Line_List != snap.Line_List
+            || g_specRings.back().Draw_X != snap.Draw_X
+            || g_specRings.back().Draw_Y != snap.Draw_Y
+            || g_specRings.back().static_clip_mask != snap.static_clip_mask
+            || g_specRings.back().Buffer_Line_Ptrs != snap.Buffer_Line_Ptrs)
+            g_specRings.push_back(snap);
+        e.node = node;                                   // the occluded node
+        e.ring = static_cast<int>(g_specRings.size()) - 1;
+        // visible span (PlanRows clamp x mask extent) — computed at journal
+        slpblit::draw_row_span_compact(snap, y, height, &e.rows_y0, &e.rows_y1);
+        if (e.rows_y0 < snap.Draw_Y) e.rows_y0 = snap.Draw_Y;
+        const int mask_end = snap.static_clip_mask + 1;
         if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
+        e.slp = nullptr;   // args derive from the node at replay
+        e.x = e.y = e.w = e.h = e.data_off = e.outline_off = e.fog = 0;
     } else {
+        // full-snapshot baseline path (fast package off — the A/B baseline)
         slpblit::SnapshotGlobals(e.ctx);
-        e.spec_compact = false;
+        e.node = nullptr;
         slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
         if (e.rows_y0 < e.ctx.Draw_Y) e.rows_y0 = e.ctx.Draw_Y;
         const int mask_end = e.ctx.static_clip_mask + 1;
         if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
+        e.slp = slp;
+        e.x = x; e.y = y; e.w = width; e.h = height;
+        e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
     }
-    e.slp = slp;
-    e.x = x; e.y = y; e.w = width; e.h = height;
-    e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
-    e.view = nullptr; e.node = nullptr; e.area = nullptr;
+    e.view = nullptr; e.area = nullptr;
     ++g_specJournaled;
     return true;
 }
@@ -845,7 +1029,6 @@ bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area) {
     Entry& e = g_journal.emplace_back();
     e.kind = K_Gdi;
     e.impl = 0;
-    e.spec_compact = false;
     // the surface/mask state of record (Buffer_Line_Ptrs, span chains,
     // Min/Max_Line, Min/Max_Span_Px) for the transcribed line primitives
     slpblit::SnapshotGlobals(e.ctx);
@@ -1110,6 +1293,8 @@ void initializeSpritereplay(HMODULE module) {
     }
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_GDIV") && len > 0)
         g_gdivArmed = _stricmp(env, "1") == 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_SVER") && len > 0)
+        g_sverArmed = _stricmp(env, "1") == 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_FAST") && len > 0)
         g_fastPath = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AUTO") && len > 0) {

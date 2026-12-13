@@ -798,6 +798,13 @@ bool check_chat_command(const char* str)
                  "(auto mode overrides it in the MTF phase)",
                  spritereplay::fast() ? "on" : "off");
         }
+        else if (!_stricmp(arg, "sver"))
+        {
+            spritereplay::arm_spec_verify(!spritereplay::spec_verify_armed());
+            chat("P1 spec-verify: %s (next 300 spec draws: engine vs ring-derived replay diff, "
+                 "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
+                 spritereplay::spec_verify_armed() ? "armed" : "off");
+        }
         else if (!_stricmp(arg, "stats"))
         {
             static char stats[1024];
@@ -815,7 +822,7 @@ bool check_chat_command(const char* str)
         }
         else
         {
-            chat("usage: /p1 on|off|ab|ab1|ab2|ab0|gdiv|stats");
+            chat("usage: /p1 on|off|ab|ab1|ab2|ab0|gdiv|sver|auto|fast|stats");
             chat("on = band-split stage-8 replay (ctx mode only), ab = per-frame "
                  "sequential-vs-bands diff (gb-p1replay.log)");
         }

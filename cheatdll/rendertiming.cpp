@@ -587,8 +587,11 @@ int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
     return result;
 }
 
-int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
-                             int data_offset, int outline_offset, int fog) {
+// [P1-RING] the implementation behind the naked thunk below. The occluded
+// node pointer arrives as the hidden first argument (see RT_Stage8Special).
+// extern "C" so the thunk's inline asm can resolve the plain symbol name.
+extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int x, int y, int width, int height,
+                                            int data_offset, int outline_offset, int fog) {
     // [P1] spec sub-pass draws are journaled INTO THE BAND WALK (they are
     // level-ordered content — deferring them put selection rings on top of
     // occluding units). The site fires thousands of times per frame in busy
@@ -601,7 +604,7 @@ int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
     const bool sample = (++journal_seq & 15u) == 0u;
     if (sample) {
         const std::uint64_t jstart = QpcNow();
-        const bool journaled = spritereplay::journal_special(slp, x, y, width, height,
+        const bool journaled = spritereplay::journal_special(node, slp, x, y, width, height,
                                                              data_offset, outline_offset, fog);
         const std::uint64_t jcost = QpcNow() - jstart;
         if (journaled) {
@@ -618,15 +621,46 @@ int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
         bucket_add(B_Stage8Special, jcost + (QpcNow() - start));
         return result;
     }
-    if (spritereplay::journal_special(slp, x, y, width, height,
+    if (spritereplay::journal_special(node, slp, x, y, width, height,
                                       data_offset, outline_offset, fog)) {
         bucket_add(B_Stage8Special, 0);   // count the call; cost rides in the weighted sample
         return 0;
     }
+    // [SPEC-VERIFY] on vanilla frames, wrap the engine's spec draw to
+    // ground-truth the ring-derived replay (see spritereplay)
+    const bool sver = spritereplay::spec_verify_begin(node, slp, x, y, width, height,
+                                                      data_offset, outline_offset, fog);
     const std::uint64_t start = QpcNow();
     const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    if (sver)
+        spritereplay::spec_verify_end(node, slp, x, y, width, height,
+                                      data_offset, outline_offset, fog);
     bucket_add(B_Stage8Special, QpcNow() - start);
     return result;
+}
+
+// [P1-RING] the occluded node pointer is live in EDI at the spec call site
+// (listing 0x0060F445: `mov edi, [eax+ecx*4]` loads Occluded_List[i]; the
+// argument pushes before the 0x0060F4B3 call use only eax/ecx/edx). The
+// naked thunk forwards it as the hidden first argument of the cdecl
+// implementation; ebx/esi/edi/ebp pass through untouched and the trailing
+// `ret` keeps the site's cdecl stack contract (the caller cleans its own
+// 32 bytes of arguments).
+__declspec(naked) void __cdecl RT_Stage8Special(void) {
+    _asm {
+        push dword ptr [esp+24h]   ; fog           (offsets shift +4 per push)
+        push dword ptr [esp+20h]   ; outline_offset
+        push dword ptr [esp+1Ch]   ; data_offset
+        push dword ptr [esp+18h]   ; height
+        push dword ptr [esp+14h]   ; width
+        push dword ptr [esp+10h]   ; y
+        push dword ptr [esp+0Ch]   ; x
+        push dword ptr [esp+8]     ; slp
+        push edi                   ; occluded node
+        call RT_Stage8SpecialImpl
+        add  esp, 24h
+        ret
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1406,14 +1406,44 @@ Results (Dec 2026 sweep, post fog-family transcription):
   (~9-12K spec draws/frame — the sub-pass loops over the occluded list
   per ring node). The structural next step, if pursued: ring-level
   sub-pass journaling (one entry per Special1Color node instead of one
-  per occluded draw — entry count drops ~20x; the band replay re-runs
-  the vanilla filter loop per band and derives per-occluded ctx state by
-  transcribing ASMSet_Special_Colors, which reads shape fields) —
-  expected ~0.4-0.5 ms/frame, but it is a real design item (setter
-  transcription + filter replication). Also note: the MTF compact path
-  has not yet been bit-exact-validated in MT frames (the perf demo ran
-  AB off) — a short `/p1 on + /p1 fast on + /p1 ab` session would diff
-  the compact path per frame before trusting it fully.
+  per occluded draw — entry count drops ~20x). **IMPLEMENTED 2026-12-14
+  — see the [P1-RING] note below; the compact path it references was
+  superseded by the ring path, and its AB-validation debt transferred to
+  the ring path's [SPEC-VERIFY].** The [P1-RING] implementation
+  (2026-12-14): the occluded node pointer is live in EDI at the spec
+  call site (listing 0x0060F445: `mov edi, [eax+ecx*4]` loads
+  Occluded_List[i]; the argument pushes use only eax/ecx/edx) —
+  recovered by a `__declspec(naked)` thunk at the site (the project's
+  first naked thunk: forwards EDI as a hidden first cdecl argument to
+  RT_Stage8SpecialImpl; ebp/ebx/esi/edi pass through untouched,
+  trailing `ret` keeps the site's cdecl stack contract — the caller
+  cleans its own 32 argument bytes). The journal now stores ONLY the
+  occluded node pointer (4 bytes) + a ring id per spec draw;
+  ring-constant state (mask table + anchor + clip extents) is
+  snapshotted once per distinct ASMSetStaticClipMask parameter set
+  (change detected by the 4 mask-set fields moving) into a ring table
+  (~48 bytes per ring, ~20-40 rings/frame vs ~12K draws). At replay,
+  EVERYTHING derives from the occluded node + ring header: draw args
+  from node->Shape_Base/Draw_X/Draw_Y/Shape->{Width,Height,Data,
+  Outline}/Draw_Flag&3, special colours from the transcribed setters
+  over the node's packed OcclusionColor1/2 dwords. Entry footprint for
+  spec drops ~250 → ~28 bytes; the journal per draw = node + ring id +
+  span + ring compare (4 field reads). **Validation: [SPEC-VERIFY]**
+  (`/p1 sver`, EFPATCH_P1_SVER=1, 300-draw cap) — the GDIV pattern for
+  the spec path: snapshot the draw's rows, unwind the engine draw,
+  replay through the ring derivation into a scratch, diff (`SVER: DIFF`
+  lines = ring-path bugs; zero = ground truth).
+  **idb_types.h CORRECTION (2026-12-14):** DClipInfo_Node's
+  "OccludingShape" (TShape*) / "OccludingShapeNum" fields are an IDA
+  type-guess error — they are PACKED COLOUR DWORDS
+  (ASMSet_Special_Colors 0x651940 byte-replicates the low byte of each
+  into special_color1/2; a heap pointer as input would make spec fills
+  heap-address-dependent). Renamed to OcclusionColor1/OcclusionColor2
+  (all struct variants). `Special1Color` IS a real TShape* (consumed by
+  TShape::GetClipMask) and `reserved` is load-bearing (the second
+  GetClipMask argument — the mask cache key); both documented in the
+  struct. The compact spec snapshot path was REMOVED (superseded by the
+  ring path; full-snapshot remains as the [P1-FAST=off] A/B baseline).
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →

@@ -14710,8 +14710,16 @@ union DClipInfo_Node__$CE944DA8E8C94AC155CFDE50C09AA448
 #pragma pack(push, 8)
 struct DClipInfo_Node__$E3F7B0049358EB6B826F00D92ADEFB4E__$F88B3A3F27B3ED3C9D9259F2B022B6F6
 {
-  TShape *OccludingShape;
-  int OccludingShapeNum;
+  // CORRECTED 2026-12-14 (was: TShape* OccludingShape / int OccludingShapeNum —
+  // IDA type-guess error). Evidence: ASMSet_Special_Colors (0x651940) consumes
+  // node+0x40/+0x44 as PACKED COLOUR DWORDS — dword_7A4094/98 =
+  // (in & 0xFFFF0000) | ((in & 0xFF) * 0x0101) (low byte replicated into
+  // bytes 0-1, bytes 2-3 pass through) — and the spec fills paint those bytes
+  // directly. A heap pointer as input would make fills heap-address-dependent.
+  // The capture side stores them from color_table->UnitOutlineColor-style
+  // palette indices (RGE_Static_Object::draw -> VIEW_Occlusion_Color).
+  int OcclusionColor1;             // packed dword -> special_color1
+  int OcclusionColor2;             // packed dword -> special_color2
   int Special1Color;
   int reserved;
 };
@@ -14740,8 +14748,11 @@ union DClipInfo_Node__$E3F7B0049358EB6B826F00D92ADEFB4E
   #pragma pack(push, 8)
   struct
   {
-    TShape *OccludingShape;
-    int OccludingShapeNum;
+    // CORRECTED 2026-12-14 (was: TShape* OccludingShape / int OccludingShapeNum
+    // — IDA type-guess error): packed colour dwords consumed by
+    // ASMSet_Special_Colors (0x651940), see the named struct variant above.
+    int OcclusionColor1;
+    int OcclusionColor2;
     int Special1Color;
     int reserved;
   };
@@ -14806,10 +14817,16 @@ struct DClipInfo_Node
     #pragma pack(push, 8)
     struct
     {
-      TShape *OccludingShape;
-      int OccludingShapeNum;
+      // CORRECTED 2026-12-14 (was: TShape* OccludingShape / int
+      // OccludingShapeNum — IDA type-guess error): packed colour dwords
+      // consumed by ASMSet_Special_Colors (0x651940), see the named struct
+      // variant above. Special1Color IS a real TShape* (consumed by
+      // TShape::GetClipMask); `reserved` is load-bearing too — it is the
+      // second GetClipMask argument (the clip-mask cache key).
+      int OcclusionColor1;         // -> special_color1 (packed: byte0 replicated into 0-1)
+      int OcclusionColor2;         // -> special_color2 (same packing)
       int Special1Color;
-      int reserved;
+      int reserved;                // GetClipMask cache key (NOT unused)
     };
     #pragma pack(pop)
     #pragma pack(push, 8)
