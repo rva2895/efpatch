@@ -374,6 +374,75 @@ viewports with many sprites (large mask) this is several ms ST.
 * `add_to_timing` bookkeeping (atomic counters if workers report),
 * anything touching `prior_objs` occlusion marking.
 
+### 5.6 [P4] stage5 region — occlusion compares + master-mask building (analysis, deferred)
+
+**What the region is.** The bracket between `Merge_n_Align`'s return
+(vft 0x0060EFF3) and the compose prep (~0x0060F1C7), measured as `stage5
+reg`. It implements the renderer's frame-coherence optimization: a sprite
+whose captured node is UNCHANGED since the previous frame (same 33-word
+Shape_Info prefix — `repe cmpsw` over [node+0Ch], i.e. same shape instance
+at the same screen position) keeps its old pixels on `render_area`; every
+new/moved node has its silhouette ADDED to the master mask so the compose
+copies terrain underneath (erasing stale content). Per y-line, two loops:
+
+1. futur side: for each captured node with Draw_Level ≥ 6, scan the prior
+   y-line chain for a match → on match mark the prior node
+   `Node_Type = -1` (byte write, offset 0x2C); on no match →
+   `AddShape_Align` / `Add_GDI_Clip_Mask` into the master mask;
+2. prior side: for each prior node still unmarked, scan the futur chain →
+   match means "still present, nothing to do"; no match → mask add.
+
+**Measured cost.** `stage5 reg` ≈ 0.5 ms/frame lifetime (74.8 s over the
+demo; 0.645 ms/frame in SEQ demo windows, 0.375 in MT windows) — the #2
+vft item after the stage-8 group. The measured `span shape` row
+(AddShape_Align, ~520 calls/frame) sits INSIDE the region, so the compare
+loops alone are roughly stage5 − span_shape ≈ 0.42 ms (SEQ windows) /
+~0.15 ms (MT windows). **The MT-window split matters**: in MT frames the
+region is already much cheaper than in SEQ frames — the leading
+hypothesis is duplicate-game-tick rendering (at ~103 fps over a slower
+tick stream, consecutive frames capture identical state, every futur node
+matches its prior immediately, and the compare loops degenerate toward
+O(F+P)); an alternative explanation is plain scene variance between the
+alternating windows. The split is uninstrumented today — the compare
+loops are inline vft code with no call-site hooks, so ANY stage5 work
+(compare instrumentation included) requires a **mid-function detour**:
+patch the instruction after the Merge_n_Align call (0x0060EFF3) with a
+jump to a reimplementation stub and jump back to the compose prep
+(0x0060F1C7). The region is single-entry/single-exit and reloads all
+state from the vft frame ([ebp+...]) — the stub must preserve ebp (the
+vft frame pointer, read by the continuation) which the compiled ABI
+guarantees. This would be the project's first flow-redirect patch
+(existing hooks are call-site redirects and prologue trampolines) — the
+main entry barrier.
+
+**Parallelization design (if pursued).** The per-y-line units are
+disjoint: each y-line's futur/prior chains are exclusive to it, and the
+match marks (byte writes to `prior->Node_Type`) touch only nodes of the
+same y-line. The shared mutation is the master-mask building
+(AddShape_Align/AddSpan) — sprite footprints span MANY mask rows, so
+concurrent adds race on shared row span-chains; span unions are
+order-independent as sets but the manager is not thread-safe. Design:
+one parallel pass over y-line bands performing both compare loops and
+deferring mask-add items to per-y-line work lists, followed by a serial
+pass applying them in y-line order (union = order-independent). Expected
+gain: only the compare share parallelizes — ~0.15 ms (MT frames) to
+~0.42 ms (SEQ frames) at ~5 workers → **realistic MT-frame saving
+~0.1 ms, up to ~0.25 ms in heavy scenes**; the serial mask build (~0.2
+ms) stays. Prerequisites: the mid-function detour (new patch shape,
+needs instruction-exact listing verification of 0x0060EFF3–0x0060F1C7
+register liveness), a serial-reimplementation first iteration as the
+validation gate (visual + A/B + a mask-state sanity check), and split
+counters (compare vs build) inside the stub to confirm the duplicate-
+tick hypothesis.
+
+**Verdict (2026-12-13): DEFER.** In MT frames the parallelizable share
+is only ~0.15 ms — the detour risk outweighs the gain for now.
+Re-evaluate if (a) live heavy-scene play shows `stage5 reg` growing well
+past 1 ms (the compares scale with node count; demos under-represent
+late-game node churn), or (b) the present-cap limitation is lifted,
+making draw-time reductions convert to fps directly. Until then the
+region stays vanilla; this section is the recorded design.
+
 ## 6. Roadmap
 
 1. **Instrument first** (cheap, no risk): QPC band timers around
@@ -1296,6 +1365,30 @@ Results (Dec 2026 sweep, post fog-family transcription):
   and the phase-to-phase frame deltas in log order; unstamped pre-auto
   log history is skipped automatically; `-Tail N` limits to the last N
   stamped windows).
+  **[P1-FAST] IMPLEMENTED (2026-12-13 ~21:45, commit 9b84b3d+):** (b1)
+  compact spec snapshots — `SpecCompactCtx` (slpblit) carries ONLY the 12
+  fields the spec interpreter reads (verified against every `c.` field read
+  in CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/SpecFillRun:
+  Min/Max_Line, Min/Max_Span_Px, Buffer_Line_Ptrs, Draw_X/Y,
+  static_clip_mask, Line_List, special colors + enabled — no xlate, no
+  shadowing, no color_xform, no span chains, no bounds_guard); journal side
+  snapshots ~48 bytes instead of the ~130-byte context, band replay fills a
+  per-band-zeroed scratch ctx with 12 field stores (no per-entry 190-byte
+  copy). (b2) per-band pre-partitioned journal lists — stage8_end
+  partitions entry indices per band in O(N) (`band_of` inverts the
+  base/rem band-layout arithmetic exactly; dead entries excluded;
+  multi-band straddlers appended to every band they touch in journal
+  order), so each band walks only its own list and the B×N cross-band skip
+  scan disappears. Both gated on the [P1-FAST] package flag; the full-scan
+  path remains as the A/B baseline. **[P1-AUTO] is now a 3-phase rotation
+  seq → MT → MTF (MT + fast package), N windows each** — the demo A/B
+  measures the package against current P1 MT directly in the same run
+  (phase stamps: `p1 phase: seq|MT|MTF`; `/p1 fast` toggles the package
+  manually, auto overrides in the MTF phase; EFPATCH_P1_FAST=0 default-off
+  switch). Analyzer groups all three phases. Expected from the demo data:
+  spec journal 0.53 → ~0.25 ms and band replay 0.61 → ~0.45 ms (heavy
+  scene ~1.7 ms), i.e. ~0.3-0.4 ms/frame over current P1 MT. Run the demo
+  with `/p1 auto N` again and compare the three phases.
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
