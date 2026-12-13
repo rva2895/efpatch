@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "zoom.h"
+#include "bandpool.h"
 #include "palfile.h"
 #include "fog.h"
 
@@ -296,24 +297,16 @@ struct PresentFrameShared {
     int bands;
     bool minify;                       // band path selector: 0.5x area filter
     PresentBandCtx* ctxs;
-    volatile LONG nextBand;            // atomic band grab, counts down from bands + 1
-    volatile LONG remaining;           // compute threads not finished
 };
 
 constexpr int kPresentMaxWorkers = 8;
 bool g_presentMt = false;              // 4+ cores: MT present, full blend window
 int g_presentWorkerTarget = 0;         // pool size: cores - 2, capped
-int g_presentWorkerCount = 0;          // successfully started workers
 PresentBandCtx g_presentBandCtxs[kPresentMaxWorkers + 1];
 PresentFrameShared g_presentFrame;
 std::vector<std::uint8_t> g_presentBandBuf;   // bands*2*visW processed-row slots
 LONG g_presentBandBufVisW = 0;
 int g_presentBandBufBands = 0;
-
-HANDLE g_presentWorkerHandles[kPresentMaxWorkers] = {};
-HANDLE g_presentKickSem = NULL;        // one count releases one parked worker
-HANDLE g_presentDoneEvent = NULL;      // auto-reset: last compute thread signals
-bool g_presentWorkersStarted = false;
 
 // Processes one horizontal band of the blend frame: the vertical rows
 // [y0, y1) straight into the screen rows, with the horizontal op pass for
@@ -442,44 +435,15 @@ void PresentBandRunMin(PresentFrameShared& f, int band)
     ctx.minifyCycles += minify;
 }
 
-// Parked worker: one semaphore count per frame releases one worker, which
-// grabs bands through the atomic counter until exhausted, then counts down
-// the join barrier. Lives for the process lifetime (the DLL is never
-// unloaded); teardown is process exit.
-static unsigned int __stdcall presentWorkerThread(void*)
+// The present's band dispatcher for bandpool::run_parallel (the pool is the
+// zoom.cpp machinery extracted to bandpool.cpp — see bandpool.h).
+static void PresentBandDispatch(void* user, int band)
 {
-    for (;;) {
-        if (WaitForSingleObject(g_presentKickSem, INFINITE) != WAIT_OBJECT_0)
-            return 0;
-        for (;;) {
-            const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
-            if (b < 0) break;
-            if (g_presentFrame.minify)
-                PresentBandRunMin(g_presentFrame, static_cast<int>(b));
-            else
-                PresentBandRun(g_presentFrame, static_cast<int>(b));
-        }
-        if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
-            SetEvent(g_presentDoneEvent);
-    }
-}
-
-// Spawns the worker pool once (MT mode only). Failure degrades gracefully:
-// bands collapse to 1 and the frame runs single-threaded at full blend
-// quality.
-void EnsurePresentWorkers()
-{
-    if (g_presentWorkersStarted) return;
-    g_presentWorkersStarted = true;
-    g_presentKickSem = CreateSemaphore(NULL, 0, kPresentMaxWorkers, NULL);
-    g_presentDoneEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (!g_presentKickSem || !g_presentDoneEvent) return;
-    while (g_presentWorkerCount < g_presentWorkerTarget) {
-        HANDLE h = reinterpret_cast<HANDLE>(_beginthreadex(
-            NULL, 0, presentWorkerThread, nullptr, 0, nullptr));
-        if (!h) break;
-        g_presentWorkerHandles[g_presentWorkerCount++] = h;
-    }
+    PresentFrameShared& f = *static_cast<PresentFrameShared*>(user);
+    if (f.minify)
+        PresentBandRunMin(f, band);
+    else
+        PresentBandRun(f, band);
 }
 
 void Log(const char* message) {
@@ -546,7 +510,7 @@ void ReportPresentTiming(std::uint32_t scale) {
     // Dividing by the compute-thread count turns them into per-thread CPU
     // estimates (slightly inflated by preemption and fork-join ramp); the
     // avg/max pair is the actual wall truth.
-    const int computeThreads = g_presentMt ? g_presentWorkerCount + 1 : 1;
+    const int computeThreads = g_presentMt ? bandpool::worker_count() + 1 : 1;
     char line[224]{};
     std::snprintf(line, sizeof(line),
                   "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f, minify %.2f per thread), max %.2f ms over %lu frames @ %.2fx\r\n",
@@ -633,8 +597,8 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         // so transitional frames whose extent lags the animated scale
         // degrade to nearest-like sampling instead of misaddressing rows.
         EnsureMinColorTable();
-        if (g_presentMt) EnsurePresentWorkers();
-        const int bands = g_presentWorkerCount + 1;
+        if (g_presentMt) bandpool::ensure_workers(g_presentWorkerTarget);
+        const int bands = bandpool::worker_count() + 1;
         // Column span tables: rebuilt whenever the scale or crop geometry
         // moves (one division per column, once per change).
         if (scale != g_minColScale || visW != g_minColVisW || cropW != g_minColCropW) {
@@ -669,18 +633,7 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         g_presentFrame.bands = bands;
         g_presentFrame.ctxs = g_presentBandCtxs;
         g_presentFrame.minify = true;
-        g_presentFrame.nextBand = bands + 1;
-        g_presentFrame.remaining = bands;
-        ResetEvent(g_presentDoneEvent);
-        ReleaseSemaphore(g_presentKickSem, g_presentWorkerCount, NULL);
-        for (;;) {
-            const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
-            if (b < 0) break;
-            PresentBandRunMin(g_presentFrame, static_cast<int>(b));
-        }
-        if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
-            SetEvent(g_presentDoneEvent);
-        WaitForSingleObject(g_presentDoneEvent, INFINITE);
+        bandpool::run_parallel({ &PresentBandDispatch, &g_presentFrame, bands });
         for (int b = 0; b < bands; ++b)
             g_presentMinifyCycles += g_presentFrame.ctxs[b].minifyCycles;
     } else {
@@ -746,8 +699,8 @@ void PresentZoomedFrame(RGE_Main_View* view) {
             // window reduce to a plain copy of one processed row), then
             // writes its vertical rows straight to the screen rows.
             EnsurePresentColorTable();
-            if (g_presentMt) EnsurePresentWorkers();
-            const int bands = g_presentMt ? g_presentWorkerCount + 1 : 1;
+            if (g_presentMt) bandpool::ensure_workers(g_presentWorkerTarget);
+            const int bands = g_presentMt ? bandpool::worker_count() + 1 : 1;
             g_presentFrame.srcRows = srcRows;
             g_presentFrame.dstRows = dstRows;
             g_presentFrame.cropX = cropX;
@@ -778,26 +731,18 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 g_presentFrame.ctxs[b].horizCycles = 0;
                 g_presentFrame.ctxs[b].blendCycles = 0;
             }
-            g_presentFrame.nextBand = bands + 1;
-            g_presentFrame.remaining = bands;
-            if (bands > 1) {
-                ResetEvent(g_presentDoneEvent);
-                ReleaseSemaphore(g_presentKickSem, g_presentWorkerCount, NULL);
+            for (int b = 0; b < bands; ++b) {
+                g_presentFrame.ctxs[b].cacheSrc[0] = -1;
+                g_presentFrame.ctxs[b].cacheSrc[1] = -1;
+                g_presentFrame.ctxs[b].flip = 0;
+                g_presentFrame.ctxs[b].horizCycles = 0;
+                g_presentFrame.ctxs[b].blendCycles = 0;
             }
-            // The main thread participates: grab bands until exhausted
-            // (workers grab from the same counter), then count down the join
-            // barrier — the last compute thread signals completion, and the
-            // join happens before this function returns because the engine
-            // blits the screen surface immediately afterwards.
-            for (;;) {
-                const LONG b = InterlockedDecrement(&g_presentFrame.nextBand) - 1;
-                if (b < 0) break;
-                PresentBandRun(g_presentFrame, static_cast<int>(b));
-            }
-            if (InterlockedDecrement(&g_presentFrame.remaining) == 0)
-                SetEvent(g_presentDoneEvent);
-            if (bands > 1)
-                WaitForSingleObject(g_presentDoneEvent, INFINITE);
+            // The main thread participates via bandpool::run_parallel (the
+            // calling thread grabs bands with the workers), and the join
+            // happens before this function returns because the engine blits
+            // the screen surface immediately afterwards.
+            bandpool::run_parallel({ &PresentBandDispatch, &g_presentFrame, bands });
             for (int b = 0; b < bands; ++b) {
                 g_presentHorizCycles += g_presentFrame.ctxs[b].horizCycles;
                 g_presentBlendCycles += g_presentFrame.ctxs[b].blendCycles;
@@ -1637,6 +1582,17 @@ void initializeGameplayZoom(HMODULE module) {
         ? static_cast<int>(cores - 2 < kPresentMaxWorkers ? cores - 2 : kPresentMaxWorkers)
         : 0;
     if (g_presentWorkerTarget < 1) g_presentMt = false;
+    // The shared band pool (bandpool.cpp) is started HERE, at startup, so the
+    // P3 compose band split works from the first frame — not lazily at the
+    // first zoomed present. Worker count = cores - 2 (main participates as
+    // one more compute thread), the same shape zoom uses; zoom's own MT flag
+    // remains the policy for whether the ZOOM present uses the pool, while
+    // the pool itself is shared infrastructure (compose P3, later P1 bands).
+    // Spawned only from 4 cores: both consumers' gates need >= 2 workers, and
+    // fewer cores would leave the workers parked forever.
+    if (cores >= 4)
+        bandpool::ensure_workers(static_cast<int>(
+            cores - 2 < kPresentMaxWorkers ? cores - 2 : kPresentMaxWorkers));
     g_mixFracLow = static_cast<std::uint8_t>(g_presentMt ? 96 : 110);
     g_mixFracHigh = 160;
     // The band-context array is a static invariant; pin it now so no frame

@@ -45,6 +45,7 @@
 #include <cstring>
 
 #include "rendertiming.h"
+#include "bandpool.h"
 #include "slpblit.h"
 
 namespace {
@@ -716,6 +717,56 @@ bool __fastcall RT_AlphaBlend(RGE_View* view, void*, TShape* dest, int dest_inde
     return result;
 }
 
+// [P3] compose band split: the band callback runs the ORIGINAL PtrSpanCopy
+// over a disjoint vertical sub-rect of src_rect (the span pointer array is
+// passed through unchanged — the function indexes rows consistently with the
+// rect, so sub-rects partition the work; dest_y shifts with the band). Rows
+// are fully disjoint, both surfaces are stable at this point in the frame
+// (docs §5.3), so the union of band writes is exactly the vanilla write set.
+struct ComposeArgs {
+    TDrawArea* area;
+    TDrawArea* dest;
+    int dest_x;
+    int dest_y;
+    tagRECT rect;
+    unsigned __int8** span_ptrs;
+    int bands;
+};
+
+static void compose_band_fn(void* user, int band)
+{
+    ComposeArgs& a = *static_cast<ComposeArgs*>(user);
+    const int h = a.rect.bottom - a.rect.top;
+    const int base = h / a.bands;
+    const int rem = h % a.bands;
+    const int y0 = band * base + (band < rem ? band : rem);
+    const int y1 = y0 + base + (band < rem ? 1 : 0);
+    tagRECT r = a.rect;
+    r.top += y0;
+    r.bottom = a.rect.top + y1;
+    reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(
+        a.area, a.dest, a.dest_x, a.dest_y + y0, &r, a.span_ptrs);
+}
+
+// gate: pool >= 2 workers (zoom init populated it; 4+ cores per the zoom
+// gating), rect tall enough to amortize the fork-join, env kill-switch
+// EFPATCH_COMPOSE_MT=1 (default OFF: the first live run showed the vanilla
+// PtrSpanCopy does NOT decompose along a vertical rect split — see the
+// decompiled body notes at the band callback; do not enable without
+// re-reading that analysis)
+static int g_composeMtEnv = -1;   // -1 unset, 0 off, 1 on
+
+static bool composeMtEnabled(int rect_h)
+{
+    if (g_composeMtEnv < 0) {
+        char v[8] = {};
+        size_t l = 0;
+        g_composeMtEnv = (!getenv_s(&l, v, sizeof(v), "EFPATCH_COMPOSE_MT") && l > 0)
+            ? (_stricmp(v, "1") == 0 ? 1 : 0) : 0;
+    }
+    return g_composeMtEnv != 0 && bandpool::worker_count() >= 2 && rect_h >= 64;
+}
+
 void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest_x, int dest_y,
                                tagRECT* src_rect, unsigned __int8** span_ptrs) {
     const std::uint64_t start = QpcNow();
@@ -725,7 +776,16 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
     // residual at deep zoom (it scales with node count, not tile count)
     if (g_mergeReturn)
         bucket_add(B_Stage5Region, start - g_mergeReturn);
-    reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+    const int rect_h = src_rect->bottom - src_rect->top;
+    if (composeMtEnabled(rect_h)) {
+        // [P3] band-split compose (docs §5.3): B = workers + 1, the calling
+        // thread participates via bandpool::run_parallel
+        ComposeArgs args{ area, dest, dest_x, dest_y, *src_rect, span_ptrs,
+                          bandpool::worker_count() + 1 };
+        bandpool::run_parallel({ &compose_band_fn, &args, args.bands });
+    } else {
+        reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+    }
     bucket_add(B_PtrSpanCopy, QpcNow() - start);
 }
 
