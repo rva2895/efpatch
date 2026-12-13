@@ -238,6 +238,10 @@ namespace {
                 const void* base = occ->Shape_Base;
                 const int xc = occ->Draw_X;
                 const int fog = occ->Draw_Flag & 3;
+                // skip is relative to the OCCLUDED NODE's Draw_Y (the vanilla
+                // draw argument), not the zeroed stored args — an absolute
+                // skip walks the row-header tables into unrelated memory
+                const int skip = y_c - occ->Draw_Y;
                 if (e.impl)
                     slpblit::CtxSpecialDraw_SpriteOpt(scratch, base, xc, y_c, si[4], h_c,
                                                       si[0] + skip * 4, si[1] + skip * 4, fog);
@@ -696,12 +700,13 @@ namespace {
                     const int* si = reinterpret_cast<const int*>(e.node->Shape);
                     const void* base = e.node->Shape_Base;
                     const int xc = e.node->Draw_X;
+                    const int yc = e.node->Draw_Y;
                     const int fog = e.node->Draw_Flag & 3;
                     if (impl)
-                        slpblit::CtxSpecialDraw_SpriteOpt(rc, base, xc, e.y, si[4], si[5],
+                        slpblit::CtxSpecialDraw_SpriteOpt(rc, base, xc, yc, si[4], si[5],
                                                           si[0], si[1], fog);
                     else
-                        slpblit::CtxSpecialDraw_SpriteRef(rc, base, xc, e.y, si[4], si[5],
+                        slpblit::CtxSpecialDraw_SpriteRef(rc, base, xc, yc, si[4], si[5],
                                                           si[0], si[1], fog);
                 } else {
                     rc = e.ctx;
