@@ -88,12 +88,13 @@ namespace {
 
     bool g_enabled = false;   // /p1 on|off (env EFPATCH_P1_MT=1 seeds it); default OFF
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
-    // [P1-FAST] OFF by default (2026-12-14 baseline decision): production P1
-    // MT = the FULL-snapshot spec journal. The compact snapshot measured a
-    // verified −3.3% frame in its 3-phase demo and the ring journal measured
-    // neutral — both deferred behind this flag pending the scroll-heavy
-    // session; re-enable explicitly via EFPATCH_P1_FAST=1 / /p1 fast.
-    bool g_fastPath = false;
+    // [P1-FAST] ON by default (2026-12-14, after the 0.5x volume
+    // measurement): production P1 MT = the COMPACT spec snapshot. Measured:
+    // −3.3% frame at ~12K spec draws, −5.3% (−0.89 ms) at ~57K draws
+    // (0.5x scroll-heavy) — the gain scales with spec volume. The
+    // full-snapshot path remains as the A/B baseline behind
+    // EFPATCH_P1_FAST=0 / /p1 fast off.
+    bool g_fastPath = true;
     int  g_autoWindows = 0;   // /p1 auto N (env EFPATCH_P1_AUTO): 2-phase rotation
                               // seq <-> MT, N windows each; 0 = off. rendertiming
                               // stamps every window with its phase.
@@ -809,26 +810,40 @@ bool fast() { return g_fastPath; }
 void set_auto(int windows_per_phase) {
     g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
     g_autoCount = 0;
-    if (g_autoWindows >= 2) { g_autoPhase = 0; g_enabled = false; }   // rotation starts at seq
+    if (g_autoWindows >= 2) {
+        g_autoPhase = 0;
+        g_enabled = false;      // rotation starts at seq
+        g_fastPath = false;
+    }
 }
 int auto_windows_per_phase() { return g_autoWindows; }
 
 // [P1-AUTO] called by rendertiming at each report-window rollover. Returns
-// the phase stamp for the COMPLETED window and advances the 2-phase
-// baseline rotation (seq <-> plain-P1-MT) at the window boundary —
-// frame-aligned, so every window is a pure-phase sample. With auto off,
-// the stamp is the current manual phase.
+// the phase stamp for the COMPLETED window and advances the 3-phase A/B
+// rotation seq -> MT -> MTF at the window boundary — frame-aligned, so every
+// window is a pure-phase sample:
+//   seq  = vanilla dispatch (the before)
+//   MT   = P1 MT, full-snapshot spec journal (the shipped baseline)
+//   MTF  = P1 MT + [P1-FAST] compact snapshot (the candidate)
+// The MT vs MTF window populations are the automatic fast-vs-base A/B;
+// run it at any zoom — the spec-journal gain scales with spec volume.
+// With auto off, the stamp is the current manual phase.
 const char* auto_window_tick() {
     if (g_autoWindows <= 0)
-        return g_enabled ? "MT" : "seq";
-    const char* stamp = (g_autoPhase == 0) ? "seq" : "MT";
+        return g_enabled ? (g_fastPath ? "MTF" : "MT") : "seq";
+    const char* stamp = (g_autoPhase == 0) ? "seq" : ((g_autoPhase == 1) ? "MT" : "MTF");
     if (++g_autoCount >= g_autoWindows) {
         g_autoCount = 0;
-        g_autoPhase = (g_autoPhase + 1) % 2;
-        g_enabled = g_autoPhase == 1;
+        g_autoPhase = (g_autoPhase + 1) % 3;
+        switch (g_autoPhase) {
+        case 0: g_enabled = false; break;
+        case 1: g_enabled = true; g_fastPath = false; break;   // baseline P1 MT
+        case 2: g_enabled = true; g_fastPath = true; break;    // [P1-FAST] compact
+        }
         char line[96];
-        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/2 -> %s\r\n",
-                      g_autoPhase, g_enabled ? "MT" : "sequential");
+        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/3 -> %s\r\n",
+                      g_autoPhase,
+                      g_enabled ? (g_fastPath ? "MT+fast" : "MT") : "sequential");
         Log(line);
     }
     return stamp;

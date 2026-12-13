@@ -1543,6 +1543,15 @@ Results (Dec 2026 sweep, post fog-family transcription):
   garbled EDI forward — e.g. the two argument-push bugs caught in review
   before any run — produces instant massive SVER diffs on vanilla frames,
   since the thunk executes on every spec draw regardless of P1 state).
+  **[P1-FAST] APPLIED AS DEFAULT (2026-12-14, after the 0.5x volume
+  measurement): production P1 MT = the COMPACT spec snapshot** (verified
+  −0.89 ms/frame / −5.3% vs full-snapshot at ~57K draws/frame; −3.3% at
+  ~12K). The full-snapshot path remains as the A/B baseline behind
+  `EFPATCH_P1_FAST=0` / `/p1 fast off`; the ring journal stays removed
+  (measured neutral). `[P1-AUTO]` returns to the 2-phase seq↔MT rotation
+  for baseline sessions; the 3-phase seq/MT/MTF rotation and the
+  analyzer's MTF support remain for explicit fast-vs-base A/Bs (the
+  compact gain scales with spec volume — run it at 0.5x).
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
