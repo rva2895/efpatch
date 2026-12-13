@@ -1389,6 +1389,31 @@ Results (Dec 2026 sweep, post fog-family transcription):
   spec journal 0.53 → ~0.25 ms and band replay 0.61 → ~0.45 ms (heavy
   scene ~1.7 ms), i.e. ~0.3-0.4 ms/frame over current P1 MT. Run the demo
   with `/p1 auto N` again and compare the three phases.
+  **[P1-FAST] MEASURED (2026-12-13 ~23:43, 3-phase demo: 366/320/320
+  windows, ~82K frames): frame avg seq 5.712 → MT 3.257 → MTF 3.148 ms**
+  (MTF vs MT: −0.11 ms / −3.3%; vs sequential −45% — consistent with the
+  first demo). Per-call spec journal: 0.16 µs (seq dispatch) → 0.06 (MT
+  full snapshot) → **0.05 µs (MTF compact)**; MT bucket 0.694 → 0.661
+  ms/frame. **Verdict: the package is real but SMALL — ~0.1 ms/frame,
+  not the hoped 0.3-0.4** — two offsets ate the estimate: (1) the compact
+  snapshot's replay-side fill_spec_ctx (12 field stores per spec entry)
+  moves rather than removes work — the journal saves ~10-15 ns/call but
+  the band replay pays ~10 back; (2) the B×N skip scan was cheaper than
+  the ~0.25 ms estimate (branch-predictable chain walk), and the
+  partition's index indirection adds a dependent load per painted entry —
+  the band bucket netted only −5%. Both optimizations are kept (default
+  on, no downside), but **the structural spec cost is the ENTRY COUNT**
+  (~9-12K spec draws/frame — the sub-pass loops over the occluded list
+  per ring node). The structural next step, if pursued: ring-level
+  sub-pass journaling (one entry per Special1Color node instead of one
+  per occluded draw — entry count drops ~20x; the band replay re-runs
+  the vanilla filter loop per band and derives per-occluded ctx state by
+  transcribing ASMSet_Special_Colors, which reads shape fields) —
+  expected ~0.4-0.5 ms/frame, but it is a real design item (setter
+  transcription + filter replication). Also note: the MTF compact path
+  has not yet been bit-exact-validated in MT frames (the perf demo ran
+  AB off) — a short `/p1 on + /p1 fast on + /p1 ab` session would diff
+  the compact path per frame before trusting it fully.
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
