@@ -144,6 +144,7 @@
 #include "stdafx.h"
 
 #include <Windows.h>
+#include <intrin.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -240,6 +241,15 @@ int g_refabDumps = 0;         // cap on before/ref/opt tile dumps
 // per timed path; in refab the REF and OPT blits are timed separately within
 // the same call (paired samples: same sprite, same masks, same cache state),
 // and a ring of opt/ref cycle ratios feeds the median/p95 in the stats dump.
+//
+// NOTE: the per-run pixel-mix counters (PixStats/g_pix) were REMOVED
+// 2026-12-13: the codegen audit showed they cost ~18-22 memory RMWs per run
+// (uint64 counters = add+adc pairs; the opaque memcpy/memset calls force the
+// compiler to commit the global increments per run — no register hoisting)
+// ≈ 2/3 of the short-run per-run cost. They served their purpose (the pixel
+// mix and run-length distribution that drove opt-1/opt-2 are recorded in
+// docs §7.6.1); re-add behind a diagnostic knob if profiling is ever needed
+// again — the bench harness measures timing without them.
 double g_countsPerMs = 0.0;
 
 std::uint64_t QpcNow() {
@@ -274,24 +284,6 @@ constexpr int kRatioRing = 4096;
 std::uint16_t g_refabRatio[kRatioRing] = {};
 std::uint32_t g_refabRatioIdx = 0;
 std::uint64_t g_refabRatioSamples = 0;
-
-// ---------------------------------------------------------------------------
-// Pixel-mix counters (always on; ~free — incremented per run in Emit, REF
-// path only so refab doesn't double-count). They exist to pick optimization
-// targets by data instead of guesswork.
-struct PixStats {
-    std::uint64_t px_op[5] = {};      // OP_COPY..OP_XLATE pixels
-    std::uint64_t px_fog = 0;
-    std::uint64_t px_nofog = 0;
-    std::uint64_t px_mirror = 0;
-    std::uint64_t px_forward = 0;
-    std::uint64_t px_fast = 0;
-    std::uint64_t px_clipped = 0;
-    std::uint64_t runs_bucket[5] = {}; // <8, 8..15, 16..31, 32..92, >92
-    std::uint64_t runs = 0;
-    std::uint64_t calls = 0;           // Emit invocations
-};
-PixStats g_pix;
 
 // --- ASM entry points (fallback path) ---
 using AsmDrawFn = int(__cdecl*)(const void*, int, int, int, int, int, int, int);
@@ -434,18 +426,83 @@ struct Masks {
 #include "slpdiff_fwd_fog_lanes_fill.inc"
 #include "slpdiff_fwd_fog_lanes_fillx.inc"
 
+// ---------------------------------------------------------------------------
+// OPT fast-path try (Opt only, never compiled into the reference path):
+// handles the overwhelming majority of runs — non-fog copy/fill/fillx —
+// INLINE at the interpreter call sites, so short runs (76% are 1-7 px)
+// skip the Emit call, the fog table machinery and the generic loop's
+// per-pixel mask arithmetic entirely. Non-fog masks are identity:
+//   copy  = raw copy          (loc_648006..)
+//   fill  = constant byte     ((c & FF) | 0)
+//   fillx = constant byte when the xform dword's bytes are uniform
+//           ((c & FF) | xa_byte; live cxform 10101010 always uniform)
+// Guarded runs (m.dst_lo) and everything else fall through to Emit.
+// Inner loops step by dword where the value allows; memcpy/memset for
+// long runs. Mirror descends (src[0] = rightmost pixel).
+template <bool Mirror>
+__forceinline bool EmitTryFast(uint8_t* const row_base, const int x,
+                               const uint8_t* src, const int len,
+                               const PixOp op, const uint32_t fill, const Masks& m)
+{
+    if (m.fog || m.dst_lo) return false;
+    uint8_t* const q = row_base + x;
+    if (op == OP_COPY)
+    {
+        if (!Mirror)
+        {
+            // [2] short forward copies: dword loop (the asm's loc_648006
+            // shape) — beats the reference generic loop's per-byte lane
+            // arithmetic; memcpy stays for the long runs
+            int j = 0;
+            for (; j + 4 <= len; j += 4)
+                *reinterpret_cast<uint32_t*>(q + j) =
+                    *reinterpret_cast<const uint32_t*>(src + j);
+            for (; j < len; ++j) q[j] = src[j];
+            return true;
+        }
+        for (int j = 0; j < len; ++j) q[-j] = src[j];
+        return true;
+    }
+    if (op == OP_XLATE)
+    {
+        // non-fog xlate through identity masks = pure table lookup on dst
+        // (loc_64A1BF: (xlate[dst] | or) & and with or=0, and=FF). The
+        // miscbugfix mirror len-3 dst≡2 skip (see Emit) applies here too.
+        if (Mirror && len == 3 &&
+            (reinterpret_cast<uintptr_t>(q) & 3) == 2)
+            return true;                    // patched-out handler: no paint
+        for (int j = 0; j < len; ++j)
+        {
+            const int j2 = Mirror ? -j : j;
+            q[j2] = m.xlate[q[j2]];
+        }
+        return true;
+    }
+    if (op == OP_FILL || op == OP_FILLX)
+    {
+        uint32_t xa = 0;
+        if (op == OP_FILLX)
+        {
+            xa = m.color_xform_and;
+            const uint8_t b0 = static_cast<uint8_t>(xa);
+            if (((xa >> 8) & 0xFF) != b0 || ((xa >> 16) & 0xFF) != b0 ||
+                ((xa >> 24) & 0xFF) != b0)
+                return false;
+        }
+        const uint8_t v = static_cast<uint8_t>(fill | xa);
+        if (!Mirror) { memset(q, v, static_cast<size_t>(len)); return true; }
+        for (int j = 0; j < len; ++j) q[-j] = v;
+        return true;
+    }
+    return false;
+}
+
+
+
 template <bool Mirror, int Opt>
 void Emit(uint8_t* const row_base, const int x, const uint8_t* src, const int len,
           const PixOp op, const uint32_t fill, const Masks& m) {
-    // pixel-mix counters (REF path only so refab doesn't double-count)
-    if (!Opt) {
-        g_pix.calls++;
-        g_pix.runs++;
-        g_pix.runs_bucket[len < 8 ? 0 : len < 16 ? 1 : len < 32 ? 2 : len <= 92 ? 3 : 4]++;
-        g_pix.px_op[op] += static_cast<std::uint64_t>(len);
-        if (m.fog) g_pix.px_fog += len; else g_pix.px_nofog += len;
-        if (Mirror) g_pix.px_mirror += len; else g_pix.px_forward += len;
-    }
+
     // The miscbugfix "renderer fix" (writeNops(0x0064DC8D, 25)) NOPs out the
     // body of loc_64DC8D, the MIRROR XLATE lane handler for window size 3 at
     // dst ≡ 2 (mod 4) — the patched handler only does `edi -= 3` and returns,
@@ -457,6 +514,59 @@ void Emit(uint8_t* const row_base, const int x, const uint8_t* src, const int le
     if (Mirror && !m.fog && op == OP_XLATE && len == 3 &&
         (reinterpret_cast<uintptr_t>(row_base + x) & 3) == 2)
         return;
+    // ===================== OPT fast paths (Opt == 1) =====================
+    // The pixel-mix counters (2026-12-13 session): copy 82.4%, fill 11.8%,
+    // xlate 3.9%, xform 0.9%, fillx 0.9% — and the reference loop costs
+    // ~3x the ASM per pixel (per-byte mask arithmetic vs the ASM's dword
+    // writes). The reference computes the same trivial identities through
+    // the generic loop; OPT replaces them wholesale:
+    //   non-fog copy  = raw copy  (masks are identity; loc_648006..)
+    //   non-fog fill  = constant byte      (v = (c & FF) | 0)
+    //   non-fog fillx = constant byte when the xform dword's four bytes are
+    //                   equal (v = (c & FF) | xa_byte); live cxform is
+    //                   uniform (10101010) so this always fires live
+    // Bounds-guarded runs keep the reference loop (guard is a validation
+    // mode; production runs unguarded). Everything else — fog runs, xlate,
+    // xform — stays on the reference loop until measured.
+    if (Opt && !m.dst_lo && !m.fog)
+    {
+        if (op == OP_COPY)
+        {
+            if (!Mirror)
+            {
+                if (len >= 16) { memcpy(row_base + x, src, static_cast<size_t>(len)); return; }
+            }
+            else
+            {
+                uint8_t* q = row_base + x;
+                for (int j = 0; j < len; ++j) q[-j] = src[j];
+                return;
+            }
+        }
+        else if (op == OP_FILL)
+        {
+            const uint8_t b = static_cast<uint8_t>(fill);
+            if (!Mirror) { memset(row_base + x, b, static_cast<size_t>(len)); return; }
+            uint8_t* q = row_base + x;
+            for (int j = 0; j < len; ++j) q[-j] = b;
+            return;
+        }
+        else if (op == OP_FILLX)
+        {
+            const uint32_t xa = m.color_xform_and;
+            const uint8_t b0 = static_cast<uint8_t>(xa);
+            if (((xa >> 8) & 0xFF) == b0 && ((xa >> 16) & 0xFF) == b0 &&
+                ((xa >> 24) & 0xFF) == b0)
+            {
+                const uint8_t v = static_cast<uint8_t>(fill | b0);
+                if (!Mirror) { memset(row_base + x, v, static_cast<size_t>(len)); return; }
+                uint8_t* q = row_base + x;
+                for (int j = 0; j < len; ++j) q[-j] = v;
+                return;
+            }
+        }
+    }
+    // ======================================================================
     // The ASM applies its 32-bit masks/transforms per 4-byte chunk read at
     // esi and write at edi; the per-count dispatch tables (4 entries per
     // family, selected by edi&3) select the rotated mask variant, so the
@@ -765,6 +875,18 @@ void Emit(uint8_t* const row_base, const int x, const uint8_t* src, const int le
     }
 }
 
+// The Emit dispatch (OPT only tries the inline fast path; REF and everything
+// unhandled go to Emit; the fast/clipped dimension counts either way).
+template <bool Mirror, int Opt>
+__forceinline void EmitDispatch(uint8_t* const row_base, const int x,
+                                const uint8_t* src, const int len,
+                                const PixOp op, const uint32_t fill, const Masks& m)
+{
+    if (Opt && EmitTryFast<Mirror>(row_base, x, src, len, op, fill, m))
+        return;
+    Emit<Mirror, Opt>(row_base, x, src, len, op, fill, m);
+}
+
 // ---------------------------------------------------------------------------
 // ASMDraw_Sprite row prologue (0x651BC6-0x651C14).
 
@@ -914,7 +1036,26 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x0: case 0x4: case 0x8: case 0xC: {
                         int n = cmd >> 2;
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m); if (!Opt) g_pix.px_fast += n; }
+                        if (n > 0) {
+                            if (Opt && !fog_mode && !c.bounds_guard) {
+                                // [opt-2 structural] the dominant run (copy =
+                                // 82% of pixels; 76% of runs are 1-7 px) —
+                                // handled inline, the asm's loc_648006 shape:
+                                // no Emit call, no mask arithmetic (non-fog
+                                // masks are identity). Byte-identical to the
+                                // reference's identity-mask generic loop.
+                                uint8_t* q = row_base + xc;
+                                if (!Mirror) {
+                                    if (n >= 16) memcpy(q, src, static_cast<size_t>(n));
+                                    else for (int j = 0; j < n; ++j) q[j] = src[j];
+                                } else {
+                                    for (int j = 0; j < n; ++j) q[-j] = src[j];
+                                }
+
+                            } else {
+                                EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m);
+                            }
+                        }
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -927,7 +1068,21 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x2: {
                         int n = CountLong12(cmd, src);
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m); if (!Opt) g_pix.px_fast += n; }
+                        if (n > 0) {
+                            if (Opt && !fog_mode && !c.bounds_guard) {
+                                // [opt-2 structural] see case 0x0 above
+                                uint8_t* q = row_base + xc;
+                                if (!Mirror) {
+                                    if (n >= 16) memcpy(q, src, static_cast<size_t>(n));
+                                    else for (int j = 0; j < n; ++j) q[j] = src[j];
+                                } else {
+                                    for (int j = 0; j < n; ++j) q[-j] = src[j];
+                                }
+
+                            } else {
+                                EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m);
+                            }
+                        }
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -940,7 +1095,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x6: {
                         int n = CountNibbleOrByte(cmd, src);
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_XFORM, 0, m); if (!Opt) g_pix.px_fast += n; }
+                        if (n > 0) EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_XFORM, 0, m);
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -948,20 +1103,20 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x7: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILL, col, m); if (!Opt) g_pix.px_fast += n;
+                        EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILL, col, m);
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
                     case 0xA: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m); if (!Opt) g_pix.px_fast += n;
+                        EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m);
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
                     case 0xB: {
                         const int n = CountNibbleOrByte(cmd, src);
-                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_XLATE, 0, m); if (!Opt) g_pix.px_fast += n;
+                        EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_XLATE, 0, m);
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
@@ -999,7 +1154,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                             int n = 1;
                             if (cmd & 0x10) n = *src++;   // 0x5E/0x7E count byte
                             if (special_enabled & sbit)
-                                Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILL, scolor, m); if (!Opt) g_pix.px_fast += n;
+                                EmitDispatch<Mirror, Opt>(row_base, xc, src, n, OP_FILL, scolor, m);
                             xc = Mirror ? xc - n : xc + n;
                             break;
                         }
@@ -1207,8 +1362,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                         // right-side clip consumes the first source bytes
                         // (0x652C26) while a left-side clip only shrinks the
                         // count (0x652C39)
-                        if (!Opt) g_pix.px_clipped += right - left + 1;
-                        Emit<Mirror, Opt>(row_base, right, src + (cmd_x0 - right),
+                        EmitDispatch<Mirror, Opt>(row_base, right, src + (cmd_x0 - right),
                                      right - left + 1, op, fill, m);
 
                         if (left > run_start) {
@@ -1252,8 +1406,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
 
                         const int left = cmd_x0 > w->StartPx ? cmd_x0 : w->StartPx;
                         const int right = run_end < w->EndPx ? run_end : w->EndPx;
-                        if (!Opt) g_pix.px_clipped += right - left + 1;
-                        Emit<false, Opt>(row_base, left, src + (left - cmd_x0),
+                        EmitDispatch<false, Opt>(row_base, left, src + (left - cmd_x0),
                                     right - left + 1, op, fill, m);
 
                         if (right < run_end) {
@@ -2170,30 +2323,6 @@ int write_stats(char* out, int cap) {
             static_cast<unsigned long long>(a.calls), ms, avg, mx);
     }
 
-    const std::uint64_t px = g_pix.px_forward + g_pix.px_mirror;
-    app("pixels %llu: fwd %llu mir %llu\n",
-        static_cast<unsigned long long>(px),
-        static_cast<unsigned long long>(g_pix.px_forward),
-        static_cast<unsigned long long>(g_pix.px_mirror));
-    app("fog %llu clear %llu | fast %llu clipped %llu\n",
-        static_cast<unsigned long long>(g_pix.px_fog),
-        static_cast<unsigned long long>(g_pix.px_nofog),
-        static_cast<unsigned long long>(g_pix.px_fast),
-        static_cast<unsigned long long>(g_pix.px_clipped));
-    static const char* const op_names[] = { "copy", "xform", "fill", "fillx", "xlate" };
-    for (int o = 0; o < 5; ++o) {
-        const double share = px ? 100.0 * static_cast<double>(g_pix.px_op[o])
-                                   / static_cast<double>(px) : 0.0;
-        app("  %-6s %12llu (%5.1f%%)\n", op_names[o],
-            static_cast<unsigned long long>(g_pix.px_op[o]), share);
-    }
-    static const char* const bucket_names[] = { "1-7", "8-15", "16-31", "32-92", "93+" };
-    app("runs %llu:", static_cast<unsigned long long>(g_pix.runs));
-    for (int b = 0; b < 5; ++b)
-        app(" %s %llu", bucket_names[b],
-            static_cast<unsigned long long>(g_pix.runs_bucket[b]));
-    app("\n");
-
     // refab ratio distribution from the ring (oldest first)
     const std::uint64_t samples = g_refabRatioSamples < kRatioRing
         ? g_refabRatioSamples : kRatioRing;
@@ -2240,7 +2369,6 @@ void initializeSlpBlit(HMODULE module) {
         if (!_stricmp(env, "opt")) g_impl = 1;
         else g_impl = 0;
     }
-
     // graceful bounds guard: EFPATCH_SLPBLIT_GUARD=1 (default off = bit-
     // faithful to the original, overruns included); /slpblit guard toggles.
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT_GUARD") && len > 0) {
