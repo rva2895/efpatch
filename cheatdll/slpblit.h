@@ -32,6 +32,11 @@ enum BlitMode {
                          // state, diff the touched pixels, keep the ASM result
                          // so the frame stays vanilla. 3x sprite-pass cost —
                          // for verification, not timing.
+    BLIT_MODE_REFAB = 3, // optimization verification: the REFERENCE ctx
+                         // implementation (validated bit-exact against the
+                         // ASM) vs the OPTIMIZED implementation, same state,
+                         // diff every touched pixel, keep the REF result.
+                         // Full A/B on every call — optimization work only.
 };
 
 // Per-call working set (docs/rendering-mt-analysis.md §7.3). Persistent state
@@ -89,10 +94,24 @@ void SnapshotGlobals(BlitContext& ctx);
 // carries Draw_Flag bits: bit0 = fog/shadow masks, bit1 = mirror. The context
 // is read-only during a draw (all per-call scratch lives in locals), so one
 // context can safely back a whole band of blits.
+//
+// CtxDraw_Sprite dispatches to the selected implementation (impl: 0 = REF,
+// the reference validated bit-exact against the ASM; 1 = OPT, the evolving
+// optimized copy — kept byte-identical by the refab mode). The explicit
+// Ref/Opt entry points exist for the refab harness and the slpdiff bench;
+// both implementations must stay byte-identical forever after.
 int CtxDraw_Sprite(const BlitContext& ctx, const void* slp, int x, int y, int width, int height,
                    int data_offset, int outline_offset, int fog);
 int CtxSpecialDraw_Sprite(const BlitContext& ctx, const void* slp, int x, int y, int width,
                           int height, int data_offset, int outline_offset, int fog);
+int CtxDraw_SpriteRef(const BlitContext& ctx, const void* slp, int x, int y, int width, int height,
+                      int data_offset, int outline_offset, int fog);
+int CtxDraw_SpriteOpt(const BlitContext& ctx, const void* slp, int x, int y, int width, int height,
+                      int data_offset, int outline_offset, int fog);
+int CtxSpecialDraw_SpriteRef(const BlitContext& ctx, const void* slp, int x, int y, int width,
+                             int height, int data_offset, int outline_offset, int fog);
+int CtxSpecialDraw_SpriteOpt(const BlitContext& ctx, const void* slp, int x, int y, int width,
+                             int height, int data_offset, int outline_offset, int fog);
 
 // __cdecl call-site dispatchers (same ABI as ASMDraw_Sprite 0x651BC0 /
 // ASMSpecialDraw_Sprite 0x6531E0). Wired at every call site of both functions:
@@ -107,6 +126,12 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
 void set_mode(int mode);
 int get_mode();
 
+// Implementation selection inside CTX mode: 0 = REF (reference, validated
+// against the ASM), 1 = OPT (the optimized copy). EFPATCH_SLPBLIT_IMPL /
+// /slpblit impl ref|opt.
+void set_impl(int impl);
+int get_impl();
+
 // Graceful bounds guard (BlitContext::bounds_guard). Default 0 = bit-faithful.
 void set_bounds_guard(int on);
 int bounds_guard();
@@ -116,6 +141,16 @@ uint64_t ab_calls();
 uint64_t ab_mismatches();
 uint64_t ab_last_mismatch_row();
 uint64_t ab_last_mismatch_col();
+
+// refab counters (reference-vs-optimized verification).
+uint64_t refab_calls();
+uint64_t refab_mismatches();
+
+// Multi-line stats report into the caller buffer: per-path timing
+// (calls / total ms / max ms, QPC-based), the pixel-mix counters, and the
+// refab opt/ref cycle ratio distribution (median / p95 from a ring of the
+// last samples). Returns the number of chars written (excluding NUL).
+int write_stats(char* out, int cap);
 
 // Hook installation + log setup. Call once from setHooksCC, after
 // initializeRenderTiming (no shared hook targets, order not load-bearing).

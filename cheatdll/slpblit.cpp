@@ -147,6 +147,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdarg>
+#include <algorithm>
 #include <vector>
 
 #include "slpblit.h"
@@ -210,6 +212,11 @@ void SetLogPath(HMODULE module) {
 // --- mode & counters (all access on the render thread) ---
 BlitMode g_mode = BLIT_MODE_ASM;
 
+// Implementation selection inside CTX mode: 0 = REF (the reference validated
+// bit-exact against the ASM), 1 = OPT (the optimized copy; byte-identical by
+// construction until an optimization lands, enforced by refab mode).
+int g_impl = 0;
+
 // Graceful bounds guard (see "original memory-safety bugs" in the header).
 int g_bounds_guard = 0;
 
@@ -220,6 +227,71 @@ int g_abLastCol = -1;
 int g_abDumps = 0;            // cap on before/asm/ctx tile dumps
 uint64_t g_drawCalls = 0;     // periodic report ticker
 uint64_t g_specCalls = 0;
+
+uint64_t g_refabCalls = 0;
+uint64_t g_refabMismatches = 0;
+int g_refabLastRow = -1;
+int g_refabLastCol = -1;
+int g_refabDumps = 0;         // cap on before/ref/opt tile dumps
+
+// ---------------------------------------------------------------------------
+// Timing (QPC — the same source as rendertiming.cpp; raw rdtsc is not
+// reliable under frequency scaling / core migration). Per-call accumulators
+// per timed path; in refab the REF and OPT blits are timed separately within
+// the same call (paired samples: same sprite, same masks, same cache state),
+// and a ring of opt/ref cycle ratios feeds the median/p95 in the stats dump.
+double g_countsPerMs = 0.0;
+
+std::uint64_t QpcNow() {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart);
+}
+
+enum TimeSlot {
+    T_ASM = 0,        // vanilla blit (AB mode's asm call + asm mode)
+    T_CTXREF,         // CTX mode through the reference implementation
+    T_CTXOPT,         // CTX mode through the optimized implementation
+    T_AB_ASM,         // AB mode's asm call
+    T_AB_CTX,         // AB mode's ctx call
+    T_REFAB_REF,      // refab's reference call
+    T_REFAB_OPT,      // refab's optimized call
+    T_AB_COPIES,      // AB mode's region copies + restore + diff
+    T_REFAB_COPIES,   // refab's region copies + restore + diff
+    T_SLOTS
+};
+
+struct TimeAcc {
+    std::uint64_t counts = 0;     // QPC counts accumulated
+    std::uint64_t calls = 0;
+    std::uint64_t max_counts = 0;
+};
+TimeAcc g_time[T_SLOTS];
+
+// opt/ref ratio ring: ratio * 64, saturating (64 = 1.00x). 4096 samples ≈
+// the last ~4096 refab calls; median/p95 computed on demand.
+constexpr int kRatioRing = 4096;
+std::uint16_t g_refabRatio[kRatioRing] = {};
+std::uint32_t g_refabRatioIdx = 0;
+std::uint64_t g_refabRatioSamples = 0;
+
+// ---------------------------------------------------------------------------
+// Pixel-mix counters (always on; ~free — incremented per run in Emit, REF
+// path only so refab doesn't double-count). They exist to pick optimization
+// targets by data instead of guesswork.
+struct PixStats {
+    std::uint64_t px_op[5] = {};      // OP_COPY..OP_XLATE pixels
+    std::uint64_t px_fog = 0;
+    std::uint64_t px_nofog = 0;
+    std::uint64_t px_mirror = 0;
+    std::uint64_t px_forward = 0;
+    std::uint64_t px_fast = 0;
+    std::uint64_t px_clipped = 0;
+    std::uint64_t runs_bucket[5] = {}; // <8, 8..15, 16..31, 32..92, >92
+    std::uint64_t runs = 0;
+    std::uint64_t calls = 0;           // Emit invocations
+};
+PixStats g_pix;
 
 // --- ASM entry points (fallback path) ---
 using AsmDrawFn = int(__cdecl*)(const void*, int, int, int, int, int, int, int);
@@ -311,6 +383,13 @@ int SkipExtent(const uint8_t*& src) {
 // run's right edge at x going left with src[0] landing on the rightmost pixel
 // (loc_64B792: [edi]=al, [edi-1]=ah, edi -= 2). Values are per-byte lanes of
 // the ASM's 32-bit mask ops.
+//
+// `Opt` selects the implementation instance: Opt == 0 is the REFERENCE
+// (validated bit-exact against the ASM 2026-12-13 — do not edit without
+// re-running the full slpdiff battery + a refab gameplay session); Opt == 1
+// is the optimized copy. OPT OPTIMIZATIONS GO HERE, guarded by
+// `if (Opt)` — the refab mode (BLIT_MODE_REFAB) proves byte-identity against
+// the reference on every call. Start state: identical to the reference.
 
 enum PixOp {
     OP_COPY = 0,        // dst = (src & and) | or
@@ -355,9 +434,18 @@ struct Masks {
 #include "slpdiff_fwd_fog_lanes_fill.inc"
 #include "slpdiff_fwd_fog_lanes_fillx.inc"
 
-template <bool Mirror>
+template <bool Mirror, int Opt>
 void Emit(uint8_t* const row_base, const int x, const uint8_t* src, const int len,
           const PixOp op, const uint32_t fill, const Masks& m) {
+    // pixel-mix counters (REF path only so refab doesn't double-count)
+    if (!Opt) {
+        g_pix.calls++;
+        g_pix.runs++;
+        g_pix.runs_bucket[len < 8 ? 0 : len < 16 ? 1 : len < 32 ? 2 : len <= 92 ? 3 : 4]++;
+        g_pix.px_op[op] += static_cast<std::uint64_t>(len);
+        if (m.fog) g_pix.px_fog += len; else g_pix.px_nofog += len;
+        if (Mirror) g_pix.px_mirror += len; else g_pix.px_forward += len;
+    }
     // The miscbugfix "renderer fix" (writeNops(0x0064DC8D, 25)) NOPs out the
     // body of loc_64DC8D, the MIRROR XLATE lane handler for window size 3 at
     // dst ≡ 2 (mod 4) — the patched handler only does `edi -= 3` and returns,
@@ -708,7 +796,7 @@ Prologue PlanRows(const int y, const int height, const BlitContext& c) {
     return p;
 }
 
-template <bool Mirror>
+template <bool Mirror, int Opt>
 int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int width,
              const int y, const int h, const uint8_t* data_hdr, const uint8_t* outl_hdr,
              const bool fog_mode) {
@@ -826,7 +914,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x0: case 0x4: case 0x8: case 0xC: {
                         int n = cmd >> 2;
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) Emit<Mirror>(row_base, xc, src, n, OP_COPY, 0, m);
+                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m); if (!Opt) g_pix.px_fast += n; }
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -839,7 +927,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x2: {
                         int n = CountLong12(cmd, src);
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) Emit<Mirror>(row_base, xc, src, n, OP_COPY, 0, m);
+                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_COPY, 0, m); if (!Opt) g_pix.px_fast += n; }
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -852,7 +940,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x6: {
                         int n = CountNibbleOrByte(cmd, src);
                         if (stream_end && src + n > stream_end) n = (int)(stream_end - src);
-                        if (n > 0) Emit<Mirror>(row_base, xc, src, n, OP_XFORM, 0, m);
+                        if (n > 0) { Emit<Mirror, Opt>(row_base, xc, src, n, OP_XFORM, 0, m); if (!Opt) g_pix.px_fast += n; }
                         src += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
@@ -860,20 +948,20 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                     case 0x7: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        Emit<Mirror>(row_base, xc, src, n, OP_FILL, col, m);
+                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILL, col, m); if (!Opt) g_pix.px_fast += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
                     case 0xA: {
                         const int n = CountNibbleOrByte(cmd, src);
                         const uint32_t col = *src++;
-                        Emit<Mirror>(row_base, xc, src, n, OP_FILLX, col, m);
+                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILLX, col, m); if (!Opt) g_pix.px_fast += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
                     case 0xB: {
                         const int n = CountNibbleOrByte(cmd, src);
-                        Emit<Mirror>(row_base, xc, src, n, OP_XLATE, 0, m);
+                        Emit<Mirror, Opt>(row_base, xc, src, n, OP_XLATE, 0, m); if (!Opt) g_pix.px_fast += n;
                         xc = Mirror ? xc - n : xc + n;
                         break;
                     }
@@ -911,7 +999,7 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                             int n = 1;
                             if (cmd & 0x10) n = *src++;   // 0x5E/0x7E count byte
                             if (special_enabled & sbit)
-                                Emit<Mirror>(row_base, xc, src, n, OP_FILL, scolor, m);
+                                Emit<Mirror, Opt>(row_base, xc, src, n, OP_FILL, scolor, m); if (!Opt) g_pix.px_fast += n;
                             xc = Mirror ? xc - n : xc + n;
                             break;
                         }
@@ -1119,7 +1207,8 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
                         // right-side clip consumes the first source bytes
                         // (0x652C26) while a left-side clip only shrinks the
                         // count (0x652C39)
-                        Emit<Mirror>(row_base, right, src + (cmd_x0 - right),
+                        if (!Opt) g_pix.px_clipped += right - left + 1;
+                        Emit<Mirror, Opt>(row_base, right, src + (cmd_x0 - right),
                                      right - left + 1, op, fill, m);
 
                         if (left > run_start) {
@@ -1163,7 +1252,8 @@ int DrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int wi
 
                         const int left = cmd_x0 > w->StartPx ? cmd_x0 : w->StartPx;
                         const int right = run_end < w->EndPx ? run_end : w->EndPx;
-                        Emit<false>(row_base, left, src + (left - cmd_x0),
+                        if (!Opt) g_pix.px_clipped += right - left + 1;
+                        Emit<false, Opt>(row_base, left, src + (left - cmd_x0),
                                     right - left + 1, op, fill, m);
 
                         if (right < run_end) {
@@ -1225,9 +1315,12 @@ void SnapshotGlobals(BlitContext& c) {
     c.bounds_guard = g_bounds_guard;
 }
 
-int CtxDraw_Sprite(const BlitContext& c, const void* slp, const int x, const int y,
-                   const int width, const int height, const int data_offset,
-                   const int outline_offset, const int fog) {
+// The dispatchers draw through the impl-selected DrawRows. Both instances are
+// compiled from the same body — Opt only (may) change the loop internals.
+template <int Opt>
+int CtxDraw_SpriteImpl(const BlitContext& c, const void* slp, const int x, const int y,
+                       const int width, const int height, const int data_offset,
+                       const int outline_offset, const int fog) {
     const Prologue p = PlanRows(y, height, c);
     if (p.h <= 0) return 0;                          // 0x651BD2/0x651BDE/0x651C14
     if (x > c.Max_Span_Px) return 0;                 // 0x651C27
@@ -1238,8 +1331,25 @@ int CtxDraw_Sprite(const BlitContext& c, const void* slp, const int x, const int
     const bool fog_mode = (fog & 1) != 0;            // 0x651C67
     const bool mirror = (fog & 2) != 0;              // 0x651C97 -> 0x6526E0
     return mirror
-        ? DrawRows<true>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr, fog_mode)
-        : DrawRows<false>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr, fog_mode);
+        ? DrawRows<true, Opt>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr, fog_mode)
+        : DrawRows<false, Opt>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr, fog_mode);
+}
+
+int CtxDraw_SpriteRef(const BlitContext& c, const void* slp, const int x, const int y,
+                      const int width, const int height, const int data_offset,
+                      const int outline_offset, const int fog) {
+    return CtxDraw_SpriteImpl<0>(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+}
+int CtxDraw_SpriteOpt(const BlitContext& c, const void* slp, const int x, const int y,
+                      const int width, const int height, const int data_offset,
+                      const int outline_offset, const int fog) {
+    return CtxDraw_SpriteImpl<1>(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+}
+int CtxDraw_Sprite(const BlitContext& c, const void* slp, const int x, const int y,
+                   const int width, const int height, const int data_offset,
+                   const int outline_offset, const int fog) {
+    return g_impl ? CtxDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
+                  : CtxDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,7 +1479,7 @@ bool SpecFillRun(const int32_t*& pair, uint8_t* const row_base, int& xc, const i
     }
 }
 
-template <bool Mirror>
+template <bool Mirror, int Opt>
 int SpecDrawRows(const BlitContext& c, const uint8_t* slp, const int x, const int width,
                  const int y, const int h, const uint8_t* data_hdr, const uint8_t* outl_hdr) {
     const int x_end = x + width - 1;
@@ -1490,9 +1600,10 @@ int SpecDrawRows(const BlitContext& c, const uint8_t* slp, const int x, const in
 
 } // namespace
 
-int CtxSpecialDraw_Sprite(const BlitContext& c, const void* slp, const int x, const int y,
-                          const int width, const int height, const int data_offset,
-                          const int outline_offset, const int fog) {
+template <int Opt>
+int CtxSpecialDraw_SpriteImpl(const BlitContext& c, const void* slp, const int x, const int y,
+                              const int width, const int height, const int data_offset,
+                              const int outline_offset, const int fog) {
     const int last = y + height - 1;
     if (last < c.Min_Line || y > c.Max_Line) return 0;          // 0x6531F2/0x6531FE
     if (last < c.Draw_Y || y > c.static_clip_mask) return 0;    // 0x65320A/0x653216
@@ -1505,8 +1616,25 @@ int CtxSpecialDraw_Sprite(const BlitContext& c, const void* slp, const int x, co
     const uint8_t* outl_hdr = base + outline_offset + p.skip4;  // 0x65328D
     const bool mirror = (fog & 2) != 0;                         // 0x65329D (bit0 unused)
     return mirror
-        ? SpecDrawRows<true>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr)
-        : SpecDrawRows<false>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr);
+        ? SpecDrawRows<true, Opt>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr)
+        : SpecDrawRows<false, Opt>(c, base, x, width, p.y, p.h, data_hdr, outl_hdr);
+}
+
+int CtxSpecialDraw_SpriteRef(const BlitContext& c, const void* slp, const int x, const int y,
+                             const int width, const int height, const int data_offset,
+                             const int outline_offset, const int fog) {
+    return CtxSpecialDraw_SpriteImpl<0>(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+}
+int CtxSpecialDraw_SpriteOpt(const BlitContext& c, const void* slp, const int x, const int y,
+                             const int width, const int height, const int data_offset,
+                             const int outline_offset, const int fog) {
+    return CtxSpecialDraw_SpriteImpl<1>(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+}
+int CtxSpecialDraw_Sprite(const BlitContext& c, const void* slp, const int x, const int y,
+                          const int width, const int height, const int data_offset,
+                          const int outline_offset, const int fog) {
+    return g_impl ? CtxSpecialDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
+                  : CtxSpecialDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
 }
 
 // ---------------------------------------------------------------------------
@@ -1611,7 +1739,8 @@ void DumpBmp(const char* name, const uint8_t* pixels, const int w, const int h) 
     fclose(f);
 }
 
-void DumpTiles(const BackupBox& b, const unsigned long long index) {
+void DumpTiles(const BackupBox& b, const unsigned long long index,
+               const char* name_a = "asm", const char* name_b = "ctx") {
     char dir[MAX_PATH];
     strcpy_s(dir, g_logPath[0] ? g_logPath : "gb-slpblit.log");
     char* slash = strrchr(dir, '\\');
@@ -1622,9 +1751,9 @@ void DumpTiles(const BackupBox& b, const unsigned long long index) {
     const int hgt = b.r1 - b.r0 + 1;
     snprintf(name, sizeof(name), "%sgb-slpab-%02llu-before.bmp", dir, index);
     DumpBmp(name, &g_before[0], w, hgt);
-    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-asm.bmp", dir, index);
+    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-%s.bmp", dir, index, name_a);
     DumpBmp(name, &g_afterA[0], w, hgt);
-    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-ctx.bmp", dir, index);
+    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-%s.bmp", dir, index, name_b);
     DumpBmp(name, &g_afterB[0], w, hgt);
 }
 
@@ -1645,13 +1774,31 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
     const int w = box.c1 - box.c0 + 1;
     const int hgt = box.r1 - box.r0 + 1;
 
+    std::uint64_t tc0 = QpcNow();
     CopyRegion(box, c, g_before);                                   // before
+    const std::uint64_t ta0 = QpcNow();
     const int result = asm_fn(slp, x, y, width, height, data_offset, outline_offset, fog);
+    const std::uint64_t ta1 = QpcNow();
     CopyRegion(box, c, g_afterA);                                   // ASM result
     RestoreRegion(box, c, g_before);                                // rewind
+    const std::uint64_t tb0 = QpcNow();
     ctx_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+    const std::uint64_t tb1 = QpcNow();
     CopyRegion(box, c, g_afterB);                                   // ctx result
     RestoreRegion(box, c, g_afterA);                                // continue with the ASM result
+    const std::uint64_t tc1 = QpcNow();
+
+    g_time[T_AB_ASM].counts += ta1 - ta0; ++g_time[T_AB_ASM].calls;
+    if (ta1 - ta0 > g_time[T_AB_ASM].max_counts) g_time[T_AB_ASM].max_counts = ta1 - ta0;
+    g_time[T_AB_CTX].counts += tb1 - tb0; ++g_time[T_AB_CTX].calls;
+    if (tb1 - tb0 > g_time[T_AB_CTX].max_counts) g_time[T_AB_CTX].max_counts = tb1 - tb0;
+    g_time[T_AB_COPIES].counts += (ta0 - tc0) + (tb0 - ta1) + (tc1 - tb1);
+    ++g_time[T_AB_COPIES].calls;
+    if (tc1 - tc0 > g_time[T_AB_COPIES].max_counts) g_time[T_AB_COPIES].max_counts = tc1 - tc0;
+
+    // the 99.99% clean case: one memcmp instead of the full byte walk
+    if (memcmp(&g_afterA[0], &g_afterB[0], static_cast<size_t>(w) * static_cast<size_t>(hgt)) == 0)
+        return result;
 
     int diff_r = -1;
     int diff_c = -1;
@@ -1776,6 +1923,118 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// refab: REFERENCE vs OPTIMIZED ctx verification + the paired-sample timing
+// harness. Same structure as ABDraw, but both sides are ctx implementations
+// and ZERO divergence is tolerated (the reference already encodes every
+// intentional ASM divergence — any ref/opt byte difference is a bug in opt).
+// The reference result stays as the frame output. The ref and opt calls are
+// QPC-timed within the same call (same sprite, masks, cache state), feeding
+// per-path accumulators and the opt/ref ratio ring.
+
+int RefABDraw(int (*ref_fn)(const BlitContext&, const void*, int, int, int,
+                            int, int, int, int),
+              int (*opt_fn)(const BlitContext&, const void*, int, int, int,
+                            int, int, int, int),
+              const void* slp, const int x, const int y, const int width, const int height,
+              const int data_offset, const int outline_offset, const int fog,
+              const char* site, const bool spec) {
+    ++g_refabCalls;
+    BlitContext c;
+    SnapshotGlobals(c);
+    const Prologue p = PlanRows(y, height, c);
+    const BackupBox box = BackupBoxFor(c, x, width, p, spec);
+    if (!box.valid) return ref_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+
+    const int w = box.c1 - box.c0 + 1;
+    const int hgt = box.r1 - box.r0 + 1;
+
+    std::uint64_t tc0 = QpcNow();
+    CopyRegion(box, c, g_before);                                   // before
+    const std::uint64_t tr0 = QpcNow();
+    const int result = ref_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+    const std::uint64_t tr1 = QpcNow();
+    CopyRegion(box, c, g_afterA);                                   // REF result
+    RestoreRegion(box, c, g_before);                                // rewind
+    const std::uint64_t to0 = QpcNow();
+    opt_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+    const std::uint64_t to1 = QpcNow();
+    CopyRegion(box, c, g_afterB);                                   // OPT result
+    RestoreRegion(box, c, g_afterA);                                // continue with REF
+    const std::uint64_t tc1 = QpcNow();
+
+    g_time[T_REFAB_REF].counts += tr1 - tr0; ++g_time[T_REFAB_REF].calls;
+    if (tr1 - tr0 > g_time[T_REFAB_REF].max_counts) g_time[T_REFAB_REF].max_counts = tr1 - tr0;
+    g_time[T_REFAB_OPT].counts += to1 - to0; ++g_time[T_REFAB_OPT].calls;
+    if (to1 - to0 > g_time[T_REFAB_OPT].max_counts) g_time[T_REFAB_OPT].max_counts = to1 - to0;
+    g_time[T_REFAB_COPIES].counts += (tr0 - tc0) + (to0 - tr1) + (tc1 - to1);
+    ++g_time[T_REFAB_COPIES].calls;
+    if (tc1 - tc0 > g_time[T_REFAB_COPIES].max_counts) g_time[T_REFAB_COPIES].max_counts = tc1 - tc0;
+
+    // paired opt/ref ratio (64 = 1.00x), saturating
+    const std::uint64_t ref_counts = tr1 - tr0 ? (tr1 - tr0) : 1;
+    std::uint64_t ratio = ((to1 - to0) * 64) / ref_counts;
+    if (ratio > 0xFFFF) ratio = 0xFFFF;
+    g_refabRatio[g_refabRatioIdx & (kRatioRing - 1)] = static_cast<std::uint16_t>(ratio);
+    ++g_refabRatioIdx;
+    ++g_refabRatioSamples;
+
+    // the clean case: one memcmp
+    if (memcmp(&g_afterA[0], &g_afterB[0], static_cast<size_t>(w) * static_cast<size_t>(hgt)) == 0)
+        return result;
+
+    int diff_r = -1;
+    int diff_c = -1;
+    int diff_a = 0;
+    int diff_b = 0;
+    int diff_pixels = 0;
+    for (int r = 0; r < hgt; ++r) {
+        for (int col = 0; col < w; ++col) {
+            const uint8_t av = g_afterA[static_cast<size_t>(r) * static_cast<size_t>(w) + col];
+            const uint8_t bv = g_afterB[static_cast<size_t>(r) * static_cast<size_t>(w) + col];
+            if (av != bv) {
+                ++diff_pixels;
+                if (diff_r < 0) {
+                    diff_r = r;
+                    diff_c = col;
+                    diff_a = av;
+                    diff_b = bv;
+                }
+            }
+        }
+    }
+    if (diff_r >= 0) {
+        ++g_refabMismatches;
+        g_refabLastRow = box.r0 + diff_r;
+        g_refabLastCol = box.c0 + diff_c;
+        if (g_refabMismatches <= 32) {
+            const int sprite_x = g_refabLastCol - x;
+            const int sprite_y = g_refabLastRow - p.y;
+            uint16_t w1 = 0;
+            uint16_t w2 = 0;
+            if (sprite_y >= 0 && sprite_y < height) {
+                const uint8_t* outl = static_cast<const uint8_t*>(slp) + outline_offset;
+                w1 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(sprite_y) * 4);
+                w2 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(sprite_y) * 4 + 2);
+            }
+            char line[256];
+            snprintf(line, sizeof(line),
+                     "[SLP] REFAB MISMATCH #%llu %s slp=%p xy=(%d,%d) wh=(%dx%d) fog=%X: "
+                     "surface (%d,%d) sprite (%d,%d) row w1=%04X w2=%04X npix=%d "
+                     "ref=%02X opt=%02X\r\n",
+                     static_cast<unsigned long long>(g_refabMismatches), site, slp,
+                     x, y, width, height, fog, g_refabLastRow, g_refabLastCol,
+                     sprite_x, sprite_y, w1, w2, diff_pixels, diff_a, diff_b);
+            Log(line);
+            if (g_refabDumps < 8) {
+                DumpTiles(box, static_cast<unsigned long long>(g_refabDumps), "ref", "opt");
+                ++g_refabDumps;
+            }
+        }
+    }
+    return result;
+}
+
 void MaybePeriodicReport() {
     if ((g_drawCalls & 0xFFFF) != 0) return;
     char line[160];
@@ -1785,9 +2044,15 @@ void MaybePeriodicReport() {
                  static_cast<unsigned long long>(g_abCalls),
                  static_cast<unsigned long long>(g_abMismatches),
                  g_abLastRow, g_abLastCol);
+    } else if (g_mode == BLIT_MODE_REFAB) {
+        snprintf(line, sizeof(line),
+                 "[SLP] refab: %llu calls, %llu mismatches (last %d,%d, impl %s)\r\n",
+                 static_cast<unsigned long long>(g_refabCalls),
+                 static_cast<unsigned long long>(g_refabMismatches),
+                 g_refabLastRow, g_refabLastCol, g_impl ? "opt" : "ref");
     } else {
-        snprintf(line, sizeof(line), "[SLP] mode %d: %llu draws, %llu spec draws\r\n",
-                 static_cast<int>(g_mode),
+        snprintf(line, sizeof(line), "[SLP] mode %d impl %d: %llu draws, %llu spec draws\r\n",
+                 static_cast<int>(g_mode), g_impl,
                  static_cast<unsigned long long>(g_drawCalls),
                  static_cast<unsigned long long>(g_specCalls));
     }
@@ -1802,15 +2067,31 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
     MaybePeriodicReport();
     switch (g_mode) {
     case BLIT_MODE_CTX: {
+        const std::uint64_t t0 = QpcNow();
         BlitContext c;
         SnapshotGlobals(c);
-        return CtxDraw_Sprite(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+        const int r = g_impl ? CtxDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
+                             : CtxDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+        const std::uint64_t t1 = QpcNow();
+        TimeAcc& a = g_time[g_impl ? T_CTXOPT : T_CTXREF];
+        a.counts += t1 - t0; ++a.calls;
+        if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+        return r;
     }
+    case BLIT_MODE_REFAB:
+        return RefABDraw(CtxDraw_SpriteRef, CtxDraw_SpriteOpt, slp, x, y, width, height,
+                         data_offset, outline_offset, fog, "draw", false);
     case BLIT_MODE_AB:
         return ABDraw(asmdraw_sprite, &CtxDraw_Sprite, slp, x, y, width, height,
                       data_offset, outline_offset, fog, "draw", false);
-    default:
-        return asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+    default: {
+        const std::uint64_t t0 = QpcNow();
+        const int r = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
+        const std::uint64_t t1 = QpcNow();
+        g_time[T_ASM].counts += t1 - t0; ++g_time[T_ASM].calls;
+        if (t1 - t0 > g_time[T_ASM].max_counts) g_time[T_ASM].max_counts = t1 - t0;
+        return r;
+    }
     }
 }
 
@@ -1819,40 +2100,145 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
     ++g_specCalls;
     switch (g_mode) {
     case BLIT_MODE_CTX: {
+        const std::uint64_t t0 = QpcNow();
         BlitContext c;
         SnapshotGlobals(c);
-        return CtxSpecialDraw_Sprite(c, slp, x, y, width, height, data_offset,
-                                     outline_offset, fog);
+        const int r = g_impl ? CtxSpecialDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
+                             : CtxSpecialDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
+        const std::uint64_t t1 = QpcNow();
+        TimeAcc& a = g_time[g_impl ? T_CTXOPT : T_CTXREF];
+        a.counts += t1 - t0; ++a.calls;
+        if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+        return r;
     }
+    case BLIT_MODE_REFAB:
+        return RefABDraw(CtxSpecialDraw_SpriteRef, CtxSpecialDraw_SpriteOpt, slp, x, y, width,
+                         height, data_offset, outline_offset, fog, "spec", true);
     case BLIT_MODE_AB:
         return ABDraw(asmspecial_draw_sprite, &CtxSpecialDraw_Sprite, slp, x, y, width,
                       height, data_offset, outline_offset, fog, "spec", true);
-    default:
-        return asmspecial_draw_sprite(slp, x, y, width, height, data_offset,
-                                      outline_offset, fog);
+    default: {
+        const std::uint64_t t0 = QpcNow();
+        const int r = asmspecial_draw_sprite(slp, x, y, width, height, data_offset,
+                                             outline_offset, fog);
+        const std::uint64_t t1 = QpcNow();
+        g_time[T_ASM].counts += t1 - t0; ++g_time[T_ASM].calls;
+        if (t1 - t0 > g_time[T_ASM].max_counts) g_time[T_ASM].max_counts = t1 - t0;
+        return r;
+    }
     }
 }
 
 void set_mode(const int mode) { g_mode = static_cast<BlitMode>(mode); }
 int get_mode() { return static_cast<int>(g_mode); }
+void set_impl(const int impl) { g_impl = impl ? 1 : 0; }
+int get_impl() { return g_impl; }
 void set_bounds_guard(const int on) { g_bounds_guard = on ? 1 : 0; }
 int bounds_guard() { return g_bounds_guard; }
 uint64_t ab_calls() { return g_abCalls; }
 uint64_t ab_mismatches() { return g_abMismatches; }
 uint64_t ab_last_mismatch_row() { return static_cast<uint64_t>(g_abLastRow); }
 uint64_t ab_last_mismatch_col() { return static_cast<uint64_t>(g_abLastCol); }
+uint64_t refab_calls() { return g_refabCalls; }
+uint64_t refab_mismatches() { return g_refabMismatches; }
+
+int write_stats(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    int off = 0;
+    auto app = [&](const char* fmt, ...) {
+        if (off >= cap - 1) return;
+        va_list ap;
+        va_start(ap, fmt);
+        off += _vsnprintf_s(out + off, static_cast<size_t>(cap - off), _TRUNCATE, fmt, ap);
+        va_end(ap);
+        if (off < 0 || off > cap - 1) off = cap - 1;
+    };
+
+    static const char* const slot_names[T_SLOTS] = {
+        "asm (vanilla)", "ctx ref (prod)", "ctx opt (prod)",
+        "ab: asm", "ab: ctx", "refab: ref", "refab: opt",
+        "ab: copies+diff", "refab: copies+diff",
+    };
+    app("path, calls, total_ms, avg_ms, max_ms\n");
+    for (int s = 0; s < T_SLOTS; ++s) {
+        const TimeAcc& a = g_time[s];
+        if (!a.calls) continue;
+        const double ms = static_cast<double>(a.counts) / g_countsPerMs;
+        const double avg = ms / static_cast<double>(a.calls);
+        const double mx = static_cast<double>(a.max_counts) / g_countsPerMs;
+        app("%-16s %9llu %9.2f %7.4f %7.3f\n", slot_names[s],
+            static_cast<unsigned long long>(a.calls), ms, avg, mx);
+    }
+
+    const std::uint64_t px = g_pix.px_forward + g_pix.px_mirror;
+    app("pixels %llu: fwd %llu mir %llu\n",
+        static_cast<unsigned long long>(px),
+        static_cast<unsigned long long>(g_pix.px_forward),
+        static_cast<unsigned long long>(g_pix.px_mirror));
+    app("fog %llu clear %llu | fast %llu clipped %llu\n",
+        static_cast<unsigned long long>(g_pix.px_fog),
+        static_cast<unsigned long long>(g_pix.px_nofog),
+        static_cast<unsigned long long>(g_pix.px_fast),
+        static_cast<unsigned long long>(g_pix.px_clipped));
+    static const char* const op_names[] = { "copy", "xform", "fill", "fillx", "xlate" };
+    for (int o = 0; o < 5; ++o) {
+        const double share = px ? 100.0 * static_cast<double>(g_pix.px_op[o])
+                                   / static_cast<double>(px) : 0.0;
+        app("  %-6s %12llu (%5.1f%%)\n", op_names[o],
+            static_cast<unsigned long long>(g_pix.px_op[o]), share);
+    }
+    static const char* const bucket_names[] = { "1-7", "8-15", "16-31", "32-92", "93+" };
+    app("runs %llu:", static_cast<unsigned long long>(g_pix.runs));
+    for (int b = 0; b < 5; ++b)
+        app(" %s %llu", bucket_names[b],
+            static_cast<unsigned long long>(g_pix.runs_bucket[b]));
+    app("\n");
+
+    // refab ratio distribution from the ring (oldest first)
+    const std::uint64_t samples = g_refabRatioSamples < kRatioRing
+        ? g_refabRatioSamples : kRatioRing;
+    if (samples) {
+        static std::vector<std::uint32_t> sorted;
+        sorted.clear();
+        for (std::uint64_t i = 0; i < samples; ++i)
+            sorted.push_back(g_refabRatio[(g_refabRatioIdx - samples + i) & (kRatioRing - 1)]);
+        std::sort(sorted.begin(), sorted.end());
+        const auto pct = [&](double p) {
+            const size_t idx = static_cast<size_t>(p * (sorted.size() - 1));
+            return sorted[idx];
+        };
+        app("refab opt/ref (64=1.00x): med %.2f p90 %.2f p99 %.2f max %.2f\n",
+            pct(0.50) / 64.0, pct(0.90) / 64.0, pct(0.99) / 64.0,
+            sorted.back() / 64.0);
+        app("samples %llu | refab %llu calls %llu mism\n", static_cast<unsigned long long>(samples),
+            static_cast<unsigned long long>(g_refabCalls),
+            static_cast<unsigned long long>(g_refabMismatches));
+        app("ab: %llu calls, %llu mismatches\n",
+            static_cast<unsigned long long>(g_abCalls),
+            static_cast<unsigned long long>(g_abMismatches));
+    }
+    return off;
+}
 
 void initializeSlpBlit(HMODULE module) {
     SetLogPath(module);
 
     // env override so the mode can be forced without UI plumbing; the chat
-    // command /slpblit [asm|ctx|ab] toggles at runtime.
+    // command /slpblit [asm|ctx|ab|refab] toggles at runtime.
     char env[16] = {};
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT") && len > 0) {
         if (!_stricmp(env, "ctx")) g_mode = BLIT_MODE_CTX;
         else if (!_stricmp(env, "ab")) g_mode = BLIT_MODE_AB;
+        else if (!_stricmp(env, "refab")) g_mode = BLIT_MODE_REFAB;
         else g_mode = BLIT_MODE_ASM;
+    }
+
+    // implementation selection inside CTX/REFAB: EFPATCH_SLPBLIT_IMPL=ref|opt
+    // (default ref = the reference validated against the ASM).
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT_IMPL") && len > 0) {
+        if (!_stricmp(env, "opt")) g_impl = 1;
+        else g_impl = 0;
     }
 
     // graceful bounds guard: EFPATCH_SLPBLIT_GUARD=1 (default off = bit-
@@ -1860,6 +2246,12 @@ void initializeSlpBlit(HMODULE module) {
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT_GUARD") && len > 0) {
         g_bounds_guard = (!_stricmp(env, "1") || !_stricmp(env, "on")) ? 1 : 0;
     }
+
+    // timing base (QPC — the rendertiming.cpp source). g_countsPerMs holds
+    // COUNTS per millisecond (divide QPC deltas by it to get ms).
+    LARGE_INTEGER f;
+    if (QueryPerformanceFrequency(&f) && f.QuadPart > 0)
+        g_countsPerMs = static_cast<double>(f.QuadPart) / 1000.0;
 
     // collision check: refuse if another patch already redirected these calls
     // (rendertiming hooks the shape_draw/mirror ENTRIES — the internal call
@@ -1881,9 +2273,10 @@ void initializeSlpBlit(HMODULE module) {
             "the replay sites route through rendertiming's stage wrappers\r\n");
     }
 
-    static const char* const kModeNames[] = { "asm (fallback)", "ctx", "A/B verify" };
+    static const char* const kModeNames[] = { "asm (fallback)", "ctx", "A/B verify", "REFAB verify" };
     char line[128];
-    snprintf(line, sizeof(line), "[SLP] mode: %s\r\n", kModeNames[static_cast<int>(g_mode)]);
+    snprintf(line, sizeof(line), "[SLP] mode: %s, impl: %s\r\n",
+             kModeNames[static_cast<int>(g_mode)], g_impl ? "opt" : "ref");
     Log(line);
 }
 
