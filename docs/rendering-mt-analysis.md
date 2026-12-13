@@ -354,6 +354,34 @@ with the same fork-join helper.
 `SpanListPtrs[y]` chains and copies its spans. No blitter involvement at all —
 this one does not even need the ctx blitter.
 
+**RETRY DESIGN (2026-12-14, post-P1 session record — the recommended next
+implementation):** the P3 rejection was about calling the ORIGINAL
+PtrSpanCopy concurrently (its internal `TDrawArea::Lock` never releases +
+shared `Bits/Pitch/SetAccessOffsets` rebasing mid-frame) — not about the
+concept. The retry never calls the original per band:
+1. On main, inside the already-held render lock (draw_view mode 0xA holds
+   it across vft): capture the geometry ONCE — `render_area->Bits`,
+   `Pitch`, `DisplayOffsets` row table, `save_area1->CurDisplayOffsets`,
+   and the mask (`Master_Clip_Mask->Line_Head_Ptrs` chains, [StartPx,EndPx]
+   VSpan nodes — the same chains stage-8 clips against).
+2. Transcribe the span walk from the listing (PtrSpanCopy 0x004738F0,
+   decompile .c:136804): per row, walk the row's VSpan chain and memcpy
+   each [StartPx..EndPx] range from the save_area1 row to the render_area
+   row. KNOWN GOTCHA (from the P3 post-mortem): the function treats
+   `bottom` as INCLUSIVE (v12 = bottom − top + 1).
+3. bandpool bands over row ranges (disjoint rows — the same contract as
+   the stage-8 bands); each band memcpys its rows' masked ranges.
+4. Hook: the existing `RT_PtrSpanCopy` wrapper routes to the own
+   implementation in MT mode; the vanilla path stays for MT-off.
+5. Validation gates, in order: (a) [COMPOSE-VERIFY] — GDIV pattern:
+   snapshot render_area rows, run the VANILLA PtrSpanCopy, unwind, run
+   the own span-walk copy, diff (catches transcription errors — this is
+   the only gate that compares against the engine); (b) frame A/B on
+   (covers band math on top); (c) visual + perf at 1x and 0.5x.
+Measured prize: compose = 0.19–0.28 ms/frame at 1x, **1.45 ms in 0.5x MT
+windows** (4x supersampled area) — the largest single addressable item at
+high zoom. Parallel gain at ~5 workers: compose → ~0.3–0.5 ms.
+
 **Risk:** very low. **Gain:** proportional to masked pixel area; on 1024-wide
 viewports with many sprites (large mask) this is several ms ST.
 
@@ -1552,6 +1580,19 @@ Results (Dec 2026 sweep, post fog-family transcription):
   for baseline sessions; the 3-phase seq/MT/MTF rotation and the
   analyzer's MTF support remain for explicit fast-vs-base A/Bs (the
   compact gain scales with spec volume — run it at 0.5x).
+  **SESSION RECORD (2026-12-14, ~00:30–01:50):** defaults applied
+  (ctx + impl opt; P1 baseline = full-snapshot journal); [P1-RING] ring
+  journaling implemented, measured NEUTRAL vs the compact snapshot in the
+  0.5x 3-phase demo (2.960 vs 2.938 ms), and REMOVED; two thunk
+  argument-forwarding bugs caught in review before any run (push-offset
+  walk + node push position); [SPEC-VERIFY] added and clean (300 draws /
+  0 px-diffs); [P1-FAST] compact re-measured AT VOLUME and applied as the
+  production default (−0.89 ms/frame / −5.3% at ~57K spec draws/frame on
+  0.5x); 1x scroll + 0.5x scroll measurements recorded above (P2 terrain
+  data, stage5 trigger CROSSED at 0.5x with the split inverted — mask
+  adds dominate, see §5.6); span shape + compose explained and ranked as
+  the largest remaining cluster (~3.9 ms at 0.5x MT windows) — next
+  session: the compose re-implementation (§5.3 retry design).
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
