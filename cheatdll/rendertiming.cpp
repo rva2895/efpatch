@@ -646,19 +646,26 @@ extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int
 // implementation; ebx/esi/edi/ebp pass through untouched and the trailing
 // `ret` keeps the site's cdecl stack contract (the caller cleans its own
 // 32 bytes of arguments).
+//
+// Offset note: the node is pushed FIRST, and after that every stack-arg
+// push sits at the CONSTANT [esp+24h] — the pushed args are read right-to-
+// left (fog → outline → … → slp) while ESP descends 4 bytes per push, so
+// source and ESP move together. (An earlier revision walked the offsets
+// down 24h/20h/1Ch/… as if ESP were fixed — that forwards every argument
+// shifted by one slot.)
 __declspec(naked) void __cdecl RT_Stage8Special(void) {
     _asm {
-        push dword ptr [esp+24h]   ; fog           (offsets shift +4 per push)
-        push dword ptr [esp+20h]   ; outline_offset
-        push dword ptr [esp+1Ch]   ; data_offset
-        push dword ptr [esp+18h]   ; height
-        push dword ptr [esp+14h]   ; width
-        push dword ptr [esp+10h]   ; y
-        push dword ptr [esp+0Ch]   ; x
-        push dword ptr [esp+8]     ; slp
-        push edi                   ; occluded node
+        push edi                   ; occluded node (last cdecl argument)
+        push dword ptr [esp+24h]   ; fog
+        push dword ptr [esp+24h]   ; outline_offset
+        push dword ptr [esp+24h]   ; data_offset
+        push dword ptr [esp+24h]   ; height
+        push dword ptr [esp+24h]   ; width
+        push dword ptr [esp+24h]   ; y
+        push dword ptr [esp+24h]   ; x
+        push dword ptr [esp+24h]   ; slp
         call RT_Stage8SpecialImpl
-        add  esp, 24h
+        add  esp, 24h              ; 9 pushed arguments
         ret
     }
 }
