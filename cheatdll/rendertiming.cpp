@@ -572,14 +572,16 @@ int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
 
 int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
                             int data_offset, int outline_offset, int fog) {
+    const std::uint64_t start = QpcNow();
     // [P1] while a capture is armed the draw is journaled (frozen blitter
     // state + args + visible row span) and the band workers replay it at the
     // vft tail Unlock join; the bucket then carries the journal cost (the
     // replay shows up in B_Stage8Mt — before/after = this bucket vs MT mode)
     if (spritereplay::journal_sprite(slp, x, y, width, height,
-                                     data_offset, outline_offset, fog))
+                                     data_offset, outline_offset, fog)) {
+        bucket_add(B_Stage8Sprite, QpcNow() - start);
         return 0;
-    const std::uint64_t start = QpcNow();
+    }
     const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     bucket_add(B_Stage8Sprite, QpcNow() - start);
     return result;
@@ -587,12 +589,15 @@ int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
 
 int __cdecl RT_Stage8Special(void* slp, int x, int y, int width, int height,
                              int data_offset, int outline_offset, int fog) {
-    // [P1] spec sub-pass draws defer to the main-list replay after the band
-    // join (docs §5.1 placement; journaled with the state set for this node)
-    if (spritereplay::journal_special(slp, x, y, width, height,
-                                      data_offset, outline_offset, fog))
-        return 0;
     const std::uint64_t start = QpcNow();
+    // [P1] spec sub-pass draws are journaled INTO THE BAND WALK (they are
+    // level-ordered content — deferring them put selection rings on top of
+    // occluding units); the bucket carries the journal cost in MT mode
+    if (spritereplay::journal_special(slp, x, y, width, height,
+                                      data_offset, outline_offset, fog)) {
+        bucket_add(B_Stage8Special, QpcNow() - start);
+        return 0;
+    }
     const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     bucket_add(B_Stage8Special, QpcNow() - start);
     return result;

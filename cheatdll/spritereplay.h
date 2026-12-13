@@ -40,8 +40,12 @@
 // Fork-join uses the shared bandpool (worker_count + 1 bands, the caller
 // participates), kicked from the view_function_terrain tail Unlock call site
 // (0x0060F515 — the point where the stage-8 loop is complete and the frame
-// is still inside the render lock). GDI nodes and the spec sub-pass stay
-// main-thread-after-join, replayed in walk order (docs §5.1 placement).
+// is still inside the render lock). The spec sub-pass (occluded-unit
+// selection rings) is LEVEL-ORDERED CONTENT and runs inside the band walk
+// like sprites — the earlier main-thread-after-join placement drew rings on
+// top of units that should occlude them (live-confirmed rendering
+// regression). Only the GDI nodes defer to main-after-join (selection boxes,
+// drag rect, panel rects — UI overlays; on-top is their intended semantics).
 //
 // Verification: EFPATCH_P1_AB=1 (or /p1 ab) replays the journal sequentially
 // into a scratch surface every frame and diffs it against the band-split

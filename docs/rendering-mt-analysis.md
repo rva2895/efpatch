@@ -1164,13 +1164,25 @@ Results (Dec 2026 sweep, post fog-family transcription):
   Pre-clipping removes both the hazard and the duplicate pixel work.
   Wiring: the fork-join fires at view_function_terrain's tail Unlock call
   site **0x0060F515** (the stage-8 loop is complete, the frame still inside
-  the render lock; single call site, all paths reach it). GDI nodes and the
-  spec sub-pass stay main-thread-after-join, replayed in walk order (spec
-  through the ctx special interpreter with its JOURNALED ctx — never a fresh
-  snapshot; GDI through the engine drawer). Entries captured before the
-  first sprite of a frame ran vanilla-inline (pixel-exact vanilla for the
-  pre-capture tail). A capture leaked past its frame (Unlock never reached)
-  is dropped at the next frame start (`frame_reset` from RT_ViewDraw).
+  the render lock; single call site, all paths reach it). GDI nodes stay
+  main-thread-after-join, replayed in walk order (selection boxes / drag
+  rect / panel rects — UI overlays, on-top is their intended semantics).
+  **THE SPEC SUB-PASS IS NOT DEFERRED (first live session, 2026-12-13
+  ~19:30): it is LEVEL-ORDERED CONTENT** — the occluded-unit selection-ring
+  redraw sits at its node's chain position, and main-after-join drew rings
+  on top of units that should occlude them (live-confirmed "rings always on
+  top" rendering regression, the §5.1 "keep it sequential on the main
+  thread after the band pass" placement was WRONG for rings). Spec entries
+  now join the band walk exactly like sprites: node-level skip +
+  caller-side pre-clip (CtxSpecialDraw_SpriteImpl clamps identically —
+  PlanRows + skip4 at 0x653280/0x65328D, rows walked as screen rows
+  `row = y + i`, pair table indexed `row − Draw_Y`, bounded by
+  `[Draw_Y, static_clip_mask]` — the journaled span intersects that extent),
+  so painter order holds per band and ring layering is vanilla-exact.
+  Entries captured before the first sprite of a frame ran vanilla-inline
+  (pixel-exact vanilla for the pre-capture tail). A capture leaked past its
+  frame (Unlock never reached) is dropped at the next frame start
+  (`frame_reset` from RT_ViewDraw).
   Gates/knobs: `EFPATCH_P1_MT=1` or `/p1 on` (default OFF), eligible only
   when slpblit mode == ctx AND pool >= 2 workers (cores >= 4 — the pool
   spawns at startup since the P3 round). `/p1 off|stats`; `/p1 ab` (or
@@ -1189,11 +1201,36 @@ Results (Dec 2026 sweep, post fog-family transcription):
   + /p1 ab → extended gameplay with `gb-p1replay.log` all-zeros (same-impl),
   then /p1 ab2 all-zeros (cross), rendertiming windows for the stage8 MT
   vs sequential comparison, then eyes-on + the zoom present unchanged.
-  Not yet measured: the spec-pass placement decision (main-after-join vs
-  band-split) — the buckets above are the measurement; a band-split spec
-  pass would need worker-safe special-draw dispatch first. Stage-4
-  (levels 0–5 into save_area1) intentionally untouched — same scheme can
-  follow once stage-8 is validated live.
+  **FIRST LIVE SESSION RESULTS (2026-12-13 ~19:25, same-impl AB, ~2200
+  AB frames): band math 0 diffs** — the pre-clip band replay was byte-exact
+  against the sequential replay on every frame; identical checksums during
+  pauses confirm determinism. stage8 MT bucket ≈ 3.6–3.7 ms avg (~30% of a
+  12.2 ms frame window; the A/B copies+diff run inside that bucket and
+  inflate it — production cost is lower). The spec sub-pass volume in busy
+  scenes: ~129M journaled spec draws per session — band-splitting it (the
+  layering fix above) also parallelizes a substantial cost.
+  TWO 1-px A/B deviations logged ((125,1227) prod 3F seq 3D and
+  (545,1303) prod 3E seq 3F) — diagnosed as HARNESS artifacts, not band
+  bugs, and fixed: (1) `ab_ensure` only reallocated on GROWTH — after a
+  view resize the stale-large buffer indexed PAST the current
+  RenderOffsets table (garbage row pointers → arbitrary byte reads between
+  the base and banded copies); now reallocates whenever dims change.
+  (2) the scratch surface was PACKED at width stride while the render rows
+  use the real pitch — an unguarded stream overrun past the row extent
+  (BUG-2, vanilla does it into pitch padding too) lands in the NEXT ROW'S
+  VISIBLE bytes on the scratch only; the scratch now uses the RENDER row
+  stride so overrun bytes land in padding on both surfaces. Additionally
+  added a RACE PROBE (the render rows are copied twice back-to-back around
+  the band join; any difference = an external writer during the band
+  window, reported as `RACE probe` lines) — next session's log distinguishes
+  harness noise from real divergence by construction.
+  Tooling fix: the A/B window summary threshold had a units bug
+  (`msPerCount*500` instead of `500/msPerCount` QPC counts) firing the
+  summary every frame; corrected. The stage8 spr/spec buckets now also
+  carry the journal cost in MT mode (previously zero rows in MT windows).
+  Remaining open items: the same-impl A/B must re-run clean with the fixed
+  harness; stage-4 (levels 0–5 into save_area1) band split follows the same
+  scheme once stage-8 revalidates.
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)

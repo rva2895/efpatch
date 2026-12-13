@@ -11,11 +11,17 @@
 //          journal in painter order, node-level skipping out-of-span draws,
 //          caller-side pre-clipping straddling draws to its own rows (every
 //          row single-writer; never touches Min_Line — the y:=0 quirk is
-//          structurally unable to fire)
-//        main-list replay in walk order: spec sub-pass draws (ctx, journaled
-//          state) + GDI nodes (engine call) — docs §5.1 placement
-//        [A/B] sequential journal replay into a scratch surface + full-row
-//          diff vs the production result (gb-p1replay.log)
+//          structurally unable to fire). Sprites AND spec draws (the
+//          occluded-unit selection-ring pass) share this walk — the spec
+//          sub-pass is LEVEL-ORDERED CONTENT, not an overlay: deferring it
+//          put rings on top of units that should occlude them (13.12 live
+//          session regression, now fixed by painting it in-chain here)
+//        main-list replay in walk order: the deferred GDI nodes only
+//          (selection boxes / drag rect / panel rects — UI overlays where
+//          on-top is the intended semantics)
+//        [A/B] sequential journal replay into a scratch surface (render
+//          stride, sprites+spec) + full-row diff vs the production result
+//          and an external-writer race probe (gb-p1replay.log)
 //   -> vanilla Unlock proceeds (frame still inside the render lock)
 //
 // Why journal replay instead of re-walking Draw_Level_Head[6..40] per band:
@@ -146,7 +152,7 @@ namespace {
         std::uint64_t skipped = 0;
         for (int i = 0; i < a.count; ++i) {
             const Entry& e = a.entries[i];
-            if (e.kind != K_Sprite) continue;                 // main-list stays on main
+            if (e.kind == K_Gdi) continue;                    // main-list stays on main
             if (e.rows_y1 <= e.rows_y0) { ++skipped; continue; }   // dead draw
             if (e.rows_y1 <= y0 || e.rows_y0 >= y1) {          // node-level skip:
                 ++skipped;                                     // entirely outside
@@ -155,9 +161,18 @@ namespace {
             // Caller-side pre-clip to this band's rows: start the draw at its
             // first in-band row with the header tables advanced (skip * 4
             // bytes — the same adjustment the interpreter's own PlanRows
-            // applies for the y<0 top-clamp). The ctx call starts INSIDE the
-            // band with full mask bounds (Min_Line = 0 live), so the y:=0
-            // quirk can never fire and every row stays single-writer.
+            // applies for the y<0 top-clamp; the spec path clamps identically
+            // at 0x653280/0x65328D). The ctx call starts INSIDE the band with
+            // full mask bounds (Min_Line = 0 live), so the y:=0 quirk can
+            // never fire and every row stays single-writer.
+            //
+            // Sprites AND spec draws (the occluded-unit ring pass) share this
+            // path: the spec sub-pass is LEVEL-ORDERED CONTENT, not an
+            // overlay — deferring it to main-after-join put selection rings
+            // on top of units that should occlude them (the 13.12 live
+            // session's "rings always on top" regression). Walking the
+            // journal in painter order with pre-clip restores the exact
+            // vanilla layering per row and parallelizes the pass.
             //
             // This deliberately replaces the earlier "straddling draws are
             // drawn by both adjacent bands with untouched bounds" scheme:
@@ -174,12 +189,20 @@ namespace {
             const int skip = y_c - e.y;                        // >= 0: span top = max(y, 0)
             const int data_off_c = e.data_off + skip * 4;
             const int outline_off_c = e.outline_off + skip * 4;
-            if (e.impl)
+            if (e.kind == K_Spec) {
+                if (e.impl)
+                    slpblit::CtxSpecialDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
+                else
+                    slpblit::CtxSpecialDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
+                                                      data_off_c, outline_off_c, e.fog);
+            } else if (e.impl) {
                 slpblit::CtxDraw_SpriteOpt(e.ctx, e.slp, e.x, y_c, e.w, h_c,
                                            data_off_c, outline_off_c, e.fog);
-            else
+            } else {
                 slpblit::CtxDraw_SpriteRef(e.ctx, e.slp, e.x, y_c, e.w, h_c,
                                            data_off_c, outline_off_c, e.fog);
+            }
         }
         g_bandSkips[band < bandpool::kMaxWorkers + 1 ? band : bandpool::kMaxWorkers] = skipped;
     }
@@ -191,38 +214,53 @@ namespace {
     struct AbState {
         std::vector<std::uint8_t> base;        // production rows before the band replay
         std::vector<std::uint8_t> banded;      // production rows after it, before the main-list
+        std::vector<std::uint8_t> banded2;     // immediate re-copy — race probe
         std::vector<std::uint8_t> scratch;     // sequential replay surface
         std::vector<std::uint8_t*> scratch_rows;
         int rows = 0;
         int width = 0;
+        int stride = 0;                        // scratch row stride = the RENDER row stride:
+                                               // unguarded streams may overrun the row extent
+                                               // by a few bytes (BUG-2, vanilla does it too —
+                                               // those writes land in the render pitch padding);
+                                               // a packed scratch would make them VISIBLE bytes
+                                               // of the next row and false-positive the diff.
+                                               // Matching the stride keeps overrun bytes in
+                                               // padding on both surfaces.
         // window stats
         std::uint64_t frames = 0;
         std::uint64_t diffFrames = 0;
         std::uint64_t diffPixels = 0;
+        std::uint64_t raceFrames = 0;
         std::uint32_t lastChecksum = 0;
         std::uint64_t windowStart = 0;
     };
 
     AbState g_ab;
 
-    void ab_ensure(int rows, int width) {
-        if (g_ab.rows >= rows && g_ab.width >= width) return;
+    void ab_ensure(int rows, int width, int stride) {
+        if (stride < width) stride = width;
+        // reallocate whenever the dims CHANGE (not only when growing): a
+        // stale-large buffer would index past the view's RenderOffsets table
+        // (garbage row pointers -> arbitrary byte reads -> phantom diffs)
+        if (g_ab.rows == rows && g_ab.width == width && g_ab.stride == stride) return;
         g_ab.rows = rows;
         g_ab.width = width;
-        const size_t n = static_cast<size_t>(rows) * static_cast<size_t>(width);
+        g_ab.stride = stride;
+        const size_t n = static_cast<size_t>(rows) * static_cast<size_t>(stride);
         g_ab.base.assign(n, 0);
         g_ab.banded.assign(n, 0);
+        g_ab.banded2.assign(n, 0);
         g_ab.scratch.assign(n, 0);
         g_ab.scratch_rows.resize(rows);
         for (int r = 0; r < rows; ++r)
-            g_ab.scratch_rows[r] = &g_ab.scratch[static_cast<size_t>(r) * width];
+            g_ab.scratch_rows[r] = &g_ab.scratch[static_cast<size_t>(r) * stride];
     }
 
     void ab_copy_rows(std::vector<std::uint8_t>& dst, const slpblit::BlitContext& c) {
-        const int width = g_ab.width;
         for (int r = 0; r < g_ab.rows; ++r)
-            memcpy(&dst[static_cast<size_t>(r) * width],
-                   c.Buffer_Line_Ptrs[r], width);
+            memcpy(&dst[static_cast<size_t>(r) * g_ab.stride],
+                   c.Buffer_Line_Ptrs[r], g_ab.width);
     }
 
     std::uint32_t fnv1a(const std::uint8_t* p, size_t n) {
@@ -236,35 +274,43 @@ namespace {
 
     void ab_diff(const Entry* entries, int count, double msPerCount) {
         // seed the scratch surface with the base state, then sequential-replay
-        // the sprites (bands = 1 semantics: no skips, painter order, FULL
-        // draws with raw args). Cross mode flips the impl per entry — the
-        // refab semantics at frame level; same mode replays the production
-        // impl so any diff is band math.
+        // the sprites AND spec draws (bands = 1 semantics: no skips, painter
+        // order, FULL draws with raw args). Cross mode flips the impl per
+        // entry — the refab semantics at frame level; same mode replays the
+        // production impl so any diff is band math.
         memcpy(g_ab.scratch.data(), g_ab.base.data(),
-               static_cast<size_t>(g_ab.rows) * static_cast<size_t>(g_ab.width));
+               static_cast<size_t>(g_ab.rows) * static_cast<size_t>(g_ab.stride));
         for (int i = 0; i < count; ++i) {
             const Entry& e = entries[i];
-            if (e.kind != K_Sprite) continue;
+            if (e.kind == K_Gdi) continue;
             if (e.rows_y1 <= e.rows_y0) continue;
             slpblit::BlitContext rc = e.ctx;
             rc.Buffer_Line_Ptrs = g_ab.scratch_rows.data();
             const int impl = (g_abMode == 2) ? (e.impl ^ 1) : e.impl;
-            if (impl)
+            if (e.kind == K_Spec) {
+                if (impl)
+                    slpblit::CtxSpecialDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                      e.data_off, e.outline_off, e.fog);
+                else
+                    slpblit::CtxSpecialDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
+                                                      e.data_off, e.outline_off, e.fog);
+            } else if (impl) {
                 slpblit::CtxDraw_SpriteOpt(rc, e.slp, e.x, e.y, e.w, e.h,
                                            e.data_off, e.outline_off, e.fog);
-            else
+            } else {
                 slpblit::CtxDraw_SpriteRef(rc, e.slp, e.x, e.y, e.w, e.h,
                                            e.data_off, e.outline_off, e.fog);
+            }
         }
 
         // diff the band-split production result (captured after the band
-        // replay, before the main-list) against the sequential scratch
+        // replay, before the GDI main-list) against the sequential scratch
         std::uint64_t diffs = 0;
         int first_row = -1, first_col = -1;
         std::uint8_t first_prod = 0, first_seq = 0;
         for (int r = 0; r < g_ab.rows; ++r) {
-            const std::uint8_t* p = &g_ab.banded[static_cast<size_t>(r) * g_ab.width];
-            const std::uint8_t* q = &g_ab.scratch[static_cast<size_t>(r) * g_ab.width];
+            const std::uint8_t* p = &g_ab.banded[static_cast<size_t>(r) * g_ab.stride];
+            const std::uint8_t* q = &g_ab.scratch[static_cast<size_t>(r) * g_ab.stride];
             if (memcmp(p, q, static_cast<size_t>(g_ab.width)) == 0) continue;
             for (int c = 0; c < g_ab.width; ++c) {
                 if (p[c] != q[c]) {
@@ -277,7 +323,7 @@ namespace {
             }
         }
         g_ab.lastChecksum = fnv1a(g_ab.banded.data(),
-                                  static_cast<size_t>(g_ab.rows) * g_ab.width);
+                                  static_cast<size_t>(g_ab.rows) * g_ab.stride);
         ++g_ab.frames;
         g_ab.diffFrames += diffs ? 1 : 0;
         g_ab.diffPixels += diffs;
@@ -293,23 +339,50 @@ namespace {
             Log(line);
         }
 
-        // window summary (~500 ms of frames)
+        // race probe: banded vs its immediate re-copy. Nothing wrote the rows
+        // between the two copies (the GDI main-list runs later), so any
+        // difference here is an EXTERNAL writer touching the render rows
+        // during the band window — reported separately from band-math diffs.
+        std::uint64_t races = 0;
+        for (int r = 0; r < g_ab.rows; ++r) {
+            const std::uint8_t* p = &g_ab.banded[static_cast<size_t>(r) * g_ab.stride];
+            const std::uint8_t* q = &g_ab.banded2[static_cast<size_t>(r) * g_ab.stride];
+            if (memcmp(p, q, static_cast<size_t>(g_ab.width)) == 0) continue;
+            for (int c = 0; c < g_ab.width; ++c)
+                if (p[c] != q[c]) ++races;
+        }
+        g_ab.raceFrames += races ? 1 : 0;
+        if (races) {
+            char line[128];
+            std::snprintf(line, sizeof(line),
+                          "[P1AB] RACE probe: %llu px changed between the two banded copies "
+                          "(external writer on the render rows)\r\n",
+                          static_cast<unsigned long long>(races));
+            Log(line);
+        }
+
+        // window summary (~500 ms of frames). QPC deltas are counts; the
+        // threshold in counts = 500 ms * counts-per-ms = 500 / ms-per-count.
         if (!g_ab.windowStart) g_ab.windowStart = QpcNow();
         const std::uint64_t now = QpcNow();
-        if (now - g_ab.windowStart >= msPerCount * 500.0) {
+        const std::uint64_t window_counts = msPerCount > 0.0
+            ? static_cast<std::uint64_t>(500.0 / msPerCount) : 0;
+        if (window_counts && now - g_ab.windowStart >= window_counts) {
             char line[224];
             std::snprintf(line, sizeof(line),
                           "[P1AB] window: %llu frames, %llu diff frames, %llu px total, "
-                          "checksum %08X (%s)\r\n",
+                          "%llu race frames, checksum %08X (%s)\r\n",
                           static_cast<unsigned long long>(g_ab.frames),
                           static_cast<unsigned long long>(g_ab.diffFrames),
                           static_cast<unsigned long long>(g_ab.diffPixels),
+                          static_cast<unsigned long long>(g_ab.raceFrames),
                           g_ab.lastChecksum,
                           g_abMode == 2 ? "cross ref/opt" : "same-impl band math");
             Log(line);
             g_ab.frames = 0;
             g_ab.diffFrames = 0;
             g_ab.diffPixels = 0;
+            g_ab.raceFrames = 0;
             g_ab.windowStart = now;
         }
     }
@@ -365,7 +438,13 @@ bool journal_special(const void* slp, int x, int y, int width, int height,
     // snapshot AFTER the walk's ASMSetStaticClipMask/special-colour calls for
     // this node (the wrapper runs at the draw site — the state of record)
     slpblit::SnapshotGlobals(e.ctx);
-    e.rows_y0 = e.rows_y1 = 0;
+    // visible span like sprites, intersected with the clip-mask extent:
+    // SpecDrawRows only paints rows in [ctx.Draw_Y, ctx.static_clip_mask]
+    // (0x6532CB/0x6532D7) on top of the PlanRows clamp
+    slpblit::draw_row_span(e.ctx, y, height, &e.rows_y0, &e.rows_y1);
+    if (e.rows_y0 < e.ctx.Draw_Y) e.rows_y0 = e.ctx.Draw_Y;
+    const int mask_end = e.ctx.static_clip_mask + 1;
+    if (e.rows_y1 > mask_end) e.rows_y1 = mask_end;
     e.slp = slp;
     e.x = x; e.y = y; e.w = width; e.h = height;
     e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
@@ -413,11 +492,16 @@ bool stage8_end() {
     if (!e0) { g_journal.clear(); return true; }   // capture with no sprites: nothing to replay
     const int rows = e0->ctx.Max_Line + 1;
     const int width = e0->ctx.Max_Span_Px + 1;
+    // scratch stride = the render row stride (see AbState::stride)
+    int stride = width;
+    if (rows > 1 && e0->ctx.Buffer_Line_Ptrs[1] > e0->ctx.Buffer_Line_Ptrs[0]
+        && e0->ctx.Buffer_Line_Ptrs[1] - e0->ctx.Buffer_Line_Ptrs[0] >= width)
+        stride = static_cast<int>(e0->ctx.Buffer_Line_Ptrs[1] - e0->ctx.Buffer_Line_Ptrs[0]);
 
     // [A/B] base state: the rows before the band replay (terrain + compose +
-    // any pre-capture inline spec/GDI — the scratch replays sprites only)
+    // any pre-capture inline spec/GDI — the scratch replays sprites+spec only)
     if (g_abMode) {
-        ab_ensure(rows, width);
+        ab_ensure(rows, width, stride);
         ab_copy_rows(g_ab.base, e0->ctx);
     }
 
@@ -426,22 +510,22 @@ bool stage8_end() {
     bandpool::run_parallel({ &p1_band_fn, &args, args.bands });
     const std::uint64_t t1 = QpcNow();
 
-    // [A/B] banded state: the rows after the band replay, BEFORE the
-    // main-list replay (the scratch covers the sprite layer only — the diff
-    // must not see spec/GDI pixels)
-    if (g_abMode)
+    // [A/B] banded state: the rows after the band replay, BEFORE the GDI
+    // main-list (the scratch covers the sprite+spec layer only — the diff
+    // must not see deferred-GDI pixels), plus an immediate re-copy as the
+    // external-writer race probe.
+    if (g_abMode) {
         ab_copy_rows(g_ab.banded, e0->ctx);
+        ab_copy_rows(g_ab.banded2, e0->ctx);
+    }
 
-    // main-list replay (spec sub-pass + GDI nodes), walk order. The spec
-    // draws go through the ctx special interpreter with their JOURNALED state
-    // (never a fresh snapshot — the ASM globals have moved on); the GDI nodes
-    // re-enter the engine's own drawer.
+    // main-list replay: the deferred GDI nodes, walk order (engine drawer;
+    // selection boxes / drag rect / panel rects — UI overlays where on-top is
+    // the intended semantics). Spec draws no longer defer: they are
+    // level-ordered content and run inside the band walk (ring layering).
     for (int i = 0; i < count; ++i) {
         const Entry& e = entries[i];
-        if (e.kind == K_Spec)
-            slpblit::CtxSpecialDraw_Sprite(e.ctx, e.slp, e.x, e.y, e.w, e.h,
-                                           e.data_off, e.outline_off, e.fog);
-        else if (e.kind == K_Gdi)
+        if (e.kind == K_Gdi)
             RGE_View__Draw_GDI_Object(e.view, e.node, e.area);
     }
     const std::uint64_t t2 = QpcNow();
