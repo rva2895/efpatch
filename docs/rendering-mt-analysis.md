@@ -1296,6 +1296,33 @@ Results (Dec 2026 sweep, post fog-family transcription):
   and the phase-to-phase frame deltas in log order; unstamped pre-auto
   log history is skipped automatically; `-Tail N` limits to the last N
   stamped windows).
+  **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
+  149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
+  (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
+  3.31 ms (**−46%**), real fps 82 → 103 (**+26%**, the loop is
+  present-capped so part of the draw savings becomes headroom). Heavy
+  late-demo section (last 700 windows): drawn 8.30 → 4.20 ms, fps 51 → 72
+  (**+41%**); worst-window draw 13.66 → 6.51 ms (hitch profile halved).
+  Stage-8 whole-demo: SEQ 2.79 ms/frame (spr 1.57 + spec 1.21 + gdi 0.01;
+  ~59% of vft) → MT 1.17 ms (journal 0.56 + band replay 0.61) = −58%.
+  Per-frame volume in the demo: ~830 sprite draws, ~9000 spec draws, ~98
+  GDI nodes per frame. **Reconciliation with the original analysis:**
+  stage-8-dominates CONFIRMED and delivered; P3 compose rejection STANDS
+  (compose 0.20 ms/frame — never a factor); **§5.4's "occlusion compare =
+  small cost" is now WRONG — `stage5 reg` (the futur-vs-prior occlusion
+  compares + master-mask region) is the #2 vft item at ~0.5 ms/frame
+  lifetime** (74.8 s over the demo) — a candidate for re-evaluation (the
+  per-Y-line compare loops may parallelize; the shared master-mask
+  building stays serial). Other newly-quantified serial items:
+  ol_capture ~0.43 ms/frame (2660 object captures/frame — the rejected
+  parallel-tile-walk still looks correctly rejected), particles
+  ~0.11 ms/frame, pick block ~0.12 ms/frame. **P2 (terrain
+  recomposition) has NO demo data**: the replay runs 0.0 tile-cache
+  creates/recompositions per frame — the terrain path needs live
+  scrolling play to measure. Spec journal remains the largest MT-mode
+  stage-8 line (0.53 ms/frame at ~9000 entries/frame) — the compact
+  spec snapshot (~0.25 ms) + per-band pre-partitioned lists (~0.15 ms)
+  are the next stage-8 candidates when wanted.
 * The hand-crafted mirror cases (2/3) additionally expose an **ASM-side,
   heap-layout-dependent wild write**: with certain malloc layouts the ASM
   writes fog-masked bytes from *adjacent heap* (UTF-16 string fragments)

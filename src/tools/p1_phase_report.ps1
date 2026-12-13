@@ -102,7 +102,7 @@ foreach ($phase in @('seq', 'MT')) {
             $avgUs = ($sel | ForEach-Object { if ($_.stages[$label].calls) { $_.stages[$label].ms * 1000.0 / $_.stages[$label].calls } } |
                 Measure-Object -Average).Average
         }
-        Write-Host ("  {0}: {1} ms/frame, {2} calls/frame, avg {3} us/call" -f `
+        Write-Host ("  {0}: {1} ms/frame, {2} calls/window, avg {3} us/call" -f `
             $label, (F3 ($msSum / $framesSum)), (F0 ($callSum / $sel.Count)), (F2 $avgUs))
     }
 }
