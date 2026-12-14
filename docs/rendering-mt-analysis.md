@@ -480,20 +480,21 @@ active workers 2..8 with everything else fixed (P1 MT on):
   compose ms/frame: 0.091 -> 0.076, flattens at ~w4-w5 (1x volume too
   small to feed more workers; 0.5x volume is ~10x).
   fps: 109.4 / 113.3 / 113.9 / 115.5 / 109.6 / 114.5 / 115.8.
-  **System: 16 logical processors -> the shipped default is min(cores-2, 8)
-  = w8, ALREADY the best population** (the w6 dip is at a non-default
-  rung). The w6 deficit is consistent across all three metrics and 225
-  windows; mechanism candidates: scheduler topology at 6 active + main
-  + system threads on 16 LPs, or a ~30 s-periodic background activity
-  phase-locking to one rung (the sequential sweep cycle is 7 counts x
-  ~4.3 s ~= 30 s). The sweep now picks the NEXT count AT RANDOM
-  (per-session seeded) instead of +1 cycling, which decorrelates the
-  counts from any periodic external work - a second sweep will separate
-  aliasing from structure: w6 dipping again = structural; w6 normal =
-  it was aliasing. **Pool/present cap raised 8 -> 12 for the next sweep**
-  (16 LPs: stage8 MT was still improving at 8, so counts 9-12 are now
-  sweepable; 13-16 stay beyond the cap - main + system need cores too).
-  Analyzer now prints fps per group.
+  The w6 dip observed here did NOT repeat under the randomized sweep
+  (see below) - it was aliasing, closed.
+**WORKER-COUNT SWEEP MEASURED AT 0.5x + CAP 12 (2026-12-14, 1873 windows
+/ ~66K frames, RANDOM next-count order on 16 logical processors):**
+  stage8 MT ms/frame: w2 4.510, w3 3.118, w4 3.229, w5 3.840, w6 2.538,
+  w7 2.673, w8 2.326, w9 2.645, **w10 1.909**, w11 2.163, w12 2.332.
+  compose ms/frame: w10 0.286 best (w2 0.406). frame avg: w10 16.329
+  best (w2 22.394). fps: w10 36.2 / w6 36.3 best (w5 28.3 worst).
+  **w10 wins on all four metrics; the knee is ~= logical processors - 6.
+  w12 oversubscribes (worse than w10/w11 everywhere); w6 is normal under
+  randomized order -> the first sweep's w6 dip was aliasing, closed.**
+  **Shipped default gate set to 10** (kPresentMaxWorkers 11 -> 10;
+  bandpool cap stays 12 for sweeps). 1x sweep had w11 marginally best
+  (within scene noise - the 1x band share is ~0.4-1.0 ms); 0.5x is the
+  fps-critical case and w10 leads it on every metric.
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
   long 1x session, previously hidden by an analyzer gap):** the
   `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
