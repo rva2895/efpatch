@@ -464,29 +464,36 @@ compose -Stage compose`):**
   Parallelizing the compares would capture <=0.5 ms; the mask BUILD is the
   real target (row-disjoint chains + shared node-pool allocation).
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
-long 1x session, previously hidden by an analyzer gap):** the
-`particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
-invisible in every stage readout because the analyzer required a stage
-row in EVERY window before reporting it (fixed: intermittent rows now
-report with coverage - particles present in 1113/1126 windows). Measured
-(long 1x session): mean **0.08 ms/frame**, but battle windows spike to
-**55 ms/window = 14% of window time** (~0.5-0.9 ms/frame at 13-14K
-calls, ~4 us/call, single-call spikes to 166 us - lazy sprite loads,
-cf. engine category 11). At 0.5x the blit share scales with the
-supersampled area (unmeasured - no 0.5x battle session yet).
-Path: ONE call site in the tile walk (vft 0x0060E5C6); per particle
-(linked list, [esi+3Ch]): visibility checks (MapVis, [esi+44h] flags),
-frame selection (timeGetTime / view tick, modulo the sprite's frame
-count), `ASMSet_Color_Xform(0x10)`, `SDI_Draw_Line`, then
-`RGE_Sprite__draw` - the SAME sprite blit path stage 8 uses.
-**Candidate (deferred): journal extension riding the P1 machinery** -
-capture particle draws during the walk (args + xform snapshot + visible
-row span), replay in-chain at the HEAD of the stage-8 band walk (vanilla
-layering: stage-1 particles precede all stage-8 content); caller-side
-pre-clip applies; ctx blitter required (already the MT gate). Expected
-gain ~= the particles row itself. Not started - the stage8 spec journal
-and the stage5 mask build are bigger; revisit when battle-heavy 0.5x
-sessions are measured.
+  long 1x session, previously hidden by an analyzer gap):** the
+  `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
+  invisible in every stage readout because the analyzer required a stage
+  row in EVERY window before reporting it (fixed: intermittent rows now
+  report with coverage - particles present in 1113/1126 windows). Measured
+  (long 1x session): mean **0.08 ms/frame**, but battle windows spike to
+  **55 ms/window = 14% of window time** (~0.5-0.9 ms/frame at 13-14K
+  calls, ~4 us/call, single-call spikes to 166 us - lazy sprite loads,
+  cf. engine category 11). At 0.5x the blit share scales with the
+  supersampled area (unmeasured - no 0.5x battle session yet).
+  Path: ONE call site in the tile walk (vft 0x0060E5C6), INSIDE the
+  per-tile sequence - draw_tile terrain (0x0060E4E2) -> OL_Draw capture
+  (0x0060E56F) -> draw_list (per-tile particle bucket) -> next tile
+  (diagonal walk, inc map_col/map_row). Per particle (linked list,
+  [esi+3Ch]): visibility checks, frame selection, `ASMSet_Color_Xform
+  (0x10)`, `SDI_Draw_Line`, then `RGE_Sprite__draw`.
+  **Layering is walk-coupled - the naive deferred replay is WRONG:**
+  vanilla layering includes (1) stage-4 levels-0-5 sprite passes (normal
+  0x0060EB83 / fog 0x0060EBDD) drawing AFTER the particles and BEFORE
+  stage 8; (2) the compose terrain refresh erasing walk-drawn particle
+  pixels inside mask spans; (3) later-walked tiles' draw_tile overwriting
+  particle pixels extending into them (particles anchor at ground and
+  extend up into earlier-walked tiles, which mostly masks this, but it is
+  a real vanilla behavior). A "replay at the head of stage-8" journal
+  (the obvious P1-style sketch) would break all three. The only
+  vanilla-consistent deferred position is post-walk / pre-stage-4 with
+  the later-tile-clipping divergence accepted (bounded: downward particle
+  extents; needs a visual gate), or the particles stay in-walk. Deferred
+  pending a battle-heavy 0.5x measurement that justifies the complexity
+  (the stage8 spec journal and the stage5 mask build are bigger).
 
 **ZOOM CRASH - DIAGNOSED AND FIXED (2026-12-14, live findings, two
 iterations):** the first live run crashed at the span walk when zooming -
