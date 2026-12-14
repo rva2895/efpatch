@@ -299,7 +299,13 @@ struct PresentFrameShared {
     PresentBandCtx* ctxs;
 };
 
-constexpr int kPresentMaxWorkers = 12;
+constexpr int kPresentMaxWorkers = 11;   // shipped default gate; 1x sweep:
+                                         // w11 beat w12 on all metrics (stage8
+                                         // 0.412 vs 0.470, fps 114.2 vs 98.1) -
+                                         // 12 workers + main + system thrashes
+                                         // on 16 LPs; bandpool cap stays 12 so
+                                         // /pool auto keeps testing 12; pending
+                                         // 0.5x sweep confirmation
 bool g_presentMt = false;              // 4+ cores: MT present, full blend window
 int g_presentWorkerTarget = 0;         // pool size: cores - 2, capped
 PresentBandCtx g_presentBandCtxs[kPresentMaxWorkers + 1];
