@@ -425,6 +425,33 @@ landed, plus the two transcription facts the listing added to the design:
 * Expected: compose 1.45 → ~0.3-0.5 ms at 0.5x with ~5 workers; 1x win
   smaller (~0.1-0.15 ms).
 
+**MEASURED (2026-12-14, [COMPOSE-AUTO] A/B sessions - compose gate flipping
+on/off every N windows with P1 MT fixed, `p1_phase_report.ps1 -Group
+compose -Stage compose`):**
+* **1x** (two independent sessions, 120 + 101 windows): compose row
+  0.075/0.084 ms (own, banded) vs 0.175/0.187 ms (vanilla) = **-0.10
+  ms/frame, 2.2-2.3x**, reproduced. Frame-avg deltas at 1x are
+  noise-dominated: the frame loop carries ~4.8 ms of non-render work per
+  frame (measured: draw ~2.4, view `update` ~0, present ~0.1, total period
+  ~7.2 ms = ~139 fps), so a 0.10 ms saving is ~1.4% of the period - under
+  scene-variance noise by design; the compose row is the 1x deliverable.
+  Present cap removal (fps ~103 -> ~140) is bounded by total per-frame
+  work, not the draw.
+* **0.5x** (184 windows / 8.8K frames): compose row **1.037 -> 0.341 ms
+  (3.0x)**; frame draw **-0.79 ms** (tracks the compose delta as predicted
+  - the 0.5x frame is above the refresh budget, so the saving converts 1:1
+  to drawn-frame time); frame avg -1.01 ms; fps +3%. Paired group switches
+  agree (mean OFF->ON -1.51 / ON->OFF +1.09). P1 stage8 rows identical
+  across groups (spec ~3.5 ms at ~71K draws/frame + band replay ~2.3 ms) -
+  the A/B is compose-only. Compose drops out of the top 0.5x items; the
+  remaining big blocks are the stage8 spec journal and stage5's mask build.
+* **§5.6 split CONFIRMED at 0.5x (instrumented counters):** stage5 reg
+  1.58-1.61 ms/frame = s5 maskadd 1.11-1.24 (the six build call sites,
+  ~2K calls/frame) + compare ~0.37-0.47 - **build dominates ~3:1**, same
+  shape as the earlier session's estimate (2.49 vs ~0.8, heavier scene).
+  Parallelizing the compares would capture <=0.5 ms; the mask BUILD is the
+  real target (row-disjoint chains + shared node-pool allocation).
+
 **ZOOM CRASH - DIAGNOSED AND FIXED (2026-12-14, live findings, two
 iterations):** the first live run crashed at the span walk when zooming -
 `n` was unaligned garbage, i.e. `heads[row]` was not a node pointer.
