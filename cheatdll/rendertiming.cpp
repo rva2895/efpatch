@@ -121,7 +121,6 @@ constexpr std::uintptr_t kTileMaskNum = 0x0060FCC0;          // RGE_View::get_ti
 // residual suspect — draw_object_outline runs every gameplay frame and
 // contains a full second tile walk) ---
 constexpr std::uintptr_t kObjectOutline = 0x005FBE30;        // TRIBE_Main_View::draw_object_outline
-constexpr std::uintptr_t kMultiOutline = 0x005FC180;         // TRIBE_Main_View::draw_multi_object_outline
 constexpr std::uintptr_t kPickWalk = 0x0060CC00;             // RGE_View::pick
 constexpr std::uintptr_t kMousePoll = 0x0049FBE0;            // TMousePointer::Poll
 constexpr std::uintptr_t kGdiNodes = 0x006142C0;             // DClipInfo_List::AddGDINode
@@ -316,7 +315,6 @@ enum {
     B_ObjectOutline,     // TRIBE_Main_View::draw_object_outline — the unmeasured
                          // vfptr stage-2 call: a full second tile walk via
                          // RGE_View::pick(0x28) plus check_placement
-    B_MultiOutline,      // draw_multi_object_outline (wall placement mode)
     B_PickWalk,          // RGE_View::pick — the pick-walk wrapper (mode 0x28
                          // hit tests over the tile grid)
     B_MousePoll,         // TMousePointer::Poll — every 4th diagonal line
@@ -510,16 +508,14 @@ constexpr HookEntry kHookEntries[] = {
     { kTileCreate, 10 },
     // draw_object_outline: sub esp,4Ch(3) push ebx ebp esi edi (4) mov edi,ecx(2)
     { kObjectOutline, 9 },
-    // draw_multi_object_outline: mov eax,[base_game](5) sub esp,48h(3)
-    { kMultiOutline, 8 },
     // pick: sub esp,10h(3) mov eax,[esp+14h](4) push esi(1)
     { kPickWalk, 8 },
     // TMousePointer::Poll: push ecx ebx esi edi (4) mov esi,ecx(2) mov [esp+0Ch],0(8)
     { kMousePoll, 14 },
     // AddGDINode: push ebx(1) push ebp(1) mov ebp,[esp+8+DrawLevel](4) push esi(1) mov esi,ecx(2) push edi(1)
     { kGdiNodes, 10 },
-    // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(6)
-    { kGameIdle, 20 },
+    // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(7) - the ESP form is 89/ModRM, not the EAX-only A3
+    { kGameIdle, 21 },
     // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
     { kScreenPaint, 9 },
 };
@@ -781,7 +777,6 @@ void* g_tr_updateDispSel;
 void* g_tr_tileMaskNum;
 void* g_tr_tileCreate;
 void* g_tr_objectOutline;
-void* g_tr_multiOutline;
 void* g_tr_pickWalk;
 void* g_tr_mousePoll;
 void* g_tr_gdiNodes;
@@ -1087,12 +1082,6 @@ void __fastcall RT_ObjectOutline(RGE_Main_View* view, void*) {
     bucket_add(B_ObjectOutline, QpcNow() - start);
 }
 
-void __fastcall RT_MultiOutline(RGE_Main_View* view, void*) {
-    const std::uint64_t start = QpcNow();
-    reinterpret_cast<Fn_ObjectOutline>(g_tr_multiOutline)(view);
-    bucket_add(B_MultiOutline, QpcNow() - start);
-}
-
 unsigned __int8 __fastcall RT_PickWalk(RGE_View* view, void*, unsigned int pick_mode,
                                        unsigned __int8 select_level, int x, int y,
                                        RGE_Pick_Info* pick_info, RGE_Static_Object* last_picked) {
@@ -1250,7 +1239,6 @@ const StageLine kStageLines[] = {
     { B_Stage5Region,    "      stage5 reg  " },
     { B_Stage5MaskAdd,   "      s5 maskadd " },
     { B_ObjectOutline,   "      obj outline " },
-    { B_MultiOutline,    "      multi outl  " },
     { B_PickWalk,        "      pick walk   " },
     { B_MousePoll,       "      mouse poll  " },
     { B_GdiNodes,        "      gdi nodes   " },
@@ -1302,7 +1290,7 @@ void Report() {
         + cyc(B_Stage8Mt)
         + cyc(B_PickTile) + cyc(B_Pick1) + cyc(B_PickTouched)
         + cyc(B_PickBestTarget) + cyc(B_UpdateDispSel) + cyc(B_TileMaskNum)
-        + cyc(B_ObjectOutline) + cyc(B_MultiOutline) + cyc(B_PickWalk)
+        + cyc(B_ObjectOutline) + cyc(B_PickWalk)
         + cyc(B_MousePoll));
     // note: B_TileCreate is NOT subtracted — its calls run inside draw_tile
     // (already inside the tiles bucket) and at map/view init (outside vft);
@@ -1484,7 +1472,7 @@ bool installHooks() {
         &g_tr_queuedBlit, &g_tr_addDrawNode, &g_tr_mergeAlign, &g_tr_addShapeAlign,
         &g_tr_addMiniList, &g_tr_subMiniList, &g_tr_particles,
         &g_tr_addTiming, &g_tr_pickBestTarget, &g_tr_updateDispSel, &g_tr_tileMaskNum,
-        &g_tr_tileCreate, &g_tr_objectOutline, &g_tr_multiOutline, &g_tr_pickWalk,
+        &g_tr_tileCreate, &g_tr_objectOutline, &g_tr_pickWalk,
         &g_tr_mousePoll, &g_tr_gdiNodes, &g_tr_gameIdle, &g_tr_screenPaint,
     };
     void* hooks[] = {
@@ -1502,7 +1490,7 @@ bool installHooks() {
         reinterpret_cast<void*>(&RT_AddTiming), reinterpret_cast<void*>(&RT_PickBestTarget),
         reinterpret_cast<void*>(&RT_UpdateDispSel), reinterpret_cast<void*>(&RT_TileMaskNum),
         reinterpret_cast<void*>(&RT_TileCreate), reinterpret_cast<void*>(&RT_ObjectOutline),
-        reinterpret_cast<void*>(&RT_MultiOutline), reinterpret_cast<void*>(&RT_PickWalk),
+        reinterpret_cast<void*>(&RT_PickWalk),
         reinterpret_cast<void*>(&RT_MousePoll), reinterpret_cast<void*>(&RT_GdiNodes),
         reinterpret_cast<void*>(&RT_GameIdle), reinterpret_cast<void*>(&RT_ScreenPaint),
     };
