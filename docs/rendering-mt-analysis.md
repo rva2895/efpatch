@@ -463,6 +463,30 @@ compose -Stage compose`):**
   shape as the earlier session's estimate (2.49 vs ~0.8, heavier scene).
   Parallelizing the compares would capture <=0.5 ms; the mask BUILD is the
   real target (row-disjoint chains + shared node-pool allocation).
+* **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
+long 1x session, previously hidden by an analyzer gap):** the
+`particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
+invisible in every stage readout because the analyzer required a stage
+row in EVERY window before reporting it (fixed: intermittent rows now
+report with coverage - particles present in 1113/1126 windows). Measured
+(long 1x session): mean **0.08 ms/frame**, but battle windows spike to
+**55 ms/window = 14% of window time** (~0.5-0.9 ms/frame at 13-14K
+calls, ~4 us/call, single-call spikes to 166 us - lazy sprite loads,
+cf. engine category 11). At 0.5x the blit share scales with the
+supersampled area (unmeasured - no 0.5x battle session yet).
+Path: ONE call site in the tile walk (vft 0x0060E5C6); per particle
+(linked list, [esi+3Ch]): visibility checks (MapVis, [esi+44h] flags),
+frame selection (timeGetTime / view tick, modulo the sprite's frame
+count), `ASMSet_Color_Xform(0x10)`, `SDI_Draw_Line`, then
+`RGE_Sprite__draw` - the SAME sprite blit path stage 8 uses.
+**Candidate (deferred): journal extension riding the P1 machinery** -
+capture particle draws during the walk (args + xform snapshot + visible
+row span), replay in-chain at the HEAD of the stage-8 band walk (vanilla
+layering: stage-1 particles precede all stage-8 content); caller-side
+pre-clip applies; ctx blitter required (already the MT gate). Expected
+gain ~= the particles row itself. Not started - the stage8 spec journal
+and the stage5 mask build are bigger; revisit when battle-heavy 0.5x
+sessions are measured.
 
 **ZOOM CRASH - DIAGNOSED AND FIXED (2026-12-14, live findings, two
 iterations):** the first live run crashed at the span walk when zooming -

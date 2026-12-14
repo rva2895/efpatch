@@ -102,22 +102,27 @@ foreach ($g in $keys) {
         (F3 ($frameSum / $sel.Count)), (F3 (Median $frameVals)), (F3 ($frameVals | Measure-Object -Minimum).Minimum), (F3 ($frameVals | Measure-Object -Maximum).Maximum))
     $labels = $sel | ForEach-Object { $_.stages.Keys } | Sort-Object -Unique
     foreach ($label in $labels) {
-        # per-frame milliseconds of this stage = sum(ms)/sum(frames) over the group's windows
-        $msSum = 0.0; $callSum = 0
-        $have = $true
+        # per-frame milliseconds of this stage = sum(ms)/sum(frames) over the
+        # windows WHERE THE ROW IS PRESENT - intermittent stages (particles in
+        # battle windows, pick rows) must not be hidden by an all-or-nothing
+        # requirement; coverage is reported so the scope is honest
+        $msSum = 0.0; $callSum = 0; $covFrames = 0; $covWindows = 0
         foreach ($w in $sel) {
-            if (-not $w.stages.ContainsKey($label)) { $have = $false; break }
+            if (-not $w.stages.ContainsKey($label)) { continue }
             $msSum += $w.stages[$label].ms
             $callSum += $w.stages[$label].calls
+            $covFrames += $w.frames
+            $covWindows++
         }
-        if (-not $have) { continue }
+        if ($covWindows -eq 0) { continue }
         $avgUs = 0.0
         if ($callSum -gt 0) {
             $avgUs = ($sel | ForEach-Object { if ($_.stages[$label].calls) { $_.stages[$label].ms * 1000.0 / $_.stages[$label].calls } } |
                 Measure-Object -Average).Average
         }
-        Write-Host ("  {0}: {1} ms/frame, {2} calls/window, avg {3} us/call" -f `
-            $label, (F3 ($msSum / $framesSum)), (F0 ($callSum / $sel.Count)), (F2 $avgUs))
+        $covTag = if ($covWindows -eq $sel.Count) { "" } else { " (in $covWindows/$($sel.Count) windows)" }
+        Write-Host ("  {0}: {1} ms/frame{2}, {3} calls/window, avg {4} us/call" -f `
+            $label, (F3 ($msSum / $covFrames)), $covTag, (F0 ($callSum / $covWindows)), (F2 $avgUs))
     }
 }
 
