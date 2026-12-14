@@ -57,6 +57,11 @@ void run_parallel(const Job& job);
 // stay parked on the semaphore during jobs.
 void set_active_workers(int n);          // clamp [1, spawned]; spawns up to n
 int total_workers();                     // threads actually spawned
+int released_last();                     // counts released for the last job
+int woken_last();                        // workers actually woken by the last job
+                                         // (== released_last when the gate is
+                                         // honored; > released = semaphore
+                                         // residual counts)
 void set_sweep(int windows_per_count);   // 0 = off; N >= 2 arms the 2..8 rotation
 int sweep_windows_per_phase();
 const char* sweep_window_tick();         // stamp of the COMPLETED window, then advances 2..8

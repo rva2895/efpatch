@@ -750,6 +750,14 @@ bool check_chat_command(const char* str)
                 chat("pool auto: off (active = %d of %d spawned workers)",
                      bandpool::worker_count(), bandpool::total_workers());
         }
+        else if (!_stricmp(arg2, "stats"))
+        {
+            chat("pool: spawned %d, active gate %d, sweep %d win/count | last job: "
+                 "released %d, woken %d (woken > released = semaphore residual)",
+                 bandpool::total_workers(), bandpool::worker_count(),
+                 bandpool::sweep_windows_per_phase(),
+                 bandpool::released_last(), bandpool::woken_last());
+        }
         else
         {
             const int k = atoi(arg2);

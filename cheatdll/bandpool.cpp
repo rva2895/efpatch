@@ -21,6 +21,9 @@ struct Pool {
     int active = 0;              // [POOL-AUTO] gate: workers released per job
                                  // (= worker_count(); <= count). Set to count
                                  // by ensure_workers when unmanaged.
+    volatile LONG wakes_last = 0; // [POOL-AUTO] workers actually woken by the
+                                  // last job (observability: released vs woken)
+    int released_last = 0;       // counts released for the last job
     bool started = false;
     // the current job (published by run_parallel; frame consumers are
     // sequential within a frame, so one current job is safe)
@@ -53,6 +56,7 @@ static unsigned int __stdcall worker_thread(void* arg)
     for (;;) {
         if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0)
             return 0;
+        InterlockedIncrement(&g_pool.wakes_last);   // [POOL-AUTO] observability
         for (;;) {
             const LONG b = InterlockedDecrement(&g_pool.next_band) - 1;
             if (b < 0) break;
@@ -105,6 +109,8 @@ void set_active_workers(int n)
 }
 
 int total_workers() { return g_pool.count; }
+int released_last() { return g_pool.released_last; }
+int woken_last() { return static_cast<int>(g_pool.wakes_last); }
 
 void set_sweep(int windows_per_count)
 {
@@ -157,6 +163,8 @@ void run_parallel(const Job& job)
     // silently dropped band 0 / cut rows (the 13.12 zoom regression)
     g_pool.next_band = job.bands + 1;
     g_pool.remaining = job.bands;      // one decrement per participant
+    g_pool.wakes_last = 0;
+    g_pool.released_last = g_pool.active;
     ResetEvent(g_pool.done_event);
     ReleaseSemaphore(g_pool.kick_sem, g_pool.active, NULL);   // [POOL-AUTO] the active gate
     for (;;) {
