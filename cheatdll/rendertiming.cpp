@@ -49,6 +49,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
+#include "stage5.h"
 
 namespace {
 
@@ -311,7 +312,20 @@ enum {
                          // fills, 2x AddShape_Align, 2x Add_GDI_Clip_Mask).
                          // compare = Stage5Region - Stage5MaskAdd — the
                          // §5.6 split without the mid-function detour
-                         // (call-site retargets only, existing patch shape)
+                         // (call-site retargets only, existing patch shape).
+                         // [P4] once the stage5 flow-redirect is live the
+                         // vanilla sites are dead; the BUILD share then lands
+                         // here from stage5.cpp (apply + serial GDI), keeping
+                         // the derived compare line continuous.
+    B_Stage5Phase1,      // [P4] stage5 MT phase 1: the compare bands (futur
+                         // vs prior per y-line) + fork/join — the deferred
+                         // item production. One entry per region.
+    B_Stage5Apply,       // [P4] stage5 MT phase 2+3: row expansion, counting
+                         // sort, the row-band AddSpan apply (+fork/join).
+                         // One entry per region.
+    B_Stage5Gdi,         // [P4] stage5 serial GDI tail: the deferred
+                         // Add_GDI_Clip_Mask items through the original
+                         // function. One entry per region.
     B_ObjectOutline,     // TRIBE_Main_View::draw_object_outline — the unmeasured
                          // vfptr stage-2 call: a full second tile walk via
                          // RGE_View::pick(0x28) plus check_placement
@@ -359,6 +373,8 @@ double g_msPerCount = 0.0;
 std::uint64_t g_reportInterval = 0;    // QPC counts per window (~1000 ms)
 std::uint64_t g_nextReport = 0;        // QPC of the next report
 std::uint64_t g_mergeReturn = 0;       // stage-5 bracket anchor (Merge_n_Align return)
+std::uint64_t g_s5AnchorClamps = 0;    // [P4] stale-anchor attributions clamped out
+int g_s5AnchorClampLogs = 0;
 // The master mask manager (view+0x194), stashed by RT_MergeAlign — its
 // `this` IS the manager (the only Merge_n_Align call site, 0x0060EFEE,
 // `mov ecx,[ebp+194h]`). The compose reads Min_Line/Max_Line/line-count
@@ -824,6 +840,11 @@ int __fastcall RT_Vft(RGE_View* view, void*, unsigned __int8 mode,
     rect.top = rect_top;
     rect.right = rect_right;
     rect.bottom = rect_bottom;
+    // [P4] kill a stale stage5 anchor: some vft modes reach the compose
+    // WITHOUT a Merge_n_Align in the same call (the render_terrain_mode==0
+    // clear path), and the previous frame's anchor would then attribute a
+    // whole frame period into B_Stage5Region. Merge_n_Align re-stamps it.
+    g_mergeReturn = 0;
     const std::uint64_t start = QpcNow();
     const int result = reinterpret_cast<Fn_Vft>(g_tr_vft)(view, mode, rect);
     bucket_add(B_Vft, QpcNow() - start);
@@ -916,8 +937,29 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
     // call — the futur-vs-prior occlusion compare loops and the master-mask
     // span building — is the prime suspect for the super-linear walk
     // residual at deep zoom (it scales with node count, not tile count)
-    if (g_mergeReturn)
-        bucket_add(B_Stage5Region, start - g_mergeReturn);
+    if (g_mergeReturn) {
+        std::uint64_t delta = start - g_mergeReturn;
+        // [P4] anchor hardening: attributions larger than 50 ms cannot be a
+        // same-frame region (hitch frames aside, the region is sub-ms) —
+        // they are stale anchors (skipped frames, mode changes) and poison
+        // the window populations; clamp them out and count the event
+        const std::uint64_t clamp = static_cast<std::uint64_t>(50.0 / g_msPerCount);
+        if (delta > clamp) {
+            ++g_s5AnchorClamps;
+            if (g_s5AnchorClampLogs < 8) {
+                ++g_s5AnchorClampLogs;
+                char line[128];
+                std::snprintf(line, sizeof(line),
+                              "[RT] stage5 anchor clamp: %.2f ms discarded "
+                              "(lifetime %llu)\r\n",
+                              delta * g_msPerCount,
+                              static_cast<unsigned long long>(g_s5AnchorClamps));
+                Log(line);
+            }
+            delta = 0;
+        }
+        bucket_add(B_Stage5Region, delta);
+    }
     // [COMPOSE-VERIFY] ground truth (the only gate that compares against the
     // engine): snapshot -> VANILLA compose -> unwind -> own banded copy ->
     // full-row diff (gb-compose.log). Armed explicitly; off otherwise.
@@ -1238,6 +1280,9 @@ const StageLine kStageLines[] = {
     { B_TileMaskNum,     "      tile masks  " },
     { B_Stage5Region,    "      stage5 reg  " },
     { B_Stage5MaskAdd,   "      s5 maskadd " },
+    { B_Stage5Phase1,    "      s5 phase1  " },
+    { B_Stage5Apply,     "      s5 apply   " },
+    { B_Stage5Gdi,       "      s5 gdi     " },
     { B_ObjectOutline,   "      obj outline " },
     { B_PickWalk,        "      pick walk   " },
     { B_MousePoll,       "      mouse poll  " },
@@ -1427,13 +1472,23 @@ void TickReport() {
         Log(composeStamp);
     }
     // [POOL-AUTO] stamp (only while armed): the active worker count this
-    // window ran under — p1_phase_report.ps1 -Group pool -Stage <stage>
+    // window ran under - p1_phase_report.ps1 -Group pool -Stage <stage>
     // aggregates per-count timings for the worker-count sweep.
     if (bandpool::sweep_windows_per_phase() > 0) {
         char poolStamp[64];
         std::snprintf(poolStamp, sizeof(poolStamp), "[RT]   pool phase: %s\r\n",
                       bandpool::sweep_window_tick());
         Log(poolStamp);
+    }
+    // [S5-AUTO] stamp (only while armed): the stage5 MT gate this window ran
+    // under - p1_phase_report.ps1 -Group s5 aggregates the on/off A/B with
+    // P1 fixed (the stage5 rotation is independent of the compose rotation;
+    // arm them one at a time).
+    if (stage5::auto_windows_per_phase() > 0) {
+        char s5Stamp[64];
+        std::snprintf(s5Stamp, sizeof(s5Stamp), "[RT]   s5 phase: %s\r\n",
+                      stage5::auto_window_tick());
+        Log(s5Stamp);
     }
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
@@ -1544,6 +1599,28 @@ bool installHooks() {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// [P4] stage5 bridge — the flow-redirect stub (cheatdll/stage5.cpp) runs
+// INSIDE the B_Stage5Region bracket and lands its build/apply timings here.
+// The stage5 path calls this only from the render thread while the pool is
+// parked (after joins), so plain bucket writes are race-free.
+namespace rendertiming {
+    // bucket ids for the bridge (validated against the enum above; extern
+    // const so the definitions get external linkage for stage5.cpp)
+    extern const int kS5MaskAdd = B_Stage5MaskAdd;
+    extern const int kS5Phase1  = B_Stage5Phase1;
+    extern const int kS5Apply   = B_Stage5Apply;
+    extern const int kS5Gdi     = B_Stage5Gdi;
+}
+
+void rendertiming_s5_add(int bucket, std::uint64_t cycles, unsigned calls) {
+    if (bucket < 0 || bucket >= B_COUNT) return;
+    Bucket& b = g_buckets[bucket];
+    b.cycles += cycles;
+    b.calls += calls;
+    if (cycles > b.max_cycles) b.max_cycles = cycles;
+}
 
 #pragma optimize( "s", on )
 void initializeRenderTiming(HMODULE module) {

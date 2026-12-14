@@ -4,6 +4,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
+#include "stage5.h"
 #include "bandpool.h"
 //#include "functionlist.h"
 
@@ -838,6 +839,70 @@ bool check_chat_command(const char* str)
         else
         {
             chat("usage: /compose on|off|auto N|verify [on|off]|stats");
+        }
+        return true;
+    }
+    else if (strstr(str, "/s5") == str)
+    {
+        // [P4] stage-5 region: /s5 [on|off|verify [on|off]|auto N|stats]
+        char arg[16] = {};
+        const char* sp = str + strlen("/s5");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
+        {
+            stage5::set_mt(true);
+            chat("s5 MT: on (parallel compares + row-band mask build whenever P1 MT is active)");
+        }
+        else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
+        {
+            stage5::set_mt(false);
+            chat("s5 MT: off (serial transcription — the region still runs through the detour)");
+        }
+        else if (strstr(arg, "verify") == arg)
+        {
+            const char* v = arg + strlen("verify");
+            while (*v == ' ') ++v;
+            bool on;
+            if (!_stricmp(v, "on") || !_stricmp(v, "1"))
+                on = true;
+            else if (!_stricmp(v, "off") || !_stricmp(v, "0"))
+                on = false;
+            else
+                on = !stage5::verify_armed();
+            stage5::arm_verify(on);
+            chat("s5 verify: %s (next 60 frames: vanilla region IN PLACE vs own "
+                 "mask A/B, watches gb-stage5.log; OFF for perf runs)",
+                 stage5::verify_armed() ? "armed" : "off");
+        }
+        else if (strstr(arg, "auto") == arg)
+        {
+            // /s5 auto [windows-per-phase] - [S5-AUTO]: flips ONLY the
+            // stage5 MT gate on/off every N rendertiming windows with P1 MT
+            // fixed (keep /p1 auto, ab, /compose auto OFF); rendertiming
+            // stamps "[RT]   s5 phase: on|off" per window and
+            // p1_phase_report.ps1 -Group s5 aggregates the A/B
+            const char* num = arg + strlen("auto");
+            while (*num == ' ') ++num;
+            const int k = atoi(num);
+            stage5::set_auto(k);
+            if (k >= 2)
+                chat("s5 auto: rotating stage5 MT ON/OFF every %d report windows "
+                     "with P1 MT fixed. /p1 on first, keep /p1 auto + ab + verify OFF; "
+                     "aggregate with p1_phase_report.ps1 -Group s5 -Stage s5", k);
+            else
+                chat("s5 auto: off (manual /s5 on|off)");
+        }
+        else if (!_stricmp(arg, "stats"))
+        {
+            char buf[256];
+            stage5::write_stats(buf, sizeof(buf));
+            chat("%s", buf);
+        }
+        else
+        {
+            chat("usage: /s5 on|off|auto N|verify [on|off]|stats");
         }
         return true;
     }

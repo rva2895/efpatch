@@ -411,6 +411,7 @@
     <ClInclude Include="slpblit.h" />
     <ClInclude Include="spritereplay.h" />
     <ClInclude Include="compose.h" />
+    <ClInclude Include="stage5.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="advcheat.cpp" />
@@ -627,6 +628,7 @@
     <ClCompile Include="slpblit.cpp" />
     <ClCompile Include="spritereplay.cpp" />
     <ClCompile Include="compose.cpp" />
+    <ClCompile Include="stage5.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="res.rc" />
