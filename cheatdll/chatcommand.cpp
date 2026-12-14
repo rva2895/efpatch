@@ -753,6 +753,24 @@ bool check_chat_command(const char* str)
                  "full-row diff, watches gb-compose.log; works with /p1 on or off)",
                  compose::verify_armed() ? "armed" : "off");
         }
+        else if (strstr(arg, "auto") == arg)
+        {
+            // /compose auto [windows-per-phase] — [COMPOSE-AUTO]: flips ONLY
+            // the compose gate on/off every N rendertiming windows with P1
+            // MT fixed (keep /p1 auto, ab and verify OFF); rendertiming
+            // stamps "[RT]   compose phase: on|off" per window and
+            // p1_phase_report.ps1 -Group compose aggregates the A/B
+            const char* num = arg + strlen("auto");
+            while (*num == ' ') ++num;
+            const int k = atoi(num);
+            compose::set_auto(k);
+            if (k >= 2)
+                chat("compose auto: rotating compose ON/OFF every %d report windows "
+                     "with P1 MT fixed. /p1 on first, keep /p1 auto + ab + verify OFF; "
+                     "aggregate with p1_phase_report.ps1 -Group compose -Stage compose", k);
+            else
+                chat("compose auto: off (manual /compose on|off)");
+        }
         else if (!_stricmp(arg, "stats"))
         {
             char buf[192];
@@ -761,7 +779,7 @@ bool check_chat_command(const char* str)
         }
         else
         {
-            chat("usage: /compose on|off|verify|stats");
+            chat("usage: /compose on|off|auto N|verify|stats");
         }
         return true;
     }

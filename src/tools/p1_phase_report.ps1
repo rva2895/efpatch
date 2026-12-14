@@ -1,10 +1,11 @@
-# p1_phase_report.ps1 — aggregate the [P1-AUTO] demo runs from gb-render-timing.log.
+# p1_phase_report.ps1 - aggregate the [P1-AUTO] demo runs from gb-render-timing.log.
 #
 # The P1 auto mode (/p1 auto N) flips MT/seq every N rendertiming windows and
 # stamps each completed window with "[RT]   p1 phase: MT|seq". Every stamped
 # window is a pure-phase sample, so the whole demo reduces to two populations:
 #
-#   Usage:  powershell -File p1_phase_report.ps1 [-Log <path>] [-Tail <windows>] [-Stage "stage8"]
+#   Usage:  powershell -File p1_phase_report.ps1 [-Log <path>] [-Tail <windows>]
+#                       [-Stage "stage8"] [-Group p1|compose]
 #
 #   -Log   gb-render-timing.log next to the game exe (default: auto-detect
 #          C:\Games\Star Wars Galactic Battlegrounds\Game)
@@ -12,14 +13,20 @@
 #          menu/lobby windows at the start of an old log)
 #   -Stage substring of the stage rows to report per-frame (default "stage8"
 #          reports every stage8 row; e.g. "stage8 spec" for one row)
+#   -Group p1 (default) groups by the "[RT]   p1 phase:" stamp (seq/MT/MTF);
+#          compose groups by the "[RT]   compose phase:" stamp (on/off) -
+#          the [COMPOSE-AUTO] knob (/compose auto N): compose gate flipping
+#          with P1 MT FIXED, so the frame-avg delta between the on/off
+#          populations is the compose saving alone
 #
-# Output: per phase — windows, frames, mean/median/min/max frame avg, and the
-# per-frame milliseconds of each matching stage row. Compare the MT vs seq
+# Output: per group - windows, frames, mean/median/min/max frame avg, and the
+# per-frame milliseconds of each matching stage row. Compare the two group
 # columns; the frame-avg delta is the deliverable.
 param(
     [string]$Log = "",
     [int]$Tail = 0,
-    [string]$Stage = "stage8"
+    [string]$Stage = "stage8",
+    [string]$Group = "p1"
 )
 
 if (-not $Log) {
@@ -34,12 +41,13 @@ foreach ($line in [System.IO.File]::ReadLines($Log)) {
         if ($cur) { [void]$windows.Add($cur) }
         $cur = [ordered]@{
             frames = [int]$matches[1]; frameAvg = [double]$matches[2]; frameMax = [double]$matches[3]
-            phase = ''; stages = @{}
+            phase = ''; composePhase = ''; stages = @{}
         }
         continue
     }
     if (-not $cur) { continue }
     if ($line -match "p1 phase: (MTF|MT|seq)") { $cur.phase = $matches[1]; continue }
+    if ($line -match "compose phase: (\S+)") { $cur.composePhase = $matches[1]; continue }
     if ($line -match "^\[RT\]\s+(.+?)\s+([\d.]+) ms") {
         $label = $matches[1].Trim()
         if ($label -like "*$Stage*") {
@@ -57,11 +65,17 @@ foreach ($line in [System.IO.File]::ReadLines($Log)) {
 }
 if ($cur) { [void]$windows.Add($cur) }
 
-# keep only pure-phase stamped windows (pre-P1-auto history has no stamp)
-$stamped = @($windows | Where-Object { $_.phase })
+# grouping: p1 stamps (default) or compose stamps (-Group compose)
+$useCompose = ($Group -eq "compose")
+$stampProp = if ($useCompose) { "composePhase" } else { "phase" }
+$keys = if ($useCompose) { @("on", "off") } else { @("seq", "MT", "MTF") }
+
+# keep only pure-phase stamped windows (pre-auto history has no stamp)
+$stamped = @($windows | Where-Object { $_.$stampProp })
 if ($Tail -gt 0 -and $stamped.Count -gt $Tail) { $stamped = $stamped[-$Tail..-1] }
 if ($stamped.Count -eq 0) {
-    Write-Host "no phase-stamped windows found (arm /p1 auto first; old log history is skipped)"
+    Write-Host ("no stamped windows found (arm {0} first; old log history is skipped)" -f `
+        ($(if ($useCompose) { "/compose auto" } else { "/p1 auto" })))
     exit 0
 }
 
@@ -77,18 +91,18 @@ function F3([double]$x) { $x.ToString("0.000", $script:inv) }
 function F2([double]$x) { $x.ToString("0.00", $script:inv) }
 function F0([double]$x) { $x.ToString("0", $script:inv) }
 
-foreach ($phase in @('seq', 'MT', 'MTF')) {
-    $sel = @($stamped | Where-Object { $_.phase -eq $phase })
+foreach ($g in $keys) {
+    $sel = @($stamped | Where-Object { $_.$stampProp -eq $g })
     if ($sel.Count -eq 0) { continue }
     $frameVals = [double[]]($sel | ForEach-Object { $_.frameAvg })
     $frameSum = ($frameVals | Measure-Object -Sum).Sum
     $framesSum = ($sel | ForEach-Object { $_.frames } | Measure-Object -Sum).Sum
-    Write-Host ("=== phase {0}: {1} windows, {2} frames ===" -f $phase.ToUpper(), $sel.Count, (F0 $framesSum))
+    Write-Host ("=== group {0}: {1} windows, {2} frames ===" -f $g.ToUpper(), $sel.Count, (F0 $framesSum))
     Write-Host ("  frame avg: mean {0} ms, median {1}, min {2}, max {3} (per-window means)" -f `
         (F3 ($frameSum / $sel.Count)), (F3 (Median $frameVals)), (F3 ($frameVals | Measure-Object -Minimum).Minimum), (F3 ($frameVals | Measure-Object -Maximum).Maximum))
     $labels = $sel | ForEach-Object { $_.stages.Keys } | Sort-Object -Unique
     foreach ($label in $labels) {
-        # per-frame milliseconds of this stage = sum(ms)/sum(frames) over the phase's windows
+        # per-frame milliseconds of this stage = sum(ms)/sum(frames) over the group's windows
         $msSum = 0.0; $callSum = 0
         $have = $true
         foreach ($w in $sel) {
@@ -108,12 +122,12 @@ foreach ($phase in @('seq', 'MT', 'MTF')) {
 }
 
 # direct paired comparison over the trailing alternation (last 2K windows)
-Write-Host "=== frame-avg delta (MT minus seq), per phase pair order in log ==="
+Write-Host ("=== frame-avg delta per group switch, in log order ===")
 $prev = $null
 foreach ($w in $stamped) {
-    if ($prev -and $prev.phase -ne $w.phase) {
+    if ($prev -and $prev.$stampProp -ne $w.$stampProp) {
         $d = $w.frameAvg - $prev.frameAvg
-        Write-Host ("  {0}->{1}: {2} ms" -f $prev.phase.ToUpper(), $w.phase.ToUpper(), (F3 $d))
+        Write-Host ("  {0}->{1}: {2} ms" -f $prev.$stampProp.ToUpper(), $w.$stampProp.ToUpper(), (F3 $d))
     }
     $prev = $w
 }

@@ -78,6 +78,12 @@ namespace {
     std::uint64_t g_clampFrames = 0;
     int g_clampLogCount = 0;
 
+    // [COMPOSE-AUTO] state (see compose.h). While armed the rotating gate
+    // overrides the manual kill switch in mt_active().
+    int  g_autoWindows = 0;   // 0 = off; N >= 2 = flip every N windows
+    bool g_autoCompOn = true; // rotation starts ON
+    int  g_autoCount = 0;
+
     // ---------------------------------------------------------------------------
     // The span walk.
 
@@ -280,7 +286,8 @@ namespace {
 namespace compose {
 
 bool mt_active() {
-    return g_mtOn && spritereplay::mt_ready();
+    const bool gate = g_autoWindows > 0 ? g_autoCompOn : g_mtOn;
+    return gate && spritereplay::mt_ready();
 }
 
 void set_mt(bool on) { g_mtOn = on; }
@@ -391,16 +398,47 @@ void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "compose: mt %s (gate %s), verify %s, armed %d/%d, "
-                         "diff frames %llu/%llu, px %llu, region-clamped frames %llu",
-                         g_mtOn ? "on" : "off",
+                         "compose: mt %s (gate %s), auto %d win/phase, verify %s, "
+                         "armed %d/%d, diff frames %llu/%llu, px %llu, "
+                         "region-clamped frames %llu",
+                         (g_autoWindows > 0 ? g_autoCompOn : g_mtOn) ? "on" : "off",
                          spritereplay::mt_ready() ? "ready" : "not-ready",
+                         g_autoWindows,
                          g_verifyArmed ? "armed" : "off",
                          g_verifyCount, kVerifyCap,
                          static_cast<unsigned long long>(g_verifyDiffFrames),
                          static_cast<unsigned long long>(g_verifyFrames),
                          static_cast<unsigned long long>(g_verifyMismatches),
                          static_cast<unsigned long long>(g_clampFrames));
+}
+
+// [COMPOSE-AUTO] called by rendertiming at each report-window rollover.
+// Stamps the COMPLETED window with the gate it ran under, then flips at the
+// boundary — frame-aligned, so every window is a pure sample (the same
+// contract as spritereplay::auto_window_tick). With auto off, the stamp is
+// the current manual gate state.
+void set_auto(int windows_per_phase) {
+    g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
+    g_autoCount = 0;
+    if (g_autoWindows >= 2)
+        g_autoCompOn = true;   // rotation starts ON
+}
+
+int auto_windows_per_phase() { return g_autoWindows; }
+
+const char* auto_window_tick() {
+    if (g_autoWindows <= 0)
+        return g_mtOn ? "on" : "off";
+    const char* stamp = g_autoCompOn ? "on" : "off";
+    if (++g_autoCount >= g_autoWindows) {
+        g_autoCount = 0;
+        g_autoCompOn = !g_autoCompOn;
+        char line[96];
+        std::snprintf(line, sizeof(line), "[COMPOSE-AUTO] -> %s\r\n",
+                      g_autoCompOn ? "on" : "off");
+        Log(line);
+    }
+    return stamp;
 }
 
 void initializeCompose(HMODULE module) {
@@ -412,12 +450,16 @@ void initializeCompose(HMODULE module) {
         g_mtOn = !(_stricmp(env, "0") == 0 || _stricmp(env, "off") == 0);
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_VERIFY") && len > 0)
         g_verifyArmed = _stricmp(env, "1") == 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_AUTO") && len > 0) {
+        const int v = atoi(env);
+        set_auto(v >= 2 ? v : 0);
+    }
 
     char line[160];
     std::snprintf(line, sizeof(line),
                   "[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
-                  "verify %d\r\n",
-                  g_mtOn ? "on" : "off", g_verifyArmed ? 1 : 0);
+                  "auto %d win/phase, verify %d\r\n",
+                  g_mtOn ? "on" : "off", g_autoWindows, g_verifyArmed ? 1 : 0);
     Log(line);
 }
 

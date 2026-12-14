@@ -1365,6 +1365,15 @@ void TickReport() {
     std::snprintf(stampLine, sizeof(stampLine), "[RT]   p1 phase: %s\r\n",
                   spritereplay::auto_window_tick());
     Log(stampLine);
+    // [COMPOSE-AUTO] stamp (only while armed): the compose gate this window
+    // ran under — p1_phase_report.ps1 -Group compose reads it for the
+    // compose on/off A/B with P1 MT fixed (see compose.h).
+    if (compose::auto_windows_per_phase() > 0) {
+        char composeStamp[64];
+        std::snprintf(composeStamp, sizeof(composeStamp), "[RT]   compose phase: %s\r\n",
+                      compose::auto_window_tick());
+        Log(composeStamp);
+    }
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;
