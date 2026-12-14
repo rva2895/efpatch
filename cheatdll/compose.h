@@ -25,34 +25,48 @@
 //    span chain indexed by the SOURCE row, per span
 //    memcpy(dst + StartPx, src + StartPx, EndPx - StartPx + 1) — the end
 //    pixel is INCLUSIVE (v12 = bottom - top + 1; same for the row count).
-//    No engine calls, no locks, no shared state beyond the captured struct.
+//    No engine calls from the BANDS, no shared mutable state beyond the
+//    captured struct; the one engine call (vanilla's dest Lock) runs ONCE
+//    on the main thread before the fork — see "THE VANILLA DEST LOCK IS
+//    KEPT" below.
 // 3. The vanilla path stays for MT-off frames; EFPATCH_COMPOSE_MT=0 (chat
 //    /compose off) is the kill switch.
 //
-// MASK-REGION BOUND (the zoom-transition fix): the engine only maintains
-// chain heads for lines inside the mask's active region — TSpan_List_Manager
-// layout verified against AddSpan/SetSpanRegions/ResetAll (0x00547880 /
-// 0x00547770 / 0x005477E0; the idb_types.h TSpan_List_Manager offsets are
-// WRONG for this struct, do not use them):
-//   +0x3C Line_Head_Ptrs   (the array the compose receives)
-//   +0x50 line-array count (SetSpanRegions clamps MaxL to count-1;
-//                          ResetAll zeroes heads/tails/LeftMost/RightMost
-//                          for this many entries every frame)
-//   +0x60 Min_Line  +0x64 Max_Line  (AddSpan refuses lines outside)
-// So heads[row] is engine-defined exactly for row in
-// [Min_Line..Max_Line] (subset of [0..count)). The vanilla compose bounds
-// rows by the SOURCE ClipRect only — that always held in the vanilla game
-// (areas and managers re-created together), but the gameplay-zoom mod's
-// relocated extents re-create areas and managers at different moments, and
-// a transition frame can hand the compose ClipRect rows beyond the mask
-// array: heads[OOB] = unaligned garbage -> the walk crashes. The vanilla
-// path survives the same frame via its Lock(dest) early-out on freshly
-// re-created surfaces. The own walk therefore intersects the row range
-// with [Min_Line..Max_Line] (captured from the master mask on the render
+// THE VANILLA DEST LOCK IS KEPT (the zoom crash fix): vanilla guards the
+// walk with TDrawArea::Lock(dest) when the source area's DrawSystem runs
+// DrawType 2 (0x0047397C..0x004739A1). For render_area at 1x that is a
+// no-op (draw_view mode 0xA locks render_area across view_function_terrain,
+// 0x0060C001..0x0060C054 — Bits already set). For the gameplay-zoom ALT
+// surface it is ESSENTIAL: Unlock clears Bits after every present
+// (0x00472B47), so the alt sits unlocked during the render frame, and the
+// Lock performs the real DDraw lock + SetAccessOffsets (when the surface
+// moved, 0x00472B00) which REBUILDS CurDisplayOffsets. Skipping it made the
+// bands copy through the stale row table of a re-created surface — writes
+// landing on freed heap smashed the mask node pool ("valid pointer, garbage
+// contents" chain nodes in other bands). The lock runs ONCE on the main
+// thread before capture/fork — no per-band engine calls (the P3 hazard was
+// concurrent per-band locks); a failed lock refuses the MT path (caller
+// falls back to vanilla), exactly vanilla's early-out.
+//
+// MASK-REGION BOUND (engine-contract hardening): the engine only maintains
+// chain heads for lines inside the mask's active region. TSpan_List_Manager
+// in idb_types.h is CORRECT (verified field-by-field against AddSpan
+// 0x00547880, SetSpanRegions 0x00547770, ResetAll 0x005477E0 and the ctor
+// 0x00547550 — Line_Head_Ptrs +0x3C, Num_Lines +0x50 = the heads-array
+// count that SetSpanRegions clamps Max_Line into, Min_Line +0x60 /
+// Max_Line +0x64 = the range AddSpan refuses to build outside): heads[row]
+// is engine-defined exactly for row in [Min_Line..Max_Line]. The vanilla
+// compose bounds rows by the SOURCE ClipRect only — that always held in
+// the vanilla game (areas and managers re-created together), but the zoom
+// mod's relocated extents re-create areas and managers at different
+// moments, so a transition frame can hand the compose ClipRect rows beyond
+// the mask array. The own walk therefore intersects the row range with
+// [Min_Line..Max_Line] (captured from the master mask on the render
 // thread; RT_MergeAlign stashes it — its this IS view+0x194, the only
 // Merge_n_Align call site). Rows outside the region have NULL chains
 // within the array (ResetAll), so vanilla copies nothing there — skipping
-// them is byte-identical; the clamp can never drop a live chain.
+// them is byte-identical; the clamp can never drop a live chain. Region
+// clamps are counted + logged (gb-compose.log) to measure the disagreement.
 //
 // [COMPOSE-VERIFY] — the ground-truth gate (the only one that compares
 // against the engine), GDIV pattern: verify_begin snapshots the touched

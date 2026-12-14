@@ -425,34 +425,60 @@ landed, plus the two transcription facts the listing added to the design:
 * Expected: compose 1.45 → ~0.3-0.5 ms at 0.5x with ~5 workers; 1x win
   smaller (~0.1-0.15 ms).
 
-**ZOOM-TRANSITION CRASH FIX (2026-12-14, live finding):** the first live
-run crashed at the span walk when zooming - `n` was unaligned garbage,
-i.e. `heads[row]` itself was not a node pointer. Root cause: the walk
-was bounded by the source ClipRect, but the engine only MAINTAINS chain
-heads inside the mask's active region - `AddSpan` (0x00547880) refuses
-lines outside `[+60h Min_Line .. +64h Max_Line]`, `SetSpanRegions`
-(0x00547770) clamps the region into `[0, [+50h])` (the line-array count),
-and `ResetAll` (0x005477E0) zeroes that many entries every frame. Heads
-outside the region are NULL; heads beyond the array are undefined memory.
-In the vanilla game the ClipRect always sits inside the mask extent, but
-the gameplay-zoom mod's relocated extents re-create areas and mask
-managers at different moments, so a transition frame hands the compose
-ClipRect rows beyond the mask array. Vanilla reads those slots too (the
-same latent UB) but survives via its `Lock(dest)` early-out on freshly
-re-created surfaces; the MT walk hit them deterministically. Fix: the
-compose now bounds the walk window by the mask's own
-`[Min_Line..Max_Line]` - the manager is stashed from `RT_MergeAlign`
-(its `this` IS view+0x194; the only Merge_n_Align call site), the bounds
-are captured on the render thread, and rows outside the region are
-skipped (identical to vanilla: NULL chains, nothing copied; the clamp
-can never drop a live chain). `run` returns false (caller falls back to
-vanilla) when the bounds cannot be established safely; region clamps are
-counted + logged (`[COMPOSE] region clamp: ...`, gb-compose.log, first
-12) - that counter measures how often the zoom transition actually
-disagrees. Also verified while here: `idb_types.h`'s TSpan_List_Manager
-layout is WRONG for offsets (it puts Line_Head_Ptrs at +0x20; the engine
-reads it at +0x3C) - compose.cpp documents the real layout from
-AddSpan/SetSpanRegions/ResetAll; do not use the idb struct's fields.
+**ZOOM CRASH - DIAGNOSED AND FIXED (2026-12-14, live findings, two
+iterations):** the first live run crashed at the span walk when zooming -
+`n` was unaligned garbage, i.e. `heads[row]` was not a node pointer.
+**Root cause (the vanilla `Lock(dest)` is NOT optional):** vanilla guards
+the walk with `TDrawArea::Lock(dest_area)` when the source's DrawSystem
+runs DrawType 2 (0x0047397C..0x004739A1). At 1x that is a no-op
+(draw_view mode 0xA holds the render_area lock, Bits already set), which
+made it look skippable. At zoom the dest is the ALT surface, and
+`TDrawArea::Unlock` clears Bits after every present (0x00472B47:
+`mov [esi+8], 0`) - the alt sits UNLOCKED during the render frame, so
+vanilla's Lock performs the real DDraw lock and, when the surface moved
+since the last lock (Bits != LastBits, 0x00472B00), `SetAccessOffsets`
+REBUILDS CurDisplayOffsets. The first retry skipped the lock ("no engine
+calls"): the bands copied through the stale row table of a
+re-created/moved surface, writes landed on freed heap and smashed the
+mask node pool - chain nodes read back as "valid pointer, garbage
+contents". Fix: the lock runs ONCE on the main thread inside capture
+(before the tables are read and the fork); a failed lock refuses the MT
+path (caller runs vanilla), exactly vanilla's early-out; no per-band
+engine calls (the P3 hazard was concurrent per-band locks).
+**Region bound (hardening, second finding):** heads[row] is only
+engine-maintained inside the mask's active region - `AddSpan`
+(0x00547880) refuses lines outside `[Min_Line(0x60) .. Max_Line(0x64)]`,
+`SetSpanRegions` (0x00547770) clamps that region into `[0, Num_Lines)`,
+and `ResetAll` (0x005477E0) zeroes Num_Lines entries every frame. The
+vanilla compose bounds rows by the source ClipRect only, which always
+held in the vanilla game; the zoom mod's relocated extents can hand the
+compose rows beyond the mask array (heads there = undefined memory,
+vanilla's other latent UB, masked by the same Lock early-out). The walk
+window is now intersected with `[Min_Line..Max_Line]` - the manager is
+stashed from `RT_MergeAlign` (its `this` IS view+0x194; the only
+Merge_n_Align call site) - skipping rows outside the region is
+byte-identical to vanilla (NULL chains, nothing copied; the clamp can
+never drop a live chain). Refusals fall back to vanilla; region clamps
+are counted + logged (`[COMPOSE] region clamp: ...`, gb-compose.log,
+first 12). The observed crash produced NO clamp lines - consistent with
+the Lock diagnosis (bounds were fine, tables were stale).
+**idb_types.h verification (retraction):** an earlier note here claimed
+`TSpan_List_Manager`'s layout was wrong (Line_Head_Ptrs at +0x20). That
+came from a truncated grep: TSpan_Node_List is a 15-field zone allocator
+(0x3C bytes - Zone_Ptrs, Zone_Size_Ptrs, Used_Zones, Max_Zones,
+Free_Head, Free_Pool_Zone, Free_Pool_Index, Total_Blocks, Free_Blocks,
+Default_Grow_Size, Element_Size, Alloc_Count, Dealloc_Count,
+NewZone_Count, Reset_Count), so idb's Line_Head_Ptrs IS at +0x3C and the
+whole struct verifies field-by-field against the listing: AddSpan's
+heads/tails/LeftMost/RightMost/Span_Count row arrays at
++3C/+40/+44/+48/+4C; SetSpanRegions clamping Min/Max into
+[0,Num_Lines)=[0,+50h) and [0,Num_Pixels)=[0,+54h) then storing
+Min_Span_Px/Max_Span_Px/Min_Line/Max_Line at
++58/+5C/+60/+64; ResetAll bumping Reset_Count (+38h) and zeroing
+Num_Lines entries; the ctor's Element_Size (+28h) = 0x10 = the 16-byte
+VSpan_Node. idb_types.h is CORRECT for this struct - compose.cpp now
+uses the typed fields (Line_Head_Ptrs/Num_Lines/Min_Line/Max_Line,
+VSpan_Node) directly.
 
 ### 5.4 Considered and rejected (with reasons)
 
@@ -1704,15 +1730,29 @@ Results (Dec 2026 sweep, post fog-family transcription):
   maskadd" (see §5.6 note). Gates run this session: build green
   (Release|Win32); [COMPOSE-VERIFY], frame A/B and the 1x/0.5x visual +
   perf runs are the next live-session steps (procedure in §5.3).
-  **LIVE FIX (zoom-transition crash):** the first manual run crashed in
-  compose_band_fn when zooming - `n` unaligned garbage, i.e. `heads[row]`
-  outside the mask's maintained region. The walk is now bounded by the
-  mask manager's own `[Min_Line..Max_Line]` (the AddSpan/SetSpanRegions
-  contract; see the §5.3 fix note for the full layout + reasoning) with
-  the manager stashed from RT_MergeAlign; refusals fall back to vanilla,
-  clamps are counted + logged. The reinterpret_cast itself was
-  layout-faithful (verified against the listing walk) - the defect was
-  unbounded row indexing, masked in vanilla by its Lock early-out.
+  **LIVE FIX (zoom crash, two iterations):** the first manual run crashed
+  in compose_band_fn when zooming - `n` unaligned garbage. Iteration 1
+  bounded the walk by the mask's [Min_Line..Max_Line] (AddSpan/
+  SetSpanRegions contract; manager stashed from RT_MergeAlign) - did NOT
+  fix it and no clamps fired. Iteration 2 found the real cause: the
+  skipped vanilla `TDrawArea::Lock(dest)`. At 1x it is a no-op
+  (render_area locked by draw_view), but the zoom ALT surface sits
+  UNLOCKED during the render frame (Unlock clears Bits after every
+  present, 0x00472B47), so vanilla's Lock really locks + SetAccessOffsets
+  rebuilds CurDisplayOffsets when the surface moved (0x00472B00). Without
+  it the bands copied through the stale row table of a re-created surface,
+  smashing freed heap incl. the mask node pool - "valid pointer, garbage
+  contents" nodes. The lock now runs ONCE on the main thread inside
+  capture (before tables are read / fork); failed lock refuses MT ->
+  vanilla early-out, exactly vanilla. The region bound stays as
+  engine-contract hardening (skipping NULL-chain rows is byte-identical;
+  clamps counted + logged). **idb_types.h RECHECK (retraction):** the
+  earlier "TSpan_List_Manager layout is wrong" claim was a truncated-grep
+  error - TSpan_Node_List is a 15-field zone allocator (0x3C bytes), idb's
+  Line_Head_Ptrs IS at +0x3C and the whole struct verifies field-by-field
+  against AddSpan/SetSpanRegions/ResetAll/ctor; compose.cpp now uses the
+  typed idb fields (VSpan_Node included). The reinterpret_cast itself was
+  always layout-faithful.
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →

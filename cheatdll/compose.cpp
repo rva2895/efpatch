@@ -81,40 +81,31 @@ namespace {
     // ---------------------------------------------------------------------------
     // The span walk.
 
-    // TSpan_List_Manager offsets — VERIFIED against the engine, not idb_types.h
-    // (whose TSpan_List_Manager layout is wrong for this struct):
-    //   AddSpan       0x00547880: heads=[+3Ch][Line], Line range-checked
-    //                 against [+60h..+64h]; tails [+40h], LeftMost [+44h],
-    //                 RightMost [+48h], Span_Count [+4Ch] — all [Line*4]
-    //   SetSpanRegions 0x00547770: clamps MinL into [0, [+50h]), MaxL into
-    //                 [.., [+50h]-1) before storing [+60h]/[+64h] — so the
-    //                 region is always inside the array of [+50h] lines
-    //   ResetAll      0x005477E0: zeroes [+50h] entries of heads/tails/
-    //                 LeftMost/RightMost/Span_Count every frame, rewinds the
-    //                 node pool (+38h is a reset epoch, not a count)
-    constexpr int kMaskOffHeadPtrs = 0x3C;
-    constexpr int kMaskOffLineCount = 0x50;
-    constexpr int kMaskOffMinLine = 0x60;
-    constexpr int kMaskOffMaxLine = 0x64;
+    // Typed access throughout: TSpan_List_Manager / VSpan_Node from
+    // idb_types.h are VERIFIED against the engine (the offsets derived from
+    // the struct definitions match every access in the listing):
+    //   AddSpan        0x00547880: heads = Line_Head_Ptrs[Line] read/written;
+    //                  Line_Tail_Ptrs / LeftMostPx / RightMostPx / Span_Count
+    //                  same row indexing; Line range-checked against
+    //                  [Min_Line..Max_Line]; px clamped to
+    //                  [Min_Span_Px..Max_Span_Px]
+    //   SetSpanRegions 0x00547770: clamps MinL/MaxL into [0, Num_Lines) and
+    //                  MinS/MaxS into [0, Num_Pixels) before storing
+    //                  Min_Line / Max_Line / Min_Span_Px / Max_Span_Px
+    //   ResetAll       0x005477E0: zeroes Num_Lines entries of the four row
+    //                  arrays every frame, bumps Reset_Count (0x0047477E6)
+    //   compose site   0x0060F233: passes [mask+3Ch] = Line_Head_Ptrs
+    //   TSpan_Node_List is a 15-field zone allocator (0x3C bytes:
+    //   Zone_Ptrs..Reset_Count), so Line_Head_Ptrs lands at +0x3C; the ctor
+    //   stores match by name (Max_Zones = 8, Element_Size = 16 = the
+    //   16-byte VSpan_Node, Default_Grow_Size = Height*16).
 
-    const std::uint8_t* mask_bytes(const TSpan_List_Manager* m) {
-        return reinterpret_cast<const std::uint8_t*>(m);
-    }
-    int mask_field(const TSpan_List_Manager* m, int offset) {
-        return *reinterpret_cast<const int*>(mask_bytes(m) + offset);
-    }
-
-    // VSpan_Node (idb_types.h "455", the master-mask span the engine walks):
-    // Next [+0], Prev [+4], StartPx [+8], EndPx [+0xC] — verified directly
-    // against the vanilla walk (0x004739F2 mov eax,[ebx+8] / 0x004739F9
-    // mov ecx,[ebx+0Ch] / 0x00473A1E mov ebx,[ebx]). Own copy so the band
-    // body stays pointer-arithmetic like the listing.
-    struct MaskSpanNode {
-        MaskSpanNode* next;
-        MaskSpanNode* prev;
-        int start_px;
-        int end_px;
-    };
+    // VSpan_Node (idb_types.h "455"): Next [+0], Prev [+4], StartPx [+8],
+    // EndPx [+0xC] — verified directly against the vanilla walk (0x004739F2
+    // mov eax,[ebx+8] / 0x004739F9 mov ecx,[ebx+0Ch] / 0x00473A1E mov
+    // ebx,[ebx]). The idb struct has exactly this layout; alias it so the
+    // band body stays readable.
+    using MaskSpanNode = VSpan_Node;
 
     // Per-frame geometry, captured once on the render thread inside the
     // render lock (draw_view mode 0xA). Workers touch nothing else: the row
@@ -137,10 +128,10 @@ namespace {
         int bands;
     };
 
-    // The vanilla validity block (0x00473900..0x0047397C), instruction-exact.
-    // Returns false exactly when the vanilla returns without copying, and
-    // also when the mask bounds cannot be established safely (caller must
-    // run the vanilla compose).
+    // The vanilla validity block (0x00473900..0x004739A1), instruction-exact
+    // INCLUDING the DrawType-2 dest lock (see that comment). Returns false
+    // exactly when the vanilla returns without copying, and also when the
+    // mask bounds cannot be established safely (caller runs vanilla instead).
     bool capture(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
                  tagRECT* src_rect, unsigned __int8** spans,
                  const TSpan_List_Manager* mask_mgr, ComposeJob& j) {
@@ -155,22 +146,37 @@ namespace {
         if (dest_y + rows > dest->Height)               // 0x00473971..0x00473979
             rows = dest->Height - dest_y;
 
+        // vanilla 0x0047397C..0x004739A1: when the source area's DrawSystem
+        // runs DrawType 2 (DDraw), Lock the DEST before the walk. For
+        // render_area at 1x this is a no-op (draw_view holds the lock, Bits
+        // already set -> Lock returns without touching anything). For the
+        // gameplay-zoom ALT surface it is ESSENTIAL: TDrawArea::Unlock
+        // clears Bits after every present (0x00472B47: mov [esi+8], 0), so
+        // the alt sits UNLOCKED during the render frame, and this Lock
+        // performs the real DDraw lock plus — when the surface moved since
+        // the last lock (Bits != LastBits, 0x00472B00) — SetAccessOffsets,
+        // REBUILDING CurDisplayOffsets. Skipping it made the bands copy
+        // through the stale row table of a re-created/moved surface: the
+        // writes landed on freed heap (smashing the mask node pool ->
+        // "valid pointer, garbage contents" chain nodes in other bands).
+        // ONE call on the main thread BEFORE capture/fork: no per-band
+        // engine calls (the P3 hazard was concurrent per-band locks); the
+        // lock stays held exactly as long as vanilla keeps it.
+        if (src->DrawSystem && src->DrawSystem->DrawType == 2) {
+            if (!TDrawArea__Lock(dest, "PtrSpanCopy", 1))
+                return false;   // vanilla early-outs here too (0x0047399B)
+        }
+
         // Mask-region bound. Without the manager we cannot prove heads[row]
         // is maintained for the rect's rows — refuse (caller runs vanilla).
         int span_y0 = src_rect->top;
         int span_rows = rows;
         if (!mask_mgr) return false;
-        {
-            const unsigned __int8* mb = mask_bytes(mask_mgr);
-            // the +3Ch field HOLDS the heads array (type: unsigned __int8**)
-            unsigned __int8** const* heads_slot =
-                reinterpret_cast<unsigned __int8** const*>(mb + kMaskOffHeadPtrs);
-            if (*heads_slot != spans)
-                return false;   // not the array of the manager we bounded by
-        }
-        const int count = mask_field(mask_mgr, kMaskOffLineCount);
-        int min_line = mask_field(mask_mgr, kMaskOffMinLine);
-        int max_line = mask_field(mask_mgr, kMaskOffMaxLine);
+        if (reinterpret_cast<unsigned __int8**>(mask_mgr->Line_Head_Ptrs) != spans)
+            return false;   // not the array of the manager we bounded by
+        const int count = mask_mgr->Num_Lines;
+        int min_line = mask_mgr->Min_Line;
+        int max_line = mask_mgr->Max_Line;
         if (count <= 0) return false;
         if (min_line < 0) min_line = 0;
         if (min_line > count - 1) min_line = count - 1;
@@ -186,8 +192,9 @@ namespace {
             ? src_rect->top + rows : max_line + 1;
         span_rows = span_end - span_y0;
         if (span_rows < rows) {
-            // diagnostics: this fires exactly on the frames where the rect
-            // and the mask extent disagree (the zoom-transition crash case)
+            // diagnostics: fires on frames where the rect and the mask
+            // extent disagree (hardening — the observed zoom crash was the
+            // stale-table case above, which produced NO clamps)
             ++g_clampFrames;
             if (g_clampLogCount < 12) {
                 ++g_clampLogCount;
@@ -234,11 +241,11 @@ namespace {
             unsigned __int8* d =
                 static_cast<unsigned __int8*>(j.dst_rows[dst_y0 + r]) + j.dest_x;
             for (MaskSpanNode* n = reinterpret_cast<MaskSpanNode*>(j.spans[j.span_y0 + r]);
-                 n; n = n->next) {
+                 n; n = n->Next) {
                 // EndPx INCLUSIVE (0x004739F9: sub/inc); memcpy covers the
                 // listing's align/movsd/tail rep-movs sequence.
-                memcpy(d + n->start_px, s + n->start_px,
-                       static_cast<size_t>(n->end_px - n->start_px) + 1);
+                memcpy(d + n->StartPx, s + n->StartPx,
+                       static_cast<size_t>(n->EndPx - n->StartPx) + 1);
             }
         }
     }
