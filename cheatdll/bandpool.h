@@ -50,4 +50,15 @@ int worker_count();
 // joins, returns. Single-threaded fallback when the pool never started.
 void run_parallel(const Job& job);
 
+// [POOL-AUTO] active-worker gate + sweep. worker_count() returns the ACTIVE
+// worker count (every consumer computes its band split from it, so the gate
+// applies to P1 bands, compose bands and the zoom present alike). The pool
+// itself grows on demand up to kMaxWorkers; threads beyond the active count
+// stay parked on the semaphore during jobs.
+void set_active_workers(int n);          // clamp [1, spawned]; spawns up to n
+int total_workers();                     // threads actually spawned
+void set_sweep(int windows_per_count);   // 0 = off; N >= 2 arms the 2..8 rotation
+int sweep_windows_per_phase();
+const char* sweep_window_tick();         // stamp of the COMPLETED window, then advances 2..8
+
 } // namespace bandpool

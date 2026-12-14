@@ -1426,6 +1426,15 @@ void TickReport() {
                       compose::auto_window_tick());
         Log(composeStamp);
     }
+    // [POOL-AUTO] stamp (only while armed): the active worker count this
+    // window ran under — p1_phase_report.ps1 -Group pool -Stage <stage>
+    // aggregates per-count timings for the worker-count sweep.
+    if (bandpool::sweep_windows_per_phase() > 0) {
+        char poolStamp[64];
+        std::snprintf(poolStamp, sizeof(poolStamp), "[RT]   pool phase: %s\r\n",
+                      bandpool::sweep_window_tick());
+        Log(poolStamp);
+    }
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;

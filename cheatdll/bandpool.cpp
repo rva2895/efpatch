@@ -6,6 +6,7 @@
 #include "stdafx.h"
 
 #include <Windows.h>
+#include <cstdio>
 #include <process.h>
 
 #include "bandpool.h"
@@ -17,6 +18,9 @@ struct Pool {
     HANDLE done_event = NULL;    // auto-reset join barrier
     HANDLE handles[kMaxWorkers] = {};
     int count = 0;
+    int active = 0;              // [POOL-AUTO] gate: workers released per job
+                                 // (= worker_count(); <= count). Set to count
+                                 // by ensure_workers when unmanaged.
     bool started = false;
     // the current job (published by run_parallel; frame consumers are
     // sequential within a frame, so one current job is safe)
@@ -26,6 +30,14 @@ struct Pool {
 };
 
 Pool g_pool;
+
+// [POOL-AUTO] sweep state: flips the active worker count 2..8 every N
+// rendertiming windows (see bandpool.h). While armed, the rotating count
+// overrides the manual gate; the pool is force-grown to kMaxWorkers at arm
+// time so the whole range is covered even if the startup target was lower.
+int  g_sweepWindows = 0;
+int  g_sweepCount = 0;
+int  g_sweepN = 2;
 
 // Pool-worker slot identity (see this_thread_slot in bandpool.h).
 thread_local int t_slot = -1;
@@ -53,11 +65,16 @@ static unsigned int __stdcall worker_thread(void* arg)
 
 int ensure_workers(int target)
 {
-    if (g_pool.started) return g_pool.count;
-    g_pool.started = true;
-    g_pool.kick_sem = CreateSemaphore(NULL, 0, kMaxWorkers, NULL);
-    g_pool.done_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (!g_pool.kick_sem || !g_pool.done_event) return 0;
+    if (target < 1) target = 1;
+    if (target > kMaxWorkers) target = kMaxWorkers;
+    if (!g_pool.started) {
+        g_pool.started = true;
+        g_pool.kick_sem = CreateSemaphore(NULL, 0, kMaxWorkers, NULL);
+        g_pool.done_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+        if (!g_pool.kick_sem || !g_pool.done_event) return 0;
+    }
+    // grow an already-started pool on demand ([POOL-AUTO] sweeps need the
+    // full 2..8 range even if the startup target was lower)
     while (g_pool.count < target && g_pool.count < kMaxWorkers) {
         HANDLE h = reinterpret_cast<HANDLE>(_beginthreadex(
             NULL, 0, worker_thread,
@@ -66,12 +83,60 @@ int ensure_workers(int target)
         if (!h) break;
         g_pool.handles[g_pool.count++] = h;
     }
+    if (g_pool.active > g_pool.count) g_pool.active = g_pool.count;
+    if (g_pool.active == 0) g_pool.active = g_pool.count;
     return g_pool.count;
 }
 
 int worker_count()
 {
-    return g_pool.count;
+    // the ACTIVE gate (POOL-AUTO): every consumer computes its band split
+    // from this, so the sweep applies to all of them consistently
+    return g_pool.active;
+}
+
+void set_active_workers(int n)
+{
+    if (n < 1) n = 1;
+    if (n > kMaxWorkers) n = kMaxWorkers;
+    if (n > g_pool.count) ensure_workers(n);
+    if (n > g_pool.count) n = g_pool.count;
+    g_pool.active = n;
+}
+
+int total_workers() { return g_pool.count; }
+
+void set_sweep(int windows_per_count)
+{
+    g_sweepWindows = windows_per_count < 0 ? 0 : windows_per_count;
+    g_sweepCount = 0;
+    if (g_sweepWindows >= 2) {
+        g_sweepN = 2;                      // rotation starts at 2
+        ensure_workers(kMaxWorkers);       // force-grow so every rung exists
+        if (g_sweepN > g_pool.count) g_sweepN = g_pool.count;
+    }
+}
+
+int sweep_windows_per_phase() { return g_sweepWindows; }
+
+const char* sweep_window_tick()
+{
+    // stamp the COMPLETED window with the count it ran under, then advance
+    // 2 -> 3 -> ... -> kMaxWorkers -> 2 (the p1/compose auto_tick contract)
+    static char stamp[8];
+    if (g_sweepWindows <= 0) {
+        int n = g_pool.active;
+        snprintf(stamp, sizeof(stamp), "w%d", n);
+        return stamp;
+    }
+    snprintf(stamp, sizeof(stamp), "w%d", g_sweepN);
+    if (++g_sweepCount >= g_sweepWindows) {
+        g_sweepCount = 0;
+        int next = g_sweepN + 1;
+        if (next > kMaxWorkers) next = 2;
+        g_sweepN = next <= g_pool.count ? next : 2;
+    }
+    return stamp;
 }
 
 void run_parallel(const Job& job)
@@ -90,7 +155,7 @@ void run_parallel(const Job& job)
     g_pool.next_band = job.bands + 1;
     g_pool.remaining = job.bands;      // one decrement per participant
     ResetEvent(g_pool.done_event);
-    ReleaseSemaphore(g_pool.kick_sem, g_pool.count, NULL);
+    ReleaseSemaphore(g_pool.kick_sem, g_pool.active, NULL);   // [POOL-AUTO] the active gate
     for (;;) {
         const LONG b = InterlockedDecrement(&g_pool.next_band) - 1;
         if (b < 0) break;

@@ -4,6 +4,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
+#include "bandpool.h"
 //#include "functionlist.h"
 
 extern unsigned int fog_param_a1;
@@ -725,6 +726,42 @@ bool check_chat_command(const char* str)
                  (int)slpblit::ab_last_mismatch_row(),
                  (int)slpblit::ab_last_mismatch_col());
             chat("usage: /slpblit asm|ctx|ab|refab|guard|impl ref|impl opt|stats");
+        }
+        return true;
+    }
+    else if (strstr(str, "/pool") == str)
+    {
+        // [POOL-AUTO] worker-count sweep: /pool auto N (N windows per count,
+        // 2..8), /pool <2-8> (manual gate), /pool stats
+        const char* sp2 = str + strlen("/pool");
+        while (*sp2 == ' ') ++sp2;
+        char arg2[16] = {};
+        strncpy(arg2, sp2, sizeof(arg2) - 1);
+        arg2[sizeof(arg2) - 1] = '\0';
+        if (strstr(arg2, "auto") == arg2)
+        {
+            const int k = atoi(arg2 + strlen("auto"));
+            bandpool::set_sweep(k);
+            if (k >= 2)
+                chat("pool auto: sweeping active workers 2..8 every %d report windows "
+                     "(~%d s per count). Keep /p1 + compose settings FIXED during the run; "
+                     "aggregate with p1_phase_report.ps1 -Group pool -Stage <stage>", k, k);
+            else
+                chat("pool auto: off (active = %d of %d spawned workers)",
+                     bandpool::worker_count(), bandpool::total_workers());
+        }
+        else
+        {
+            const int k = atoi(arg2);
+            if (k >= 1 && k <= bandpool::kMaxWorkers)
+            {
+                bandpool::set_sweep(0);
+                bandpool::set_active_workers(k);
+                chat("pool: active workers = %d of %d spawned (all band consumers follow)", k, bandpool::total_workers());
+            }
+            else
+                chat("usage: /pool auto N | /pool 2-8 | /pool stats (spawned %d, active %d)",
+                     bandpool::total_workers(), bandpool::worker_count());
         }
         return true;
     }
