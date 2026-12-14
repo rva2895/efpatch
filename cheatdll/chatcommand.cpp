@@ -743,9 +743,10 @@ bool check_chat_command(const char* str)
             const int k = atoi(arg2 + strlen("auto"));
             bandpool::set_sweep(k);
             if (k >= 2)
-                chat("pool auto: sweeping active workers 2..8 every %d report windows "
-                     "(~%d s per count). Keep /p1 + compose settings FIXED during the run; "
-                     "aggregate with p1_phase_report.ps1 -Group pool -Stage <stage>", k, k);
+                chat("pool auto: sweeping active workers 2..%d every %d report windows "
+                     "(~%d s per count, RANDOM order). Keep /p1 + compose settings FIXED during the run; "
+                     "aggregate with p1_phase_report.ps1 -Group pool -Stage <stage>",
+                     bandpool::kMaxWorkers, k, k);
             else
                 chat("pool auto: off (active = %d of %d spawned workers)",
                      bandpool::worker_count(), bandpool::total_workers());

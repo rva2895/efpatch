@@ -490,9 +490,10 @@ active workers 2..8 with everything else fixed (P1 MT on):
   (per-session seeded) instead of +1 cycling, which decorrelates the
   counts from any periodic external work - a second sweep will separate
   aliasing from structure: w6 dipping again = structural; w6 normal =
-  it was aliasing. Counts 9-14 are untested (kMaxWorkers/present cap =
-  8); with 16 LPs there is headroom - extend only if a 0.5x sweep shows
-  no plateau at 8. Analyzer now prints fps per group.
+  it was aliasing. **Pool/present cap raised 8 -> 12 for the next sweep**
+  (16 LPs: stage8 MT was still improving at 8, so counts 9-12 are now
+  sweepable; 13-16 stay beyond the cap - main + system need cores too).
+  Analyzer now prints fps per group.
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
   long 1x session, previously hidden by an analyzer gap):** the
   `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was

@@ -299,7 +299,7 @@ struct PresentFrameShared {
     PresentBandCtx* ctxs;
 };
 
-constexpr int kPresentMaxWorkers = 8;
+constexpr int kPresentMaxWorkers = 12;
 bool g_presentMt = false;              // 4+ cores: MT present, full blend window
 int g_presentWorkerTarget = 0;         // pool size: cores - 2, capped
 PresentBandCtx g_presentBandCtxs[kPresentMaxWorkers + 1];

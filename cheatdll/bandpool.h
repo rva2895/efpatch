@@ -23,7 +23,7 @@
 
 namespace bandpool {
 
-constexpr int kMaxWorkers = 8;   // pool cap (kHookEntries-era zoom limit)
+constexpr int kMaxWorkers = 12;  // pool cap (raised from 8 for the POOL-AUTO sweep - 16-LP system, stage8 MT still improved at 8)
 
 struct Job {
     void (*band_fn)(void* user, int band);   // disjoint work for one band

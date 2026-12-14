@@ -77,7 +77,7 @@ if ($cur) { [void]$windows.Add($cur) }
 $useCompose = ($Group -eq "compose")
 $usePool = ($Group -eq "pool")
 $stampProp = if ($useCompose) { "composePhase" } elseif ($usePool) { "poolPhase" } else { "phase" }
-$keys = if ($useCompose) { @("on", "off") } elseif ($usePool) { @("w2", "w3", "w4", "w5", "w6", "w7", "w8") } else { @("seq", "MT", "MTF") }
+$keys = if ($useCompose) { @("on", "off") } elseif ($usePool) { @("w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11", "w12") } else { @("seq", "MT", "MTF") }
 
 # keep only pure-phase stamped windows (pre-auto history has no stamp)
 $stamped = @($windows | Where-Object { $_.$stampProp })
@@ -109,6 +109,8 @@ foreach ($g in $keys) {
     Write-Host ("=== group {0}: {1} windows, {2} frames ===" -f $g.ToUpper(), $sel.Count, (F0 $framesSum))
     Write-Host ("  frame avg: mean {0} ms, median {1}, min {2}, max {3} (per-window means)" -f `
         (F3 ($frameSum / $sel.Count)), (F3 (Median $frameVals)), (F3 ($frameVals | Measure-Object -Minimum).Minimum), (F3 ($frameVals | Measure-Object -Maximum).Maximum))
+    $fpw = ($sel | ForEach-Object { $_.frames } | Measure-Object -Average).Average
+    if ($fpw -gt 0) { Write-Host ("  fps: {0:F1} (mean frames/window)" -f $fpw) }
     $labels = $sel | ForEach-Object { $_.stages.Keys } | Sort-Object -Unique
     foreach ($label in $labels) {
         # per-frame milliseconds of this stage = sum(ms)/sum(frames) over the
