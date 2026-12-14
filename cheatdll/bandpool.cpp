@@ -114,6 +114,7 @@ void set_sweep(int windows_per_count)
         g_sweepN = 2;                      // rotation starts at 2
         ensure_workers(kMaxWorkers);       // force-grow so every rung exists
         if (g_sweepN > g_pool.count) g_sweepN = g_pool.count;
+        g_pool.active = g_sweepN;          // the FIRST window runs at 2
     }
 }
 
@@ -122,11 +123,12 @@ int sweep_windows_per_phase() { return g_sweepWindows; }
 const char* sweep_window_tick()
 {
     // stamp the COMPLETED window with the count it ran under, then advance
-    // 2 -> 3 -> ... -> kMaxWorkers -> 2 (the p1/compose auto_tick contract)
+    // 2 -> 3 -> ... -> kMaxWorkers -> 2 and APPLY the new count to the gate
+    // (the p1/compose auto_tick contract; without the apply the sweep is a
+    // number rotating on paper)
     static char stamp[8];
     if (g_sweepWindows <= 0) {
-        int n = g_pool.active;
-        snprintf(stamp, sizeof(stamp), "w%d", n);
+        snprintf(stamp, sizeof(stamp), "w%d", g_pool.active);
         return stamp;
     }
     snprintf(stamp, sizeof(stamp), "w%d", g_sweepN);
@@ -135,6 +137,7 @@ const char* sweep_window_tick()
         int next = g_sweepN + 1;
         if (next > kMaxWorkers) next = 2;
         g_sweepN = next <= g_pool.count ? next : 2;
+        g_pool.active = g_sweepN;          // the NEXT window runs at the new count
     }
     return stamp;
 }
