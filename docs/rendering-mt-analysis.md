@@ -488,9 +488,28 @@ active workers 2..8 with everything else fixed (P1 MT on):
   w7 2.673, w8 2.326, w9 2.645, **w10 1.909**, w11 2.163, w12 2.332.
   compose ms/frame: w10 0.286 best (w2 0.406). frame avg: w10 16.329
   best (w2 22.394). fps: w10 36.2 / w6 36.3 best (w5 28.3 worst).
-  **w10 wins on all four metrics; the knee is ~= logical processors - 6.
-  w12 oversubscribes (worse than w10/w11 everywhere); w6 is normal under
-  randomized order -> the first sweep's w6 dip was aliasing, closed.**
+  **w10 leads every robust estimator at 0.5x; the knee is ~= logical
+  processors - 6. w12 oversubscribes (worse than w10/w11 everywhere); w6
+  is normal under randomized order -> the first sweep's w6 dip was
+  aliasing, closed.** Variance caveat: population MEANS are
+  noise-dominated at 0.5x (scene composition swings per-window costs
+  2-4x the between-count differences; window frame avgs spread 0.5-38).
+  **Bootstrap SEs (1500 resamples) - stage8 us/call median +- SE,
+  per count:** w2 5343+-634, w3 3857+-239, w4 4225+-406, w5 4450+-166,
+  w6 3214+-434, w7 3706+-260, w8 3006+-86, w9 3438+-208, w10
+  2499+-170, w11 2668+-211, w12 2897+-140; frame medians agree (w10
+  16.52+-0.92 best, w12 19.36+-0.64). **Pairwise significance (z =
+  diff/sqrt(SE1^2+SE2^2)):** SIGNIFICANT - w2 vs w8 z=3.65, w2 vs w6
+  z=2.77, w5 vs w10 z=8.20, w8 vs w10 z=2.66; NOT significant - w10 vs
+  w11 (z=-0.62), w11 vs w12 (z=-0.90), w10 vs w12 (z=-1.80), w6 vs w10
+  (z=1.53). So: w2 and w5 are significantly worse than the optimum; the
+  optimum plateau is w6-w12 (all within each other's error bars, w10
+  numerically best); **the shipped default of 10 sits on the plateau**,
+  and the earlier w6-dip suspicion is closed for good (both sweeps fail
+  to show a significant w6 deficit). Statistical confidence for the fine
+  ranking within the plateau needs a stationary-scene protocol (pause at
+  a battle, toggle /pool N manually, ~30 windows per count - scene
+  variance ~0).
   **Shipped default gate set to 10** (kPresentMaxWorkers 11 -> 10;
   bandpool cap stays 12 for sweeps). 1x sweep had w11 marginally best
   (within scene noise - the 1x band share is ~0.4-1.0 ms); 0.5x is the
