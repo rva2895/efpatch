@@ -121,6 +121,7 @@ void set_sweep(int windows_per_count)
         ensure_workers(kMaxWorkers);       // force-grow so every rung exists
         if (g_sweepN > g_pool.count) g_sweepN = g_pool.count;
         g_pool.active = g_sweepN;          // the FIRST window runs at 2
+        srand(static_cast<unsigned>(GetTickCount()));   // per-session sequence
     }
 }
 
@@ -128,10 +129,13 @@ int sweep_windows_per_phase() { return g_sweepWindows; }
 
 const char* sweep_window_tick()
 {
-    // stamp the COMPLETED window with the count it ran under, then advance
-    // 2 -> 3 -> ... -> kMaxWorkers -> 2 and APPLY the new count to the gate
-    // (the p1/compose auto_tick contract; without the apply the sweep is a
-    // number rotating on paper)
+    // stamp the COMPLETED window with the count it ran under, then pick the
+    // NEXT count AT RANDOM from [2..max] and apply it to the gate. Random
+    // order (instead of +1 cycling) rules out aliasing: on 16-LP systems the
+    // sequential 2..8 cycle is ~30 s, exactly the period of common
+    // background activity, which phase-locks onto one rung and biases its
+    // population (the w6 dip candidate). Random keeps every flip a fresh
+    // sample and decorrelates the counts from any periodic external work.
     static char stamp[8];
     if (g_sweepWindows <= 0) {
         snprintf(stamp, sizeof(stamp), "w%d", g_pool.active);
@@ -140,9 +144,12 @@ const char* sweep_window_tick()
     snprintf(stamp, sizeof(stamp), "w%d", g_sweepN);
     if (++g_sweepCount >= g_sweepWindows) {
         g_sweepCount = 0;
-        int next = g_sweepN + 1;
-        if (next > kMaxWorkers) next = 2;
-        g_sweepN = next <= g_pool.count ? next : 2;
+        const int hi = g_pool.count < kMaxWorkers ? g_pool.count : kMaxWorkers;
+        int next;
+        do {
+            next = 2 + (hi > 2 ? rand() % (hi - 1) : 0);
+        } while (next == g_sweepN && hi > 2);
+        g_sweepN = next;
         g_pool.active = g_sweepN;          // the NEXT window runs at the new count
     }
     return stamp;

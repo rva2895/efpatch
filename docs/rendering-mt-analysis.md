@@ -480,17 +480,19 @@ active workers 2..8 with everything else fixed (P1 MT on):
   compose ms/frame: 0.091 -> 0.076, flattens at ~w4-w5 (1x volume too
   small to feed more workers; 0.5x volume is ~10x).
   fps: 109.4 / 113.3 / 113.9 / 115.5 / 109.6 / 114.5 / 115.8.
-  **The shipped default (cores - 2) landed on the WORST population
-  (w6): 109.6 fps / 2.95 ms frame avg / stage8 0.628 - below w5 AND
-  w7/w8.** The w6 dip is consistent across all three metrics and 225
+  **System: 16 logical processors -> the shipped default is min(cores-2, 8)
+  = w8, ALREADY the best population** (the w6 dip is at a non-default
+  rung). The w6 deficit is consistent across all three metrics and 225
   windows; mechanism candidates: scheduler topology at 6 active + main
-  + system threads, or a ~30 s-periodic background activity phase-locking
-  to one rung (the sweep cycle is 7 counts x ~4.3 s ~= 30 s). Needs a
-  second sweep to separate aliasing from structure. If it repeats,
-  the shipped target moves from cores-2 to cores-1 or all logical cores
-  (~+5.7% fps at 1x per this data). 0.5x sweep still owed: bands are
-  ~5x bigger there, so both the w2 penalty and the high-count gain are
-  larger. Analyzer now prints fps per group.
+  + system threads on 16 LPs, or a ~30 s-periodic background activity
+  phase-locking to one rung (the sequential sweep cycle is 7 counts x
+  ~4.3 s ~= 30 s). The sweep now picks the NEXT count AT RANDOM
+  (per-session seeded) instead of +1 cycling, which decorrelates the
+  counts from any periodic external work - a second sweep will separate
+  aliasing from structure: w6 dipping again = structural; w6 normal =
+  it was aliasing. Counts 9-14 are untested (kMaxWorkers/present cap =
+  8); with 16 LPs there is headroom - extend only if a 0.5x sweep shows
+  no plateau at 8. Analyzer now prints fps per group.
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
   long 1x session, previously hidden by an analyzer gap):** the
   `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
