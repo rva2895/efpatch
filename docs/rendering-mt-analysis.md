@@ -2024,6 +2024,25 @@ what remains serial is either determinism-bound (the sim) or
 composition-order-bound (paint layering). The next quantified step is a
 session with the new frame-phases line to size the residual.
 
+**RESIDUAL MEASURED (2026-12-14, 164 windows / 1x / ~153 fps, first
+session with the frame-phases hooks):** `idle 986 = paint 335 (34%) +
+game-update 189 (19.2%) + residual 462 ms (46.8%)` per ~1 s window.
+Structure discovered: `TRIBE_Game::handle_idle` is called ONCE per
+window and internally LOOPS (~153 iterations) - it is the main loop
+itself, not a per-frame callback; `RGE_Base_Game::handle_idle`
+(0x00429330) is a small per-iteration helper called from inside it
+(palette restore, `SoundManager::updateSoundManager`, panel system,
+`TCommunications_Handler::ReceiveGameMessages` - no pump, no sleep).
+Per frame at ~153 fps: paint ~2.2 + update ~1.2 + residual ~3.0 ms.
+The residual lives in TRIBE_Game::handle_idle's own loop body outside
+the two hooks: message pump, timing/pacing checks, draw_window
+orchestration overhead. No Sleep/Wait found in either handler - if the
+loop paces via timeGetTime spin-checks, the residual is throttle slack,
+not parallelizable work. Classifying wait-vs-work needs one more
+instrumentation round inside handle_idle (pump segment vs pacing vs
+draw_window overhead); until then there is no evidence of a
+parallelizable system in the residual.
+
 ## Appendix - key addresses
 
 | Symbol | Address |
