@@ -746,11 +746,23 @@ bool check_chat_command(const char* str)
             compose::set_mt(false);
             chat("compose MT: off (vanilla PtrSpanCopy even in P1 MT frames)");
         }
-        else if (!_stricmp(arg, "verify"))
+        else if (strstr(arg, "verify") == arg)
         {
-            compose::arm_verify(!compose::verify_armed());
+            // explicit on|off preferred - a bare toggle is easy to get
+            // wrong mid-setup ("make sure it's off" should be a STATS read,
+            // not a flip); bare "verify" still toggles for back-compat
+            const char* v = arg + strlen("verify");
+            while (*v == ' ') ++v;
+            bool on;
+            if (!_stricmp(v, "on") || !_stricmp(v, "1"))
+                on = true;
+            else if (!_stricmp(v, "off") || !_stricmp(v, "0"))
+                on = false;
+            else
+                on = !compose::verify_armed();
+            compose::arm_verify(on);
             chat("compose verify: %s (next 120 composes: vanilla vs own span-walk "
-                 "full-row diff, watches gb-compose.log; works with /p1 on or off)",
+                 "full-row diff, watches gb-compose.log; OFF for perf runs)",
                  compose::verify_armed() ? "armed" : "off");
         }
         else if (strstr(arg, "auto") == arg)
@@ -779,7 +791,7 @@ bool check_chat_command(const char* str)
         }
         else
         {
-            chat("usage: /compose on|off|auto N|verify|stats");
+            chat("usage: /compose on|off|auto N|verify [on|off]|stats");
         }
         return true;
     }
