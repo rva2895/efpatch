@@ -128,6 +128,18 @@ constexpr std::uintptr_t kGdiNodes = 0x006142C0;             // DClipInfo_List::
 
 // --- terrain tile cache creation: TShape::TShape2 is called exclusively by
 // the dynamic tile cache (initial pool fill in Init_Dynamic_Tile_Cache, the
+
+// --- frame-phase hooks: the update cycle OUTSIDE the world render. The
+// engine's own profiler books these as add_to_timing categories (id 1 =
+// handle_game_update, id 6 = Main_View::draw body - they surface in the
+// "engine timers:" report lines); the QPC hooks below give them cycle
+// resolution and add the main-loop iteration itself (the previously
+// unaccounted gap between handle_idle entry and its update+paint children).
+constexpr std::uintptr_t kGameIdle = 0x005EF300;            // TRIBE_Game::handle_idle - main-loop iteration body
+constexpr std::uintptr_t kScreenPaint = 0x004F7E60;         // TRIBE_Screen_Game::handle_paint - paint orchestration
+
+// --- terrain tile cache creation: TShape::TShape2 is called exclusively by
+// the dynamic tile cache (initial pool fill in Init_Dynamic_Tile_Cache, the
 // under-size allocate in GetCachedDynamicTile, and the eviction path's
 // destroy+recreate) and once by the view's terrain-system init — so its call
 // count is an exact "tile shapes created" counter: 0/frame means a fully warm
@@ -311,6 +323,11 @@ enum {
     B_GdiNodes,          // DClipInfo_List::AddGDINode — obstruction outline nodes
     B_TileCreate,        // TShape::TShape2 — exact "tile shapes created"
                          // counter (cache growth + evict/recreate churn)
+    B_GameIdle,          // TRIBE_Game::handle_idle — one main-loop iteration
+                         // (update + paint + everything else); the frame
+                         // period from the loop's own perspective
+    B_ScreenPaint,       // TRIBE_Screen_Game::handle_paint — paint
+                         // orchestration (drives the view/panel draws)
     B_COUNT
 };
 
@@ -501,6 +518,10 @@ constexpr HookEntry kHookEntries[] = {
     { kMousePoll, 14 },
     // AddGDINode: push ebx(1) push ebp(1) mov ebp,[esp+8+DrawLevel](4) push esi(1) mov esi,ecx(2) push edi(1)
     { kGdiNodes, 10 },
+    // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(6)
+    { kGameIdle, 20 },
+    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
+    { kScreenPaint, 9 },
 };
 constexpr int kHookEntryCount = sizeof(kHookEntries) / sizeof(kHookEntries[0]);
 
@@ -728,6 +749,8 @@ using Fn_ObjectOutline = void (__thiscall*)(RGE_Main_View*);
 using Fn_PickWalk = unsigned __int8 (__thiscall*)(RGE_View*, unsigned int, unsigned __int8, int, int, RGE_Pick_Info*, RGE_Static_Object*);
 using Fn_MousePoll = void (__thiscall*)(TMousePointer*);
 using Fn_GdiNodes = DClipInfo_Node* (__thiscall*)(DClipInfo_List*, int, int, int, int, int, int, int, int, int, int, int, int, int);
+using Fn_GameIdle = int (__thiscall*)(TRIBE_Game*);
+using Fn_ScreenPaint = int (__thiscall*)(TRIBE_Screen_Game*);
 
 // trampoline entries, filled by installHooks in kHookEntries order
 void* g_tr_viewDraw;
@@ -762,6 +785,8 @@ void* g_tr_multiOutline;
 void* g_tr_pickWalk;
 void* g_tr_mousePoll;
 void* g_tr_gdiNodes;
+void* g_tr_gameIdle;
+void* g_tr_screenPaint;
 
 // ---------------------------------------------------------------------------
 // Entry wrappers. __fastcall(this, void*) mirrors the engine's __thiscall at
@@ -1094,6 +1119,25 @@ DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type
     return node;
 }
 
+// [FRAME-PHASE] main-loop iteration + paint orchestration (see kGameIdle).
+// The engine's own add_to_timing books the game update (id 1) and the
+// Main_View::draw body (id 6) in integer milliseconds; with these two QPC
+// hooks the report can decompose the frame period into
+// idle = paint + engine-update + residual (message pump, present, misc).
+int __fastcall RT_GameIdle(TRIBE_Game* game, void*) {
+    const std::uint64_t start = QpcNow();
+    const int result = reinterpret_cast<Fn_GameIdle>(g_tr_gameIdle)(game);
+    bucket_add(B_GameIdle, QpcNow() - start);
+    return result;
+}
+
+int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
+    const std::uint64_t start = QpcNow();
+    const int result = reinterpret_cast<Fn_ScreenPaint>(g_tr_screenPaint)(screen);
+    bucket_add(B_ScreenPaint, QpcNow() - start);
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // Call-site wrappers inside view_function_terrain.
 // (the ASMDraw_Sprite / ASMSpecialDraw_Sprite stage wrappers now live above,
@@ -1210,6 +1254,8 @@ const StageLine kStageLines[] = {
     { B_PickWalk,        "      pick walk   " },
     { B_MousePoll,       "      mouse poll  " },
     { B_GdiNodes,        "      gdi nodes   " },
+    { B_GameIdle,        "  game idle(frame)" },
+    { B_ScreenPaint,     "  screen paint    " },
     { B_TileCreate,      "        tile new  " },
 };
 
@@ -1279,6 +1325,24 @@ void Report() {
                   tile_residual * ms_per, blit_other * ms_per,
                   s5_compare * ms_per, cyc(B_Stage5MaskAdd) * ms_per);
     Log(line3);
+
+    // [FRAME-PHASE] main-loop decomposition: the idle iteration wall time
+    // minus its known children (paint orchestration + the engine-booked game
+    // update, add_to_timing id 1 in integer ms) = the loop's residual
+    // (message pump, present, misc). This is the non-render frame share.
+    {
+        const double idle_ms = cyc(B_GameIdle) * ms_per;
+        const double paint_ms = cyc(B_ScreenPaint) * ms_per;
+        const double upd_ms = static_cast<double>(g_engineTiming[1].cycles);
+        char lineP[192]{};
+        std::snprintf(lineP, sizeof(lineP),
+                      "[RT]   frame phases: idle %.3f = paint %.3f + game-update %.1f + "
+                      "residual %.3f ms (%.0f idle calls/window)\r\n",
+                      idle_ms, paint_ms, upd_ms, idle_ms - paint_ms - upd_ms,
+                      g_buckets[B_GameIdle].calls
+                          ? static_cast<double>(g_buckets[B_GameIdle].calls) / frames : 0.0);
+        Log(lineP);
+    }
 
     // Tile cache churn: creations/frame against recompositions/frame —
     // creations ≈ blends means the cache is thrashing (evict+recreate) and the
@@ -1421,7 +1485,7 @@ bool installHooks() {
         &g_tr_addMiniList, &g_tr_subMiniList, &g_tr_particles,
         &g_tr_addTiming, &g_tr_pickBestTarget, &g_tr_updateDispSel, &g_tr_tileMaskNum,
         &g_tr_tileCreate, &g_tr_objectOutline, &g_tr_multiOutline, &g_tr_pickWalk,
-        &g_tr_mousePoll, &g_tr_gdiNodes,
+        &g_tr_mousePoll, &g_tr_gdiNodes, &g_tr_gameIdle, &g_tr_screenPaint,
     };
     void* hooks[] = {
         reinterpret_cast<void*>(&RT_ViewDraw), reinterpret_cast<void*>(&RT_ViewUpdate),
@@ -1440,6 +1504,7 @@ bool installHooks() {
         reinterpret_cast<void*>(&RT_TileCreate), reinterpret_cast<void*>(&RT_ObjectOutline),
         reinterpret_cast<void*>(&RT_MultiOutline), reinterpret_cast<void*>(&RT_PickWalk),
         reinterpret_cast<void*>(&RT_MousePoll), reinterpret_cast<void*>(&RT_GdiNodes),
+        reinterpret_cast<void*>(&RT_GameIdle), reinterpret_cast<void*>(&RT_ScreenPaint),
     };
     static_assert(sizeof(trampolines) / sizeof(trampolines[0]) == kHookEntryCount,
                   "trampoline table must match kHookEntries");
@@ -1471,6 +1536,8 @@ bool installHooks() {
     setHookCall((void*)kS5AddShapeB, RT_S5AddShape);
     setHookCall((void*)kS5AddGdiB, RT_S5AddGdi);
 
+    // [FRAME-PHASE] entry hooks (installed with the trampolines above); the
+    // call-site count in the log line covers only setHookCall sites
     char line[160]{};
     std::snprintf(line, sizeof(line),
                   "[RT] instrumentation installed: %d/%d entry trampolines, 15 call sites\r\n",

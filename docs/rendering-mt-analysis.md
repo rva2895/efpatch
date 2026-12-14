@@ -1956,7 +1956,75 @@ workers must always run guarded.
    the pointer register (the divergence documented in slpblit.cpp; latent,
    never present in real streams).
 
-## Appendix — key addresses
+## 8. Game update cycle - frame skeleton and parallelization survey (2026-12-14)
+
+The question: rendering is not the only per-frame work - can any ENTIRE
+system be parallelized? Evidence: the engine's own profiler
+(`RGE_Base_Game::add_to_timing`, 12 call sites, ids mapped below) plus new
+entry hooks on the main-loop iteration and the paint orchestrator.
+
+**Frame skeleton (listing-verified):**
+```
+TRIBE_Game::handle_idle              0x005EF300  [NEW B_GameIdle = iteration wall]
+  message pump / timing / dispatch               (residual)
+  TRIBE_Screen_Game__handle_game_update 0x004F8290  [engine id 1]
+    giant game-state switch: command processing, sim advance,
+    RGE_Game_World__update (id 14, ~0 booked), OOS checks, sounds,
+    message panel, win/lose flow - called from TRIBE_Game__handle_idle
+    0x005EFAD7 (single call site)
+  TRIBE_Screen_Game__handle_paint       0x004F7E60  [NEW B_ScreenPaint]
+    screen draws -> RGE_Main_View::draw 0x00618DC0 [engine id 6 = the whole
+    body: world view draw (RGE_View::draw 0x0060B590) OR clear path;
+    engine id 12 = the empty segment after] + minimap
+    (RGE_Diamond_Map_View__draw, id 7) + panels
+```
+add_to_timing category map (call sites verified): 1 =
+Screen_Game::handle_game_update; 6/12 = segments of Main_View::draw;
+7 = Diamond_Map_View::draw; 11 (4 sites in RGE_Sprite::draw/do_draw
+region + Main_View::draw) = sprite-draw segments; 13 =
+Main_View::handle_mouse_up; 14 = Game_World::update; 15 =
+0x004F7FC4 (Screen_Game area); 17 = vft pick segment; 21 =
+Screen_Game::handle_paint.
+
+**Measured (ab1-session engine timers, 1x):** id 1 (game update)
+~2.2-2.4 ms/frame; id 6 (Main_View::draw body) = the draw itself (the
+world render already measured 2.4-3.0 with our instrumentation; ab1
+inflated it ~2x); id 21 (paint orchestration) ~0.05-0.15 ms; ids 7/12/14
+~0. The NEW `frame phases:` report line decomposes each window:
+`idle = paint + game-update + residual` - the residual (message pump,
+present, misc) was previously the unaccounted ~4-8 ms of the period.
+
+**Parallelization survey - entire systems:**
+
+1. **The simulation (inside handle_game_update): NOT parallelizable.**
+   Deterministic sequential state machine; MP desync (out_of_sync checks
+   live in this very function) makes any sim-internal parallelization an
+   OOS hazard. Its ~2.2 ms/frame at 1x is the price of the architecture.
+2. **Update-vs-render pipelining: the only large structural candidate**
+   (draw frame N while updating N+1 would overlap ~2.4 + ~2.2 ms), but
+   Genie renders LIVE sim state through raw object pointers - no
+   snapshot, no transaction boundary. Overlapping requires a
+   render-state snapshot or double-buffered world, a rewrite-class
+   change. Not an incremental project.
+3. **The paint path: its parallelizable share is already taken** (stage-8
+   band replay + compose bands). Remaining serial paint items are
+   documented and smaller (spec journal, mask build, walk-coupled
+   particles).
+4. **Sound**: BASS mixes on its own thread. **Network**: separate path.
+   Neither is loop-serial work.
+5. **The residual** (pump/present/misc): unknown until a session runs
+   with the new `frame phases:` line. If it is present-wait or deliberate
+   pacing, there is nothing to parallelize; if it is real work, it gets
+   decomposed then.
+
+Verdict: no entire system is sitting idle waiting for a thread. The
+engine frame is a strictly ordered update -> paint pipeline whose
+parallelizable share (the sprite blitting) has already been extracted;
+what remains serial is either determinism-bound (the sim) or
+composition-order-bound (paint layering). The next quantified step is a
+session with the new frame-phases line to size the residual.
+
+## Appendix - key addresses
 
 | Symbol | Address |
 |---|---|
