@@ -463,6 +463,13 @@ compose -Stage compose`):**
   shape as the earlier session's estimate (2.49 vs ~0.8, heavier scene).
   Parallelizing the compares would capture <=0.5 ms; the mask BUILD is the
   real target (row-disjoint chains + shared node-pool allocation).
+* **GATE (b) PASSED (2026-12-14, `/p1 ab1` session):** frame A/B with the
+  compose MT in the loop feeding the stage-8 base state - 474 windows /
+  **15,162 frames, 0 diff frames, 0 diff px, 0 race frames** (gb-p1replay.log,
+  same-impl band math, per-window checksums). Gate (a) COMPOSE-VERIFY was
+  clean earlier (capped arm); gate (c) visual + perf at 1x/0.5x done
+  (sessions above). **All compose validation gates green - the campaign
+  is closed.**
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
   long 1x session, previously hidden by an analyzer gap):** the
   `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
