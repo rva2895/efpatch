@@ -428,15 +428,27 @@ landed, plus the two transcription facts the listing added to the design:
 **MEASURED (2026-12-14, [COMPOSE-AUTO] A/B sessions - compose gate flipping
 on/off every N windows with P1 MT fixed, `p1_phase_report.ps1 -Group
 compose -Stage compose`):**
-* **1x** (two independent sessions, 120 + 101 windows): compose row
-  0.075/0.084 ms (own, banded) vs 0.175/0.187 ms (vanilla) = **-0.10
-  ms/frame, 2.2-2.3x**, reproduced. Frame-avg deltas at 1x are
-  noise-dominated: the frame loop carries ~4.8 ms of non-render work per
-  frame (measured: draw ~2.4, view `update` ~0, present ~0.1, total period
-  ~7.2 ms = ~139 fps), so a 0.10 ms saving is ~1.4% of the period - under
-  scene-variance noise by design; the compose row is the 1x deliverable.
-  Present cap removal (fps ~103 -> ~140) is bounded by total per-frame
+* **1x** (two short sessions + one 19-min long session): compose row
+  0.075/0.084/0.093 ms (own, banded) vs 0.175/0.187/0.214 ms (vanilla) =
+  **-0.10..-0.12 ms/frame, 2.2-2.3x**, reproduced across all three.
+  Frame-avg deltas at 1x are noise-dominated BY DESIGN: the frame loop
+  carries non-render work per frame (measured: draw ~2.4, view `update`
+  ~0, present ~0.1; total period ~7.2 ms = ~139 fps in the light scene,
+  ~9.8 ms = ~102 fps in the heavy one), so a 0.10-0.12 ms saving is
+  ~1.2-1.4% of the period - under scene-variance noise. Present cap
+  removal (fps ~103 -> ~140 light-scene) is bounded by total per-frame
   work, not the draw.
+* **1x long-session confirmation** (1126 windows / 114.7K frames, ~19 min,
+  [COMPOSE-AUTO] 112 switches): compose row population 0.093 vs 0.214 ms
+  (-0.121, 2.3x); **paired switch estimator** (every gate flip is a
+  scene-continuous sample): compose/frame net **-0.133 +/- 0.004 ms**
+  (switch sd only ~0.05 - the row is nearly deterministic), frame-avg net
+  **-0.084 +/- 0.072 ms** - direction right but at 1x the drawn-frame A/B
+  is fundamentally underpowered (per-switch scene sd ~0.7-0.8 ms vs a
+  0.12 ms effect; rendering is not the only per-frame work). fps +0.7
+  (+0.7%, expected ~+1.2%). Zero clamps / crashes / incidents across the
+  run - production stability evidence. The analyzer reports the paired
+  net +/- SE directly (`p1_phase_report.ps1 -Group compose|p1`).
 * **0.5x** (184 windows / 8.8K frames): compose row **1.037 -> 0.341 ms
   (3.0x)**; frame draw **-0.79 ms** (tracks the compose delta as predicted
   - the 0.5x frame is above the refresh budget, so the saving converts 1:1

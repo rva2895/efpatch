@@ -121,15 +121,40 @@ foreach ($g in $keys) {
     }
 }
 
-# direct paired comparison over the trailing alternation (last 2K windows)
+# direct paired comparison over the trailing alternation: every group
+# switch is a scene-continuous sample, so the mean switch delta per
+# direction (and the net = the group effect, +/- SE) is the tightest
+# frame-level estimator available - much stronger than the population
+# frame-avg means when scenes drift between groups.
 Write-Host ("=== frame-avg delta per group switch, in log order ===")
 $prev = $null
+$dAtoB = New-Object System.Collections.ArrayList
+$dBtoA = New-Object System.Collections.ArrayList
 foreach ($w in $stamped) {
     if ($prev -and $prev.$stampProp -ne $w.$stampProp) {
         $d = $w.frameAvg - $prev.frameAvg
         Write-Host ("  {0}->{1}: {2} ms" -f $prev.$stampProp.ToUpper(), $w.$stampProp.ToUpper(), (F3 $d))
+        if ($prev.$stampProp -eq $keys[0]) { [void]$dAtoB.Add($d) } else { [void]$dBtoA.Add($d) }
     }
     $prev = $w
+}
+function SwitchStats([double[]]$a, [string]$label) {
+    if ($a.Count -eq 0) { return }
+    $m = ($a | Measure-Object -Average).Average
+    $sd = [math]::Sqrt((($a | ForEach-Object { ($_ - $m) * ($_ - $m) } | Measure-Object -Sum).Sum) / $a.Count)
+    $se = $sd / [math]::Sqrt($a.Count)
+    Write-Host ("  {0}: n={1}, mean {2} ms +/- {3} (SE)" -f $label, $a.Count, (F3 $m), (F3 $se))
+}
+if ($dAtoB.Count -gt 0 -and $dBtoA.Count -gt 0) {
+    SwitchStats ([double[]]$dAtoB) ([string]$keys[0] + "->" + $keys[1])
+    SwitchStats ([double[]]$dBtoA) ([string]$keys[1] + "->" + $keys[0])
+    $mA = ($dAtoB | Measure-Object -Average).Average
+    $mB = ($dBtoA | Measure-Object -Average).Average
+    $seNet = [math]::Sqrt(
+        ((($dAtoB | ForEach-Object { ($_ - $mA) * ($_ - $mA) } | Measure-Object -Sum).Sum / $dAtoB.Count) / $dAtoB.Count) +
+        ((($dBtoA | ForEach-Object { ($_ - $mB) * ($_ - $mB) } | Measure-Object -Sum).Sum / $dBtoA.Count) / $dBtoA.Count)) / 2
+    Write-Host ("  net {0} effect: {1} ms/frame +/- {2} (SE) - the group's frame-level saving" -f `
+        $keys[0], (F3 (($mB - $mA) / 2)), (F3 $seNet))
 }
 Write-Host ""
 Write-Host "(windows aggregated: $($stamped.Count); unstamped pre-auto history skipped)"
