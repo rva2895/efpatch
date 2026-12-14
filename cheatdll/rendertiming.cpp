@@ -344,6 +344,12 @@ double g_msPerCount = 0.0;
 std::uint64_t g_reportInterval = 0;    // QPC counts per window (~1000 ms)
 std::uint64_t g_nextReport = 0;        // QPC of the next report
 std::uint64_t g_mergeReturn = 0;       // stage-5 bracket anchor (Merge_n_Align return)
+// The master mask manager (view+0x194), stashed by RT_MergeAlign — its
+// `this` IS the manager (the only Merge_n_Align call site, 0x0060EFEE,
+// `mov ecx,[ebp+194h]`). The compose reads Min_Line/Max_Line/line-count
+// from it to bound the span walk (see compose.cpp — the zoom-transition
+// crash fix). Refreshed every frame before the compose runs.
+TSpan_List_Manager* g_masterMask = nullptr;
 
 std::uint64_t QpcNow() {
     LARGE_INTEGER c;
@@ -895,11 +901,14 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
     // [COMPOSE-VERIFY] ground truth (the only gate that compares against the
     // engine): snapshot -> VANILLA compose -> unwind -> own banded copy ->
     // full-row diff (gb-compose.log). Armed explicitly; off otherwise.
-    if (compose::verify_begin(area, dest, dest_x, dest_y, src_rect, span_ptrs)) {
+    if (compose::verify_begin(area, dest, dest_x, dest_y, src_rect, span_ptrs, g_masterMask)) {
         reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
-        compose::verify_end(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+        compose::verify_end(area, dest, dest_x, dest_y, src_rect, span_ptrs, g_masterMask);
     } else if (compose::mt_active()) {
-        compose::run(area, dest, dest_x, dest_y, src_rect, span_ptrs);
+        // false = the mask bounds could not be established safely (e.g. a
+        // zoom-transition frame without a Merge_n_Align yet) — vanilla walk
+        if (!compose::run(area, dest, dest_x, dest_y, src_rect, span_ptrs, g_masterMask))
+            reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
     } else {
         reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
     }
@@ -942,6 +951,7 @@ DClipInfo_Node* __fastcall RT_AddDrawNode(DClipInfo_List* list, void*, void* sha
 void __fastcall RT_MergeAlign(TSpan_List_Manager* mask, void*, TSpan_List_Manager* a1, TSpan_List_Manager* a2) {
     const std::uint64_t start = QpcNow();
     reinterpret_cast<Fn_MergeAlign>(g_tr_mergeAlign)(mask, a1, a2);
+    g_masterMask = mask;   // the compose bounds its walk by this manager's region
     g_mergeReturn = QpcNow();
     bucket_add(B_MergeAlign, g_mergeReturn - start);
 }

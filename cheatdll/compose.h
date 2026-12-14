@@ -29,6 +29,31 @@
 // 3. The vanilla path stays for MT-off frames; EFPATCH_COMPOSE_MT=0 (chat
 //    /compose off) is the kill switch.
 //
+// MASK-REGION BOUND (the zoom-transition fix): the engine only maintains
+// chain heads for lines inside the mask's active region — TSpan_List_Manager
+// layout verified against AddSpan/SetSpanRegions/ResetAll (0x00547880 /
+// 0x00547770 / 0x005477E0; the idb_types.h TSpan_List_Manager offsets are
+// WRONG for this struct, do not use them):
+//   +0x3C Line_Head_Ptrs   (the array the compose receives)
+//   +0x50 line-array count (SetSpanRegions clamps MaxL to count-1;
+//                          ResetAll zeroes heads/tails/LeftMost/RightMost
+//                          for this many entries every frame)
+//   +0x60 Min_Line  +0x64 Max_Line  (AddSpan refuses lines outside)
+// So heads[row] is engine-defined exactly for row in
+// [Min_Line..Max_Line] (subset of [0..count)). The vanilla compose bounds
+// rows by the SOURCE ClipRect only — that always held in the vanilla game
+// (areas and managers re-created together), but the gameplay-zoom mod's
+// relocated extents re-create areas and managers at different moments, and
+// a transition frame can hand the compose ClipRect rows beyond the mask
+// array: heads[OOB] = unaligned garbage -> the walk crashes. The vanilla
+// path survives the same frame via its Lock(dest) early-out on freshly
+// re-created surfaces. The own walk therefore intersects the row range
+// with [Min_Line..Max_Line] (captured from the master mask on the render
+// thread; RT_MergeAlign stashes it — its this IS view+0x194, the only
+// Merge_n_Align call site). Rows outside the region have NULL chains
+// within the array (ResetAll), so vanilla copies nothing there — skipping
+// them is byte-identical; the clamp can never drop a live chain.
+//
 // [COMPOSE-VERIFY] — the ground-truth gate (the only one that compares
 // against the engine), GDIV pattern: verify_begin snapshots the touched
 // render_area rows, the caller runs the VANILLA PtrSpanCopy, verify_end
@@ -38,6 +63,7 @@
 // chat /compose verify; logs to gb-compose.log, capped frames per arm.
 
 struct TDrawArea;
+struct TSpan_List_Manager;
 struct tagRECT;
 
 namespace compose {
@@ -55,8 +81,24 @@ bool mt_enabled();
 // The own compose. Captures on the calling thread, forks bandpool bands over
 // disjoint row ranges, joins. Requires the render lock held (the compose
 // call site satisfies this; nothing inside calls the engine).
-void run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-         tagRECT* src_rect, unsigned __int8** span_ptrs);
+// mask_mgr = the master mask manager (rendertiming stashes it from
+// RT_MergeAlign — the only Merge_n_Align call site, this = view+0x194).
+// Returns false when the mask bounds cannot be established safely (the
+// caller must run the vanilla compose instead).
+bool run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
+         tagRECT* src_rect, unsigned __int8** span_ptrs,
+         const TSpan_List_Manager* mask_mgr);
+
+// [COMPOSE-VERIFY] — begin returns true when the caller must run the
+// VANILLA PtrSpanCopy and then call verify_end with the same arguments.
+bool verify_armed();
+void arm_verify(bool on);
+bool verify_begin(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
+                  tagRECT* src_rect, unsigned __int8** span_ptrs,
+                  const TSpan_List_Manager* mask_mgr);
+void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
+                tagRECT* src_rect, unsigned __int8** span_ptrs,
+                const TSpan_List_Manager* mask_mgr);
 
 // [COMPOSE-VERIFY] — begin returns true when the caller must run the
 // VANILLA PtrSpanCopy and then call verify_end with the same arguments.

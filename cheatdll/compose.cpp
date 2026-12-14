@@ -72,13 +72,43 @@ namespace {
     bool g_mtOn = true;   // kill switch (EFPATCH_COMPOSE_MT=0 / /compose off);
                           // default ON — the gate is spritereplay::mt_ready()
 
+    // Mask-region clamp diagnostics (see capture): frames where the rect's
+    // rows exceeded the mask's maintained region — the zoom-transition crash
+    // case, now skipped instead of walked.
+    std::uint64_t g_clampFrames = 0;
+    int g_clampLogCount = 0;
+
     // ---------------------------------------------------------------------------
     // The span walk.
 
+    // TSpan_List_Manager offsets — VERIFIED against the engine, not idb_types.h
+    // (whose TSpan_List_Manager layout is wrong for this struct):
+    //   AddSpan       0x00547880: heads=[+3Ch][Line], Line range-checked
+    //                 against [+60h..+64h]; tails [+40h], LeftMost [+44h],
+    //                 RightMost [+48h], Span_Count [+4Ch] — all [Line*4]
+    //   SetSpanRegions 0x00547770: clamps MinL into [0, [+50h]), MaxL into
+    //                 [.., [+50h]-1) before storing [+60h]/[+64h] — so the
+    //                 region is always inside the array of [+50h] lines
+    //   ResetAll      0x005477E0: zeroes [+50h] entries of heads/tails/
+    //                 LeftMost/RightMost/Span_Count every frame, rewinds the
+    //                 node pool (+38h is a reset epoch, not a count)
+    constexpr int kMaskOffHeadPtrs = 0x3C;
+    constexpr int kMaskOffLineCount = 0x50;
+    constexpr int kMaskOffMinLine = 0x60;
+    constexpr int kMaskOffMaxLine = 0x64;
+
+    const std::uint8_t* mask_bytes(const TSpan_List_Manager* m) {
+        return reinterpret_cast<const std::uint8_t*>(m);
+    }
+    int mask_field(const TSpan_List_Manager* m, int offset) {
+        return *reinterpret_cast<const int*>(mask_bytes(m) + offset);
+    }
+
     // VSpan_Node (idb_types.h "455", the master-mask span the engine walks):
-    // Next [+0], Prev [+4], StartPx [+8], EndPx [+0xC]. Own copy so the band
-    // body stays pointer-arithmetic like the listing (no struct-pack
-    // assumptions beyond the verified offsets).
+    // Next [+0], Prev [+4], StartPx [+8], EndPx [+0xC] — verified directly
+    // against the vanilla walk (0x004739F2 mov eax,[ebx+8] / 0x004739F9
+    // mov ecx,[ebx+0Ch] / 0x00473A1E mov ebx,[ebx]). Own copy so the band
+    // body stays pointer-arithmetic like the listing.
     struct MaskSpanNode {
         MaskSpanNode* next;
         MaskSpanNode* prev;
@@ -101,13 +131,19 @@ namespace {
         int dest_x;
         int dest_y;
         int rows;                    // bottom - top + 1, pre-clipped (>= 1)
+        int span_y0;                 // walk window INTERSECTED with the mask
+        int span_rows;               // region [Min_Line..Max_Line] — the only
+                                     // rows whose heads the engine maintains
         int bands;
     };
 
     // The vanilla validity block (0x00473900..0x0047397C), instruction-exact.
-    // Returns false exactly when the vanilla returns without copying.
+    // Returns false exactly when the vanilla returns without copying, and
+    // also when the mask bounds cannot be established safely (caller must
+    // run the vanilla compose).
     bool capture(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-                 tagRECT* src_rect, unsigned __int8** spans, ComposeJob& j) {
+                 tagRECT* src_rect, unsigned __int8** spans,
+                 const TSpan_List_Manager* mask_mgr, ComposeJob& j) {
         if (src_rect->left < 0) return false;
         if (src_rect->left > src_rect->right || src_rect->right >= src->Width) return false;
         if (src_rect->top < 0) return false;
@@ -118,6 +154,53 @@ namespace {
         if (dest_y < 0 || dest_y >= dest->Height) return false;
         if (dest_y + rows > dest->Height)               // 0x00473971..0x00473979
             rows = dest->Height - dest_y;
+
+        // Mask-region bound. Without the manager we cannot prove heads[row]
+        // is maintained for the rect's rows — refuse (caller runs vanilla).
+        int span_y0 = src_rect->top;
+        int span_rows = rows;
+        if (!mask_mgr) return false;
+        {
+            const unsigned __int8* mb = mask_bytes(mask_mgr);
+            // the +3Ch field HOLDS the heads array (type: unsigned __int8**)
+            unsigned __int8** const* heads_slot =
+                reinterpret_cast<unsigned __int8** const*>(mb + kMaskOffHeadPtrs);
+            if (*heads_slot != spans)
+                return false;   // not the array of the manager we bounded by
+        }
+        const int count = mask_field(mask_mgr, kMaskOffLineCount);
+        int min_line = mask_field(mask_mgr, kMaskOffMinLine);
+        int max_line = mask_field(mask_mgr, kMaskOffMaxLine);
+        if (count <= 0) return false;
+        if (min_line < 0) min_line = 0;
+        if (min_line > count - 1) min_line = count - 1;
+        if (max_line < min_line) max_line = min_line;
+        if (max_line > count - 1) max_line = count - 1;
+        // Intersect [src_y0, src_y0+rows) with [min_line, max_line]. Outside
+        // the region AddSpan never builds chains and ResetAll zeroes the
+        // heads, so vanilla copies nothing there — skipping is identical;
+        // beyond the array vanilla's read is the latent UB the zoom
+        // transition exposes.
+        if (span_y0 < min_line) span_y0 = min_line;
+        const int span_end = src_rect->top + rows < max_line + 1
+            ? src_rect->top + rows : max_line + 1;
+        span_rows = span_end - span_y0;
+        if (span_rows < rows) {
+            // diagnostics: this fires exactly on the frames where the rect
+            // and the mask extent disagree (the zoom-transition crash case)
+            ++g_clampFrames;
+            if (g_clampLogCount < 12) {
+                ++g_clampLogCount;
+                char line[192];
+                std::snprintf(line, sizeof(line),
+                              "[COMPOSE] region clamp: rect rows %d -> %d "
+                              "(src_y0 %d, mask lines [%d..%d] of %d)\r\n",
+                              rows, span_rows > 0 ? span_rows : 0,
+                              src_rect->top, min_line, max_line, count);
+                Log(line);
+            }
+        }
+
         j.src_rows = src->CurDisplayOffsets;
         j.dst_rows = dest->CurDisplayOffsets;
         j.spans = spans;
@@ -126,6 +209,8 @@ namespace {
         j.dest_x = dest_x;
         j.dest_y = dest_y;
         j.rows = rows;
+        j.span_y0 = span_y0;
+        j.span_rows = span_rows > 0 ? span_rows : 0;
         return true;
     }
 
@@ -136,16 +221,19 @@ namespace {
     // so no shared nodes between bands).
     void compose_band_fn(void* user, int band) {
         const ComposeJob& j = *static_cast<const ComposeJob*>(user);
-        const int base = j.rows / j.bands;
-        const int rem = j.rows % j.bands;
+        const int base = j.span_rows / j.bands;
+        const int rem = j.span_rows % j.bands;
         const int y0 = band * base + (band < rem ? band : rem);
         const int y1 = y0 + base + (band < rem ? 1 : 0);
+        // the walk window starts at span_y0 in BOTH coordinate spaces: the
+        // rows dropped from the top of the rect shift the dst rows equally
+        const int dst_y0 = j.dest_y + (j.span_y0 - j.src_y0);
         for (int r = y0; r < y1; ++r) {
             const unsigned __int8* s =
-                static_cast<const unsigned __int8*>(j.src_rows[j.src_y0 + r]) + j.left;
+                static_cast<const unsigned __int8*>(j.src_rows[j.span_y0 + r]) + j.left;
             unsigned __int8* d =
-                static_cast<unsigned __int8*>(j.dst_rows[j.dest_y + r]) + j.dest_x;
-            for (MaskSpanNode* n = reinterpret_cast<MaskSpanNode*>(j.spans[j.src_y0 + r]);
+                static_cast<unsigned __int8*>(j.dst_rows[dst_y0 + r]) + j.dest_x;
+            for (MaskSpanNode* n = reinterpret_cast<MaskSpanNode*>(j.spans[j.span_y0 + r]);
                  n; n = n->next) {
                 // EndPx INCLUSIVE (0x004739F9: sub/inc); memcpy covers the
                 // listing's align/movsd/tail rep-movs sequence.
@@ -191,25 +279,32 @@ bool mt_active() {
 void set_mt(bool on) { g_mtOn = on; }
 bool mt_enabled() { return g_mtOn; }
 
-void run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-         tagRECT* src_rect, unsigned __int8** span_ptrs) {
+bool run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
+         tagRECT* src_rect, unsigned __int8** span_ptrs,
+         const TSpan_List_Manager* mask_mgr) {
     ComposeJob j{};
-    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, j)) return;
+    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, mask_mgr, j))
+        return false;
+    if (j.span_rows <= 0)
+        return true;   // walk window outside the mask region: vanilla walks
+                       // NULL heads here and copies nothing — identical noop
     // B = workers + 1, the calling thread participates (the P1 band split).
     // Tiny rects stay single-band — run_parallel(bands=1) is a direct call.
-    j.bands = bandpool::worker_count() >= 2 && j.rows >= 32
+    j.bands = bandpool::worker_count() >= 2 && j.span_rows >= 32
         ? bandpool::worker_count() + 1 : 1;
     bandpool::run_parallel({ &compose_band_fn, &j, j.bands });
+    return true;
 }
 
 bool verify_armed() { return g_verifyArmed; }
 void arm_verify(bool on) { g_verifyArmed = on; }
 
 bool verify_begin(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-                  tagRECT* src_rect, unsigned __int8** span_ptrs) {
+                  tagRECT* src_rect, unsigned __int8** span_ptrs,
+                  const TSpan_List_Manager* mask_mgr) {
     if (!g_verifyArmed || g_verifyCount >= kVerifyCap) return false;
     ComposeJob j{};
-    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, j))
+    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, mask_mgr, j))
         return false;   // vanilla bails too — nothing to verify
     vensure(dest, j.rows);
     void** dst = dest->CurDisplayOffsets;
@@ -221,9 +316,10 @@ bool verify_begin(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
 }
 
 void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-                tagRECT* src_rect, unsigned __int8** span_ptrs) {
+                tagRECT* src_rect, unsigned __int8** span_ptrs,
+                const TSpan_List_Manager* mask_mgr) {
     ComposeJob j{};
-    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, j))
+    if (!capture(src, dest, dest_x, dest_y, src_rect, span_ptrs, mask_mgr, j))
         return;   // unreachable: verify_begin passed with the same args/frame
     void** dst = dest->CurDisplayOffsets;
     // vanilla result
@@ -237,7 +333,7 @@ void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
         memcpy(static_cast<void*>(dst[j.dest_y + r]),
                &g_vPre[static_cast<size_t>(r) * g_vWidth], g_vWidth);
     }
-    run(src, dest, dest_x, dest_y, src_rect, span_ptrs);
+    run(src, dest, dest_x, dest_y, src_rect, span_ptrs, mask_mgr);
     // diff full rows (masked + unmasked — overwrites must not exist)
     std::uint64_t diffs = 0;
     int first_row = -1, first_col = -1;
@@ -289,14 +385,15 @@ int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
                          "compose: mt %s (gate %s), verify %s, armed %d/%d, "
-                         "diff frames %llu/%llu, px %llu",
+                         "diff frames %llu/%llu, px %llu, region-clamped frames %llu",
                          g_mtOn ? "on" : "off",
                          spritereplay::mt_ready() ? "ready" : "not-ready",
                          g_verifyArmed ? "armed" : "off",
                          g_verifyCount, kVerifyCap,
                          static_cast<unsigned long long>(g_verifyDiffFrames),
                          static_cast<unsigned long long>(g_verifyFrames),
-                         static_cast<unsigned long long>(g_verifyMismatches));
+                         static_cast<unsigned long long>(g_verifyMismatches),
+                         static_cast<unsigned long long>(g_clampFrames));
 }
 
 void initializeCompose(HMODULE module) {

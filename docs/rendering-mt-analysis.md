@@ -425,6 +425,35 @@ landed, plus the two transcription facts the listing added to the design:
 * Expected: compose 1.45 → ~0.3-0.5 ms at 0.5x with ~5 workers; 1x win
   smaller (~0.1-0.15 ms).
 
+**ZOOM-TRANSITION CRASH FIX (2026-12-14, live finding):** the first live
+run crashed at the span walk when zooming - `n` was unaligned garbage,
+i.e. `heads[row]` itself was not a node pointer. Root cause: the walk
+was bounded by the source ClipRect, but the engine only MAINTAINS chain
+heads inside the mask's active region - `AddSpan` (0x00547880) refuses
+lines outside `[+60h Min_Line .. +64h Max_Line]`, `SetSpanRegions`
+(0x00547770) clamps the region into `[0, [+50h])` (the line-array count),
+and `ResetAll` (0x005477E0) zeroes that many entries every frame. Heads
+outside the region are NULL; heads beyond the array are undefined memory.
+In the vanilla game the ClipRect always sits inside the mask extent, but
+the gameplay-zoom mod's relocated extents re-create areas and mask
+managers at different moments, so a transition frame hands the compose
+ClipRect rows beyond the mask array. Vanilla reads those slots too (the
+same latent UB) but survives via its `Lock(dest)` early-out on freshly
+re-created surfaces; the MT walk hit them deterministically. Fix: the
+compose now bounds the walk window by the mask's own
+`[Min_Line..Max_Line]` - the manager is stashed from `RT_MergeAlign`
+(its `this` IS view+0x194; the only Merge_n_Align call site), the bounds
+are captured on the render thread, and rows outside the region are
+skipped (identical to vanilla: NULL chains, nothing copied; the clamp
+can never drop a live chain). `run` returns false (caller falls back to
+vanilla) when the bounds cannot be established safely; region clamps are
+counted + logged (`[COMPOSE] region clamp: ...`, gb-compose.log, first
+12) - that counter measures how often the zoom transition actually
+disagrees. Also verified while here: `idb_types.h`'s TSpan_List_Manager
+layout is WRONG for offsets (it puts Line_Head_Ptrs at +0x20; the engine
+reads it at +0x3C) - compose.cpp documents the real layout from
+AddSpan/SetSpanRegions/ResetAll; do not use the idb struct's fields.
+
 ### 5.4 Considered and rejected (with reasons)
 
 | Candidate | Verdict |
@@ -1675,6 +1704,15 @@ Results (Dec 2026 sweep, post fog-family transcription):
   maskadd" (see §5.6 note). Gates run this session: build green
   (Release|Win32); [COMPOSE-VERIFY], frame A/B and the 1x/0.5x visual +
   perf runs are the next live-session steps (procedure in §5.3).
+  **LIVE FIX (zoom-transition crash):** the first manual run crashed in
+  compose_band_fn when zooming - `n` unaligned garbage, i.e. `heads[row]`
+  outside the mask's maintained region. The walk is now bounded by the
+  mask manager's own `[Min_Line..Max_Line]` (the AddSpan/SetSpanRegions
+  contract; see the §5.3 fix note for the full layout + reasoning) with
+  the manager stashed from RT_MergeAlign; refusals fall back to vanilla,
+  clamps are counted + logged. The reinterpret_cast itself was
+  layout-faithful (verified against the listing walk) - the defect was
+  unbounded row indexing, masked in vanilla by its Lock early-out.
   **[P1-AUTO] FULL-DEMO MEASUREMENT (2026-12-13 ~21:19, 1630 windows /
   149,874 frames, whole replayed demo):** interleaved SEQ/MT windows
   (842/788) across diverse scenes. Whole-demo: drawn frame avg 6.18 →
