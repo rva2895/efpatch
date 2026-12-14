@@ -470,6 +470,27 @@ compose -Stage compose`):**
   clean earlier (capped arm); gate (c) visual + perf at 1x/0.5x done
   (sessions above). **All compose validation gates green - the campaign
   is closed.**
+* **WORKER-COUNT SWEEP MEASURED (2026-12-14, [POOL-AUTO] 1x, 1571 windows /
+~178K frames, 225 windows per count, bandpool active gate actually
+applied - first sweep run had the gate never assigned, fixed same day):**
+active workers 2..8 with everything else fixed (P1 MT on):
+  stage8 MT ms/frame: w2 0.908, w3 0.776, w4 0.663, w5 0.602, w6 0.628,
+  w7 0.544, w8 0.496 - scales to the top rung, no plateau at 1x
+  (-45% w2->w8).
+  compose ms/frame: 0.091 -> 0.076, flattens at ~w4-w5 (1x volume too
+  small to feed more workers; 0.5x volume is ~10x).
+  fps: 109.4 / 113.3 / 113.9 / 115.5 / 109.6 / 114.5 / 115.8.
+  **The shipped default (cores - 2) landed on the WORST population
+  (w6): 109.6 fps / 2.95 ms frame avg / stage8 0.628 - below w5 AND
+  w7/w8.** The w6 dip is consistent across all three metrics and 225
+  windows; mechanism candidates: scheduler topology at 6 active + main
+  + system threads, or a ~30 s-periodic background activity phase-locking
+  to one rung (the sweep cycle is 7 counts x ~4.3 s ~= 30 s). Needs a
+  second sweep to separate aliasing from structure. If it repeats,
+  the shipped target moves from cores-2 to cores-1 or all logical cores
+  (~+5.7% fps at 1x per this data). 0.5x sweep still owed: bands are
+  ~5x bigger there, so both the w2 penalty and the high-count gain are
+  larger. Analyzer now prints fps per group.
 * **PARTICLES PROFILE + CANDIDATE (2026-12-14, deferred - surfaced by the
   long 1x session, previously hidden by an analyzer gap):** the
   `particles` row (RGE_Sprite_Particle_System::draw_list, 0x00549090) was
