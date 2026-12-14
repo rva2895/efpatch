@@ -4,7 +4,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
-#include "stage5.h"
+#include "clipmask.h"
 #include "bandpool.h"
 //#include "functionlist.h"
 
@@ -842,23 +842,23 @@ bool check_chat_command(const char* str)
         }
         return true;
     }
-    else if (strstr(str, "/s5") == str)
+    else if (strstr(str, "/clipmask") == str || strstr(str, "/cm") == str)
     {
-        // [P4] stage-5 region: /s5 [on|off|verify [on|off]|auto N|stats]
+        // [P4] stage-5 region: /clipmask (/cm) [on|off|verify [on|off]|auto N|stats]
         char arg[16] = {};
-        const char* sp = str + strlen("/s5");
+        const char* sp = strstr(str, "/clipmask") == str ? str + strlen("/clipmask") : str + strlen("/cm");
         while (*sp == ' ') ++sp;
         strncpy(arg, sp, sizeof(arg) - 1);
         arg[sizeof(arg) - 1] = '\0';
         if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
         {
-            stage5::set_mt(true);
-            chat("s5 MT: on (parallel compares + row-band mask build whenever P1 MT is active)");
+            clipmask::set_mt(true);
+            chat("clipmask MT: on (parallel compares + row-band mask build whenever P1 MT is active)");
         }
         else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
         {
-            stage5::set_mt(false);
-            chat("s5 MT: off (serial transcription — the region still runs through the detour)");
+            clipmask::set_mt(false);
+            chat("clipmask MT: off (serial transcription — the region still runs through the detour)");
         }
         else if (strstr(arg, "verify") == arg)
         {
@@ -870,39 +870,39 @@ bool check_chat_command(const char* str)
             else if (!_stricmp(v, "off") || !_stricmp(v, "0"))
                 on = false;
             else
-                on = !stage5::verify_armed();
-            stage5::arm_verify(on);
-            chat("s5 verify: %s (next 60 frames: vanilla region IN PLACE vs own "
-                 "mask A/B, watches gb-stage5.log; OFF for perf runs)",
-                 stage5::verify_armed() ? "armed" : "off");
+                on = !clipmask::verify_armed();
+            clipmask::arm_verify(on);
+            chat("clipmask verify: %s (next 60 frames: vanilla region IN PLACE vs own "
+                 "mask A/B, watches gb-clipmask.log; OFF for perf runs)",
+                 clipmask::verify_armed() ? "armed" : "off");
         }
         else if (strstr(arg, "auto") == arg)
         {
-            // /s5 auto [windows-per-phase] - [S5-AUTO]: flips ONLY the
-            // stage5 MT gate on/off every N rendertiming windows with P1 MT
+            // /clipmask auto [windows-per-phase] - [CM-AUTO]: flips ONLY the
+            // clipmask MT gate on/off every N rendertiming windows with P1 MT
             // fixed (keep /p1 auto, ab, /compose auto OFF); rendertiming
-            // stamps "[RT]   s5 phase: on|off" per window and
-            // p1_phase_report.ps1 -Group s5 aggregates the A/B
+            // stamps "[RT]   cm phase: on|off" per window and
+            // p1_phase_report.ps1 -Group cm aggregates the A/B
             const char* num = arg + strlen("auto");
             while (*num == ' ') ++num;
             const int k = atoi(num);
-            stage5::set_auto(k);
+            clipmask::set_auto(k);
             if (k >= 2)
-                chat("s5 auto: rotating stage5 MT ON/OFF every %d report windows "
+                chat("clipmask auto: rotating clipmask MT ON/OFF every %d report windows "
                      "with P1 MT fixed. /p1 on first, keep /p1 auto + ab + verify OFF; "
-                     "aggregate with p1_phase_report.ps1 -Group s5 -Stage s5", k);
+                     "aggregate with p1_phase_report.ps1 -Group cm -Stage cm", k);
             else
-                chat("s5 auto: off (manual /s5 on|off)");
+                chat("clipmask auto: off (manual /clipmask on|off)");
         }
         else if (!_stricmp(arg, "stats"))
         {
             char buf[256];
-            stage5::write_stats(buf, sizeof(buf));
+            clipmask::write_stats(buf, sizeof(buf));
             chat("%s", buf);
         }
         else
         {
-            chat("usage: /s5 on|off|auto N|verify [on|off]|stats");
+            chat("usage: /clipmask on|off|auto N|verify [on|off]|stats");
         }
         return true;
     }

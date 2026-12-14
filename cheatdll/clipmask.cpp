@@ -1,6 +1,6 @@
-// stage5.cpp — [P4] the stage-5 region (occlusion compares + master-mask
+// clipmask.cpp — [P4] the stage-5 region (occlusion compares + master-mask
 // build), docs/rendering-mt-analysis.md §5.6 + the 2026-12-14 split survey.
-// See stage5.h for the design summary; this file holds the ground-truth
+// See clipmask.h for the design summary; this file holds the ground-truth
 // transcription notes.
 //
 // Ground truth (battlegrounds_x2.lst 882764..883006, decompile .c:443560):
@@ -94,28 +94,28 @@
 #include <cstring>
 #include <vector>
 
-#include "stage5.h"
+#include "clipmask.h"
 #include "bandpool.h"
 #include "spritereplay.h"
 
 // rendertiming bridge (rendertiming.cpp; main-thread-only, called with the
 // pool parked — the render thread is the only writer at those moments).
 namespace rendertiming {
-    extern const int kS5MaskAdd;   // B_Stage5MaskAdd (build share)
-    extern const int kS5Phase1;    // B_Stage5Phase1  (compare bands + fork)
-    extern const int kS5Apply;     // B_Stage5Apply   (row-band apply + sort)
-    extern const int kS5Gdi;       // B_Stage5Gdi     (serial GDI tail)
+    extern const int kCmMaskAdd;   // B_Stage5MaskAdd (build share)
+    extern const int kCmPhase1;    // B_Stage5Phase1  (compare bands + fork)
+    extern const int kCmApply;     // B_Stage5Apply   (row-band apply + sort)
+    extern const int kCmGdi;       // B_Stage5Gdi     (serial GDI tail)
 }
-void rendertiming_s5_add(int bucket, std::uint64_t cycles, unsigned calls);
+void rendertiming_cm_add(int bucket, std::uint64_t cycles, unsigned calls);
 
 // The thunks + their callees (plain extern "C" __cdecl symbols for the
 // inline asm; definitions at the bottom of this file). Note:
 // __declspec(naked) belongs on the DEFINITIONS only — MSVC rejects it on
 // declarations (C2488).
-extern "C" void __cdecl s5_region_impl(RGE_View* view);
-extern "C" void __cdecl s5_verify_tail_entry(RGE_View* view);
-static void s5_thunk();
-static void s5_tail_thunk();
+extern "C" void __cdecl cm_region_impl(RGE_View* view);
+extern "C" void __cdecl cm_verify_tail_entry(RGE_View* view);
+static void cm_thunk();
+static void cm_tail_thunk();
 
 // Render-thread QPC (rendertiming's QpcNow is inside its anonymous
 // namespace; the bracket/phase timings here use the same clock).
@@ -128,7 +128,7 @@ inline std::uint64_t QpcNow() {
 namespace {
 
     // -----------------------------------------------------------------------
-    // Log -> gb-stage5.log (same pattern as compose.cpp).
+    // Log -> gb-clipmask.log (same pattern as compose.cpp).
 
     char g_logPath[MAX_PATH] = {};
 
@@ -148,7 +148,7 @@ namespace {
         if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
         char* name = g_logPath + length;
         while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-        lstrcpyA(name, "gb-stage5.log");
+        lstrcpyA(name, "gb-clipmask.log");
     }
 
     // -----------------------------------------------------------------------
@@ -191,7 +191,7 @@ namespace {
 
     bool g_mtOn = false;                 // MT path gate (kill switch; default off
                                          // until the mask A/B gates pass)
-    int  g_autoWindows = 0;              // [S5-AUTO] 0 = off; N >= 2 = rotation
+    int  g_autoWindows = 0;              // [CM-AUTO] 0 = off; N >= 2 = rotation
     bool g_autoMtOn = true;              // rotation starts ON
     int  g_autoCount = 0;
 
@@ -212,16 +212,16 @@ namespace {
                                          // expected; Interlocked from band
                                          // workers — plain ++ would tear on
                                          // a 32-bit process)
-    std::uint64_t g_vanillaFrames = 0;   // [S5-VERIFY] vanilla region runs
+    std::uint64_t g_vanillaFrames = 0;   // [CM-VERIFY] vanilla region runs
 
     bool mt_path_wanted() {
-        return stage5::mt_active();
+        return clipmask::mt_active();
     }
 
     // -----------------------------------------------------------------------
     // Band-local node arena (ResetAll semantics per frame; zones persist).
 
-    struct S5Arena {
+    struct CmArena {
         VSpan_Node** zones = nullptr;
         int zone_count = 0;
         int zone_cap = 0;
@@ -281,13 +281,13 @@ namespace {
 
     // One arena per band index (0..bandpool::kMaxWorkers; band 0 also serves
     // the main thread's single-band apply).
-    S5Arena g_arenas[bandpool::kMaxWorkers + 1];
+    CmArena g_arenas[bandpool::kMaxWorkers + 1];
 
     // -----------------------------------------------------------------------
     // Band AddSpan — the transcribed union insert (see the file header for
     // the ground truth). `ar` replaces the shared TSpan_Node_List pool.
 
-    void band_add_span(TSpan_List_Manager* m, S5Arena* ar, int left, int right, int line) {
+    void band_add_span(TSpan_List_Manager* m, CmArena* ar, int left, int right, int line) {
         if (line < m->Min_Line || line > m->Max_Line) return;
         int l = left;
         int r = right;
@@ -326,39 +326,48 @@ namespace {
                     if (l < node->StartPx) node->StartPx = l;
                     if (node->EndPx < r) {
                         VSpan_Node* nx = node->Next;
-                        if (nx) {
-                            const int rp1 = r + 1;
-                            for (;;) {
-                                if (rp1 < nx->StartPx) { node->EndPx = r; return; }  // gap extend
-                                if (r <= nx->EndPx) break;                            // absorb nx
-                                // consume nx (fully covered): unlink both sides, free
-                                VSpan_Node* after = nx->Next;
-                                if (nx->Prev) nx->Prev->Next = after;
-                                if (after) after->Prev = nx->Prev;
-                                ar->freen(nx);
-                                --SC[line];
-                                nx = after;
-                                if (!nx) return;    // unreachable: r < RightMost invariant
-                            }
-                            node->EndPx = nx->EndPx;
-                            node->Next = nx->Next;
-                            if (node->Next) node->Next->Prev = node;
-                            else tails[line] = node;
+                        if (!nx) return;   // vanilla's broken-invariant guard
+                                           // (0x00547BDF): return without
+                                           // extending (unreachable: r <
+                                           // RightMost = tail->EndPx)
+                        const int rp1 = r + 1;
+                        for (;;) {
+                            if (rp1 < nx->StartPx) { node->EndPx = r; return; }  // gap extend
+                            if (r <= nx->EndPx) break;                            // absorb nx
+                            // consume nx (fully covered): unlink both sides, free
+                            VSpan_Node* after = nx->Next;
+                            if (nx->Prev) nx->Prev->Next = after;
+                            if (after) after->Prev = nx->Prev;
                             ar->freen(nx);
                             --SC[line];
-                        } else {
-                            node->EndPx = r;
+                            nx = after;
+                            if (!nx) return;    // unreachable: r < RightMost invariant
                         }
+                        node->EndPx = nx->EndPx;
+                        node->Next = nx->Next;
+                        if (node->Next) node->Next->Prev = node;
+                        else tails[line] = node;
+                        ar->freen(nx);
+                        --SC[line];
                     }
-                } else {                                    // disjoint inside: insert after node
+                } else {                    // disjoint inside: insert BETWEEN
+                                            // node->Prev and node (0x00547B91
+                                            // — the new span is LEFT of node;
+                                            // inserting AFTER it, as an
+                                            // earlier draft did, breaks the
+                                            // sorted-chain invariant and every
+                                            // later walk/merge on the row —
+                                            // the "interval count own N /
+                                            // van N-1" verify signature)
                     VSpan_Node* n = ar->alloc();
                     if (!n) return;
-                    n->Prev = node;
-                    n->Next = node->Next;
-                    if (n->Next) n->Next->Prev = n;
-                    else tails[line] = n;
-                    node->Next = n;
-                    n->StartPx = l; n->EndPx = r;
+                    VSpan_Node* prev = node->Prev;   // != 0: node != head here
+                    n->Next = node;
+                    n->Prev = prev;
+                    node->Prev = n;
+                    prev->Next = n;
+                    n->StartPx = l;
+                    n->EndPx = r;
                     ++SC[line];
                 }
             } else if (l <= RM[line] + 1) {                 // extend tail (0x00547AE9)
@@ -577,7 +586,7 @@ namespace {
                     }
                 }
             }
-            rendertiming_s5_add(rendertiming::kS5MaskAdd, QpcNow() - t0, adds);
+            rendertiming_cm_add(rendertiming::kCmMaskAdd, QpcNow() - t0, adds);
         }
     }
 
@@ -741,7 +750,7 @@ namespace {
         const int rem = g_window_rows % j.bands;
         const int r0 = band * base + (band < rem ? band : rem);
         const int r1 = r0 + base + (band < rem ? 1 : 0);
-        S5Arena& ar = g_arenas[band];
+        CmArena& ar = g_arenas[band];
         ar.reset();
         for (int r = r0; r < r1; ++r) {
             const int s0 = g_rowoff[static_cast<size_t>(r)];
@@ -767,7 +776,7 @@ namespace {
             ? bandpool::worker_count() + 1 : 1;
         bandpool::run_parallel({ &p1_band_fn, &j1, j1.bands });
         const std::uint64_t t1 = QpcNow();
-        rendertiming_s5_add(rendertiming::kS5Phase1, t1 - t0, 1);
+        rendertiming_cm_add(rendertiming::kCmPhase1, t1 - t0, 1);
 
         // phase 2: expansion + sort (main thread)
         expand_all(view);
@@ -787,8 +796,8 @@ namespace {
             ? bandpool::worker_count() + 1 : 1;
         bandpool::run_parallel({ &p3_band_fn, &j3, j3.bands });
         const std::uint64_t t3 = QpcNow();
-        rendertiming_s5_add(rendertiming::kS5Apply, t3 - t1, 1);
-        rendertiming_s5_add(rendertiming::kS5MaskAdd, t3 - t1, shapes + g_spanbuf.count);
+        rendertiming_cm_add(rendertiming::kCmApply, t3 - t1, 1);
+        rendertiming_cm_add(rendertiming::kCmMaskAdd, t3 - t1, shapes + g_spanbuf.count);
 
         // tail: GDI items through the ORIGINAL function (rare — selection
         // boxes, ghosts, rally lines; keeps the line-Bresenham transcription
@@ -801,19 +810,19 @@ namespace {
             }
         }
         const std::uint64_t t4 = QpcNow();
-        rendertiming_s5_add(rendertiming::kS5Gdi, t4 - t3, gdis);
-        rendertiming_s5_add(rendertiming::kS5MaskAdd, t4 - t3, gdis);
+        rendertiming_cm_add(rendertiming::kCmGdi, t4 - t3, gdis);
+        rendertiming_cm_add(rendertiming::kCmMaskAdd, t4 - t3, gdis);
         ++g_mtRegions;
     }
 
     // -----------------------------------------------------------------------
-    // [S5-VERIFY] — in-place GDIV mask A/B. Snapshots record the master
+    // [CM-VERIFY] — in-place GDIV mask A/B. Snapshots record the master
     // mask's per-row interval sets + per-row ints and the prior nodes'
     // Node_Type bytes. Restore = vanilla ResetAll + re-add in ascending
     // order (reproduces the identical canonical set, head/tail/leftmost/
     // rightmost/span_count and chain layout — see the file header for why).
 
-    struct S5Snap {
+    struct CmSnap {
         int rows = 0;
         std::vector<int> off;                                        // rows+1, in ints (pairs)
         std::vector<int> spans;                                      // 2 ints per interval
@@ -861,7 +870,7 @@ namespace {
 
         // kind: 0 Num_Lines, 1 interval count, 2 interval, 3 LeftMost,
         //       4 RightMost, 5 Span_Count, 6 mark population, 7 mark value
-        bool same(const S5Snap& o, int& row_out, int& kind_out,
+        bool same(const CmSnap& o, int& row_out, int& kind_out,
                   int& a_out, int& b_out) const {
             if (rows != o.rows) {
                 kind_out = 0; a_out = rows; b_out = o.rows; row_out = -1;
@@ -919,11 +928,11 @@ namespace {
         }
     };
 
-    S5Snap g_snap0;                      // pre-region state
-    S5Snap g_snapOwn;                    // own result
+    CmSnap g_snap0;                      // pre-region state
+    CmSnap g_snapOwn;                    // own result
     bool g_verifyInFlight = false;       // between the head stub and the tail thunk
 
-    // Tail patch handler (runs from s5_tail_thunk, render thread, inside the
+    // Tail patch handler (runs from cm_tail_thunk, render thread, inside the
     // vft frame): diff own-vs-vanilla, restore the own result, re-arm the
     // detour. Self-healing: a failed re-arm write can leave a stray tail
     // patch or an unpatched head; every entry state below recovers to
@@ -936,11 +945,11 @@ namespace {
             // nothing (a diff against the stale own snapshot would lie).
             write_bytes(kTailAddr, kTailBytes, 5);
             g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
-            Log("[S5-VERIFY] stray tail hit after a failed re-arm - detour "
+            Log("[CM-VERIFY] stray tail hit after a failed re-arm - detour "
                 "kept, own frame stands\r\n");
             return;
         }
-        S5Snap van;
+        CmSnap van;
         van.capture(view->Master_Clip_Mask, view->prior_objs);
         int fr = -1, fk = 0, fa = 0, fb = 0;
         const bool equal = g_snapOwn.same(van, fr, fk, fa, fb);
@@ -955,7 +964,7 @@ namespace {
             };
             char line[192];
             std::snprintf(line, sizeof(line),
-                          "[S5-VERIFY] DIFF frame %d: %s, first row %d "
+                          "[CM-VERIFY] DIFF frame %d: %s, first row %d "
                           "(own %d / van %d)\r\n",
                           g_verifyCount,
                           fk >= 0 && fk <= 7 ? kKind[fk] : "?",
@@ -966,7 +975,7 @@ namespace {
         g_snapOwn.restore(view->Master_Clip_Mask, view->prior_objs);
         // re-arm the detour + restore the vanilla tail; on write failure
         // DISARM entirely (vanilla region from then on — correct and safe)
-        const bool headOk = patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&s5_thunk));
+        const bool headOk = patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&cm_thunk));
         const bool tailOk = write_bytes(kTailAddr, kTailBytes, 5);
         if (headOk && tailOk) {
             g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
@@ -977,15 +986,15 @@ namespace {
             g_verifyInFlight = false;
             g_verifyArmed = false;
             g_detourLive = headOk;                      // stats reflect reality
-            Log("[S5-VERIFY] re-arm writes FAILED - disarmed; the region runs "
+            Log("[CM-VERIFY] re-arm writes FAILED - disarmed; the region runs "
                 "vanilla (head) or detour-serial (head ok, tail stray recovery "
                 "on the next frame)\r\n");
         }
         if (g_verifyCount >= kVerifyCap) {
             char line[160];
             std::snprintf(line, sizeof(line),
-                          "[S5-VERIFY] done: %d frames, %llu with diffs "
-                          "(gb-stage5.log); detour re-armed\r\n",
+                          "[CM-VERIFY] done: %d frames, %llu with diffs "
+                          "(gb-clipmask.log); detour re-armed\r\n",
                           g_verifyCount,
                           static_cast<unsigned long long>(g_verifyDiffFrames));
             Log(line);
@@ -994,7 +1003,7 @@ namespace {
     }
 
     // -----------------------------------------------------------------------
-    // The dispatcher (thunk entry): pick serial vs MT, run the [S5-VERIFY]
+    // The dispatcher (thunk entry): pick serial vs MT, run the [CM-VERIFY]
     // dance when armed.
 
     void region_dispatch(RGE_View* view) {
@@ -1016,20 +1025,20 @@ namespace {
             // 2. hand the frame to the VANILLA region: unpatch the head,
             //    patch the tail, retarget the thunk jump. The tail patch
             //    catches the vanilla region's end (0x0060F1EF) and routes
-            //    through s5_tail_thunk -> verify_tail. If either write
+            //    through cm_tail_thunk -> verify_tail. If either write
             //    fails, recover instead of risking a stuck unpatched head:
             //    re-run the own path (the mask must end post-region), put
             //    the detour back, count a skipped frame.
             const bool headOk = write_bytes(kHeadAddr, kHeadBytes, 5);
-            const bool tailOk = headOk && patch_jmp(kTailAddr, reinterpret_cast<const void*>(&s5_tail_thunk));
+            const bool tailOk = headOk && patch_jmp(kTailAddr, reinterpret_cast<const void*>(&cm_tail_thunk));
             if (!tailOk) {
                 if (mt) region_mt(view);
                 else { region_serial(view); ++g_serialRegions; }
-                patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&s5_thunk));
+                patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&cm_thunk));
                 write_bytes(kTailAddr, kTailBytes, 5);
                 g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
                 g_verifyInFlight = false;
-                Log("[S5-VERIFY] patch write failed - vanilla leg skipped, "
+                Log("[CM-VERIFY] patch write failed - vanilla leg skipped, "
                     "own result stands, detour re-armed\r\n");
                 return;
             }
@@ -1044,22 +1053,22 @@ namespace {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// The thunks (naked; the register contract is documented in stage5.h).
+// The thunks (naked; the register contract is documented in clipmask.h).
 // Plain extern "C" symbols so the inline asm resolves the names.
 
-extern "C" void __cdecl s5_region_impl(RGE_View* view) {
+extern "C" void __cdecl cm_region_impl(RGE_View* view) {
     // the anon-namespace dispatcher — same TU, direct call
     region_dispatch(view);
 }
 
-extern "C" void __cdecl s5_verify_tail_entry(RGE_View* view) {
+extern "C" void __cdecl cm_verify_tail_entry(RGE_View* view) {
     verify_tail(view);
 }
 
-__declspec(naked) static void s5_thunk() {
+__declspec(naked) static void cm_thunk() {
     _asm {
         push    ebp                                ; cdecl arg1 = the view
-        call    s5_region_impl
+        call    cm_region_impl
         add     esp, 4
         mov     esi, [esp+0C8h]                    ; save_render_rect.left
         mov     edi, [esp+0CCh]                    ; save_render_rect.top
@@ -1067,10 +1076,10 @@ __declspec(naked) static void s5_thunk() {
     }
 }
 
-__declspec(naked) static void s5_tail_thunk() {
+__declspec(naked) static void cm_tail_thunk() {
     _asm {
         push    ebp
-        call    s5_verify_tail_entry
+        call    cm_verify_tail_entry
         add     esp, 4
         mov     ebx, [ebp+90h]                     ; the stolen tail instruction
         mov     eax, 0060F1F5h                     ; continue the compose prep
@@ -1078,7 +1087,7 @@ __declspec(naked) static void s5_tail_thunk() {
     }
 }
 
-namespace stage5 {
+namespace clipmask {
 
 bool mt_active() {
     const bool gate = g_autoWindows > 0 ? g_autoMtOn : g_mtOn;
@@ -1095,8 +1104,8 @@ void arm_verify(bool on) {
     g_verifyCount = 0;
     char line[128];
     std::snprintf(line, sizeof(line),
-                  "[S5-VERIFY] %s (cap %d frames; vanilla region runs IN PLACE "
-                  "per frame; watches gb-stage5.log)\r\n",
+                  "[CM-VERIFY] %s (cap %d frames; vanilla region runs IN PLACE "
+                  "per frame; watches gb-clipmask.log)\r\n",
                   on ? "armed" : "disarmed", kVerifyCap);
     Log(line);
 }
@@ -1118,7 +1127,7 @@ const char* auto_window_tick() {
         g_autoCount = 0;
         g_autoMtOn = !g_autoMtOn;
         char line[96];
-        std::snprintf(line, sizeof(line), "[S5-AUTO] -> %s\r\n",
+        std::snprintf(line, sizeof(line), "[CM-AUTO] -> %s\r\n",
                       g_autoMtOn ? "on" : "off");
         Log(line);
     }
@@ -1128,7 +1137,7 @@ const char* auto_window_tick() {
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "s5: detour %s, mt %s (gate %s), auto %d win/phase, "
+                         "clipmask: detour %s, mt %s (gate %s), auto %d win/phase, "
                          "verify %s (%d/%d, diffs %llu/%llu); regions %llu "
                          "(serial %llu, mt %llu), items %llu shape / %llu gdi, "
                          "spanrows %llu, line-clamps %llu, vanilla %llu",
@@ -1150,25 +1159,25 @@ int write_stats(char* out, int cap) {
                          static_cast<unsigned long long>(g_vanillaFrames));
 }
 
-void initializeStage5(HMODULE module) {
+void initializeClipmask(HMODULE module) {
     SetLogPath(module);
 
     char env[16] = {};
     size_t len = 0;
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_STAGE5_DISABLE") && len > 0
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_DISABLE") && len > 0
         && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
-        Log("[S5] EFPATCH_STAGE5_DISABLE set - region left vanilla "
-            "(no flow-redirect; /s5 unavailable)\r\n");
+        Log("[CLIPMASK] EFPATCH_CLIPMASK_DISABLE set - region left vanilla "
+            "(no flow-redirect; /clipmask unavailable)\r\n");
         return;
     }
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_STAGE5_MT") && len > 0)
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_MT") && len > 0)
         g_mtOn = !(_stricmp(env, "0") == 0 || _stricmp(env, "off") == 0);
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_STAGE5_VERIFY") && len > 0
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_VERIFY") && len > 0
         && _stricmp(env, "1") == 0) {
         g_verifyArmed = true;
         g_verifyCount = 0;
     }
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_STAGE5_AUTO") && len > 0) {
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_AUTO") && len > 0) {
         const int v = atoi(env);
         set_auto(v >= 2 ? v : 0);
     }
@@ -1179,7 +1188,7 @@ void initializeStage5(HMODULE module) {
         memcmp(reinterpret_cast<const void*>(kTailAddr), kTailBytes, 5) != 0) {
         char line[160];
         std::snprintf(line, sizeof(line),
-                      "[S5] refusing install: bytes at %08X/%08X do not match "
+                      "[CLIPMASK] refusing install: bytes at %08X/%08X do not match "
                       "the verified listing\r\n",
                       static_cast<unsigned>(kHeadAddr), static_cast<unsigned>(kTailAddr));
         Log(line);
@@ -1187,19 +1196,19 @@ void initializeStage5(HMODULE module) {
     }
 
     g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
-    if (!patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&s5_thunk))) {
-        Log("[S5] refusing install: head patch write failed\r\n");
+    if (!patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&cm_thunk))) {
+        Log("[CLIPMASK] refusing install: head patch write failed\r\n");
         return;
     }
     g_detourLive = true;
 
     char line[192];
     std::snprintf(line, sizeof(line),
-                  "[S5] flow-redirect live: 0x0060EFF3 -> stage5 thunk "
+                  "[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
                   "(serial transcription live, MT %s, verify %s; "
-                  "[S5-VERIFY] runs the vanilla region in place per frame)\r\n",
+                  "[CM-VERIFY] runs the vanilla region in place per frame)\r\n",
                   g_mtOn ? "on" : "off", g_verifyArmed ? "armed" : "off");
     Log(line);
 }
 
-} // namespace stage5
+} // namespace clipmask

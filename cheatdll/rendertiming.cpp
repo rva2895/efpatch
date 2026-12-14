@@ -49,7 +49,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
-#include "stage5.h"
+#include "clipmask.h"
 
 namespace {
 
@@ -313,17 +313,17 @@ enum {
                          // compare = Stage5Region - Stage5MaskAdd — the
                          // §5.6 split without the mid-function detour
                          // (call-site retargets only, existing patch shape).
-                         // [P4] once the stage5 flow-redirect is live the
+                         // [P4] once the clipmask flow-redirect is live the
                          // vanilla sites are dead; the BUILD share then lands
-                         // here from stage5.cpp (apply + serial GDI), keeping
+                         // here from clipmask.cpp (apply + serial GDI), keeping
                          // the derived compare line continuous.
-    B_Stage5Phase1,      // [P4] stage5 MT phase 1: the compare bands (futur
+    B_CmPhase1,      // [P4] clipmask MT phase 1: the compare bands (futur
                          // vs prior per y-line) + fork/join — the deferred
                          // item production. One entry per region.
-    B_Stage5Apply,       // [P4] stage5 MT phase 2+3: row expansion, counting
+    B_CmApply,       // [P4] clipmask MT phase 2+3: row expansion, counting
                          // sort, the row-band AddSpan apply (+fork/join).
                          // One entry per region.
-    B_Stage5Gdi,         // [P4] stage5 serial GDI tail: the deferred
+    B_CmGdi,         // [P4] clipmask serial GDI tail: the deferred
                          // Add_GDI_Clip_Mask items through the original
                          // function. One entry per region.
     B_ObjectOutline,     // TRIBE_Main_View::draw_object_outline — the unmeasured
@@ -1280,9 +1280,9 @@ const StageLine kStageLines[] = {
     { B_TileMaskNum,     "      tile masks  " },
     { B_Stage5Region,    "      stage5 reg  " },
     { B_Stage5MaskAdd,   "      s5 maskadd " },
-    { B_Stage5Phase1,    "      s5 phase1  " },
-    { B_Stage5Apply,     "      s5 apply   " },
-    { B_Stage5Gdi,       "      s5 gdi     " },
+    { B_CmPhase1,       "      cm phase1  " },
+    { B_CmApply,     "      cm apply   " },
+    { B_CmGdi,       "      cm gdi     " },
     { B_ObjectOutline,   "      obj outline " },
     { B_PickWalk,        "      pick walk   " },
     { B_MousePoll,       "      mouse poll  " },
@@ -1480,15 +1480,15 @@ void TickReport() {
                       bandpool::sweep_window_tick());
         Log(poolStamp);
     }
-    // [S5-AUTO] stamp (only while armed): the stage5 MT gate this window ran
-    // under - p1_phase_report.ps1 -Group s5 aggregates the on/off A/B with
-    // P1 fixed (the stage5 rotation is independent of the compose rotation;
+    // [CM-AUTO] stamp (only while armed): the clipmask MT gate this window ran
+    // under - p1_phase_report.ps1 -Group cm aggregates the on/off A/B with
+    // P1 fixed (the clipmask rotation is independent of the compose rotation;
     // arm them one at a time).
-    if (stage5::auto_windows_per_phase() > 0) {
-        char s5Stamp[64];
-        std::snprintf(s5Stamp, sizeof(s5Stamp), "[RT]   s5 phase: %s\r\n",
-                      stage5::auto_window_tick());
-        Log(s5Stamp);
+    if (clipmask::auto_windows_per_phase() > 0) {
+        char cmStamp[64];
+        std::snprintf(cmStamp, sizeof(cmStamp), "[RT]   cm phase: %s\r\n",
+                      clipmask::auto_window_tick());
+        Log(cmStamp);
     }
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
@@ -1601,20 +1601,20 @@ bool installHooks() {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// [P4] stage5 bridge — the flow-redirect stub (cheatdll/stage5.cpp) runs
+// [P4] stage5 bridge — the flow-redirect stub (cheatdll/clipmask.cpp) runs
 // INSIDE the B_Stage5Region bracket and lands its build/apply timings here.
 // The stage5 path calls this only from the render thread while the pool is
 // parked (after joins), so plain bucket writes are race-free.
 namespace rendertiming {
     // bucket ids for the bridge (validated against the enum above; extern
-    // const so the definitions get external linkage for stage5.cpp)
-    extern const int kS5MaskAdd = B_Stage5MaskAdd;
-    extern const int kS5Phase1  = B_Stage5Phase1;
-    extern const int kS5Apply   = B_Stage5Apply;
-    extern const int kS5Gdi     = B_Stage5Gdi;
+    // const so the definitions get external linkage for clipmask.cpp)
+    extern const int kCmMaskAdd = B_Stage5MaskAdd;
+    extern const int kCmPhase1  = B_CmPhase1;
+    extern const int kCmApply   = B_CmApply;
+    extern const int kCmGdi     = B_CmGdi;
 }
 
-void rendertiming_s5_add(int bucket, std::uint64_t cycles, unsigned calls) {
+void rendertiming_cm_add(int bucket, std::uint64_t cycles, unsigned calls) {
     if (bucket < 0 || bucket >= B_COUNT) return;
     Bucket& b = g_buckets[bucket];
     b.cycles += cycles;

@@ -28,7 +28,7 @@
 // continuation reads [ebp+...] everywhere), and (c) jumps to 0x0060F1EF.
 // eax/ecx/edx are dead at the patch point (immediately after a call
 // return); ebx is rewritten by the continuation before use. The vanilla
-// bytes are saved so [S5-VERIFY] can run the ORIGINAL region in place
+// bytes are saved so [CM-VERIFY] can run the ORIGINAL region in place
 // (unpatch head + a temporary tail patch at 0x0060F1EF) for the mask A/B.
 //
 // Parallel design (docs §5.6, inverted by the 2026-12-14 split counters):
@@ -55,46 +55,46 @@
 // only, so node addresses may differ from vanilla.
 //
 // Gates:
-//   [S5-VERIFY]  in-place GDIV mask A/B: snapshot (mask interval sets +
+//   [CM-VERIFY]  in-place GDIV mask A/B: snapshot (mask interval sets +
 //                per-row ints + prior Node_Type bytes) -> own run -> unwind
 //                -> VANILLA region run in place (head bytes restored, a
 //                temporary tail patch catches the region end) -> diff ->
-//                unwind to the own result. EFPATCH_STAGE5_VERIFY=1 or
-//                /s5 verify; logs to gb-stage5.log; capped frames.
-//   [S5-AUTO]    the MT on/off A/B with P1 fixed (like [COMPOSE-AUTO]):
-//                /s5 auto N; rendertiming stamps "[RT]   s5 phase: on|off"
-//                and p1_phase_report.ps1 -Group s5 aggregates.
-//   perf: B_Stage5Region (bracket) + B_Stage5Phase1/Apply/Gdi rows; the
+//                unwind to the own result. EFPATCH_CLIPMASK_VERIFY=1 or
+//                /clipmask verify; logs to gb-clipmask.log; capped frames.
+//   [CM-AUTO]    the MT on/off A/B with P1 fixed (like [COMPOSE-AUTO]):
+//                /clipmask auto N; rendertiming stamps "[RT]   cm phase: on|off"
+//                and p1_phase_report.ps1 -Group cm aggregates.
+//   perf: B_Stage5Region (bracket) + B_CmPhase1/Apply/Gdi rows; the
 //   build share still lands in B_Stage5MaskAdd so the derived
 //   "s5 compare / maskadd" line stays continuous across the detour.
 
 struct RGE_View;
 
-namespace stage5 {
+namespace clipmask {
 
 // Config + patch install. Call once from dllmain after
 // compose::initializeCompose (the gates read spritereplay state).
 // Refuses (logs, stays vanilla) when the bytes at the patch points do not
-// match the verified listing, or when EFPATCH_STAGE5_DISABLE=1.
-void initializeStage5(HMODULE module);
+// match the verified listing, or when EFPATCH_CLIPMASK_DISABLE=1.
+void initializeClipmask(HMODULE module);
 
 // Production gate: the MT path (phases on bandpool) — requires
 // spritereplay::mt_ready() (P1 MT active) like the compose gate. The SERIAL
 // reimplementation is always live once the detour is installed.
 bool mt_active();
-void set_mt(bool on);        // kill switch (EFPATCH_STAGE5_MT / chat /s5 on|off)
+void set_mt(bool on);        // kill switch (EFPATCH_CLIPMASK_MT / chat /clipmask on|off)
 bool mt_enabled();
 
-// [S5-VERIFY] mask A/B (vanilla in place vs own run).
+// [CM-VERIFY] mask A/B (vanilla in place vs own run).
 bool verify_armed();
 void arm_verify(bool on);
 
-// [S5-AUTO] MT on/off rotation, one stamp per rendertiming window.
+// [CM-AUTO] MT on/off rotation, one stamp per rendertiming window.
 void set_auto(int windows_per_phase);   // 0 = off; N >= 2 arms the rotation
 int auto_windows_per_phase();
 const char* auto_window_tick();
 
-// One-line status for chat /s5 stats.
+// One-line status for chat /clipmask stats.
 int write_stats(char* out, int cap);
 
-} // namespace stage5
+} // namespace clipmask

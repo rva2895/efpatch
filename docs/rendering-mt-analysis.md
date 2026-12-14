@@ -703,7 +703,7 @@ gets its exact counterpart once a 0.5x session runs with the new build.
 The flow-redirect detour stays a prerequisite ONLY for the actual
 parallelization (compare instrumentation no longer needs it).
 
-**IMPLEMENTED (2026-12-14, `cheatdll/stage5.cpp/.h` — the project's first
+**IMPLEMENTED (2026-12-14, `cheatdll/clipmask.cpp/.h` — the project's first
 flow-redirect detour):** both halves of the region now parallelize, not
 just the compares — the split counters inverted the §5.6 premise (build
 ~3:1 over compares), and AddShape_Align's real parallel unit turned out to
@@ -726,8 +726,8 @@ y-line. What shipped:
   (AddSpan / AddShape_Align / Add_GDI_Clip_Mask via idb entries — the
   AddShape_Align entry hook keeps the "span shape" row alive); the loop
   structure (rect fills + both compare loops + marks) is the transcription
-  under test. EFPATCH_STAGE5_DISABLE=1 skips the detour entirely.
-* **MT path (gate ii, /s5 on or EFPATCH_STAGE5_MT=1; default OFF until
+  under test. EFPATCH_CLIPMASK_DISABLE=1 skips the detour entirely.
+* **MT path (gate ii, /clipmask on or EFPATCH_CLIPMASK_MT=1; default OFF until
   the A/B gates pass).** Three phases: (1) bands over futur y-lines run
   both compare loops — marks are line-local (a prior node lives in exactly
   one line chain) and idempotent (0xFF over 0xFF) — and DEFER mask adds as
@@ -746,7 +746,7 @@ y-line. What shipped:
   (the union with touching-merge), so the apply is order-independent as a
   SET; every consumer (compose, stage-8 clip) reads interval sets only —
   node addresses may differ from vanilla.
-* **[S5-VERIFY] (gate for both, /s5 verify or EFPATCH_STAGE5_VERIFY=1).**
+* **[CM-VERIFY] (gate for both, /clipmask verify or EFPATCH_CLIPMASK_VERIFY=1).**
   In-place GDIV: the stub snapshots the mask (per-row interval sets +
   LeftMost/RightMost/Span_Count) plus all prior Node_Type bytes, runs the
   OWN path (whatever production would run), unwinds to the snapshot
@@ -756,10 +756,10 @@ y-line. What shipped:
   at 0x0060F1EF (→ a second naked thunk re-executing the stolen
   `mov ebx,[ebp+90h]` and jumping 0x0060F1F5) catches the region end,
   diffs vanilla-vs-own, restores the OWN result for the rest of the frame,
-  and re-arms the detour. 60 frames per arm; gb-stage5.log; diff kinds =
+  and re-arms the detour. 60 frames per arm; gb-clipmask.log; diff kinds =
   Num_Lines / interval count / interval / per-row ints / marks.
 * **Instrumentation.** B_Stage5Region bracket unchanged (now around the
-  detour); NEW rows `s5 phase1` (compare bands + fork), `s5 apply`
+  detour); NEW rows `cm phase1` (compare bands + fork), `s5 apply`
   (expansion + sort + row bands), `s5 gdi` (serial tail); the build share
   still lands in `s5 maskadd` (apply + gdi in MT windows; the loop section
   in serial windows — an upper bound there), keeping the derived
@@ -772,21 +772,21 @@ y-line. What shipped:
   to attribute a whole frame period); additionally RT_Vft invalidates the
   anchor at vft entry, so the render_terrain_mode==0 clear path can no
   longer see the previous frame's stamp at all.
-* **[S5-AUTO]** (`/s5 auto N`, stamp `[RT]   s5 phase: on|off`,
-  `p1_phase_report.ps1 -Group s5`): the MT on/off rotation with P1 fixed —
+* **[CM-AUTO]** (`/clipmask auto N`, stamp `[RT]   cm phase: on|off`,
+  `p1_phase_report.ps1 -Group cm`): the MT on/off rotation with P1 fixed —
   the same frame-aligned window protocol as [COMPOSE-AUTO]. Arm one
   rotation at a time (never together with /compose auto, /p1 auto or the
   pool sweep).
 
-**Validation protocol (next live sessions, in order):** (a) `/s5 verify`
+**Validation protocol (next live sessions, in order):** (a) `/clipmask verify`
 + a replay or active scene at 1x — expect `0 diffs` across 60 frames
-(serial transcription ground truth); (b) repeat at 0.5x with `/s5 on`
+(serial transcription ground truth); (b) repeat at 0.5x with `/clipmask on`
 first (MT path ground truth — this validates the band AddSpan + arenas);
-(c) `/p1 ab1` frame A/B on top; (d) perf: [S5-AUTO] at 0.5x heavy scene
+(c) `/p1 ab1` frame A/B on top; (d) perf: [CM-AUTO] at 0.5x heavy scene
 (stage5 reg was 3.31 ms MT there — the target is the apply share
 parallelizing: ~2.5 ms → ~1/5-1/8 with w10) and the worker sweep with
-`-Stage "s5"` to check the phase-3 band split. Watch `line-clamps` in
-`/s5 stats` — it counts prior/futur YLine_Size disagreements (0 expected;
+`-Stage "cm"` to check the phase-3 band split. Watch `line-clamps` in
+`/clipmask stats` — it counts prior/futur YLine_Size disagreements (0 expected;
 vanilla indexes the prior array unclamped, we guard instead).
 
 ## 6. Roadmap
@@ -1938,7 +1938,7 @@ Results (Dec 2026 sweep, post fog-family transcription):
   (Release|Win32); [COMPOSE-VERIFY], frame A/B and the 1x/0.5x visual +
   perf runs are the next live-session steps (procedure in §5.3).
   **SESSION RECORD (2026-12-14, stage5 campaign):** [P4] implemented per
-  the §5.6 design above - `cheatdll/stage5.cpp/.h`, the project's first
+  the §5.6 design above - `cheatdll/clipmask.cpp/.h`, the project's first
   flow-redirect detour (E9 at 0x0060EFF3 -> naked thunk -> 0x0060F1EF,
   register contract: eax/ecx/edx dead, ebx dead-out, esi/edi reloaded
   from [esp+C8]/[esp+CC], ebp = view preserved + passed explicitly).
@@ -1956,13 +1956,32 @@ Results (Dec 2026 sweep, post fog-family transcription):
   Instrumentation: s5 phase1/apply/gdi rows + the maskadd bucket
   continuity (MT windows = exact split, serial windows = upper bound),
   the >50 ms anchor clamp + RT_Vft anchor invalidation (the §8 open
-  item), [S5-AUTO] rotation + `p1_phase_report.ps1 -Group s5`, and
-  /s5 on|off|auto|verify|stats. Build green (Release|Win32), deployed
-  via the Release symlink. NEXT LIVE STEPS in order: (a) /s5 verify at
-  1x (serial ground truth, expect 0 diffs/60 frames), (b) /s5 on + the
+  item), [CM-AUTO] rotation + `p1_phase_report.ps1 -Group cm`, and
+  /clipmask on|off|auto|verify|stats. Build green (Release|Win32), deployed
+  via the Release symlink. **FIRST LIVE SESSION: VERIFY FAILED with a
+  textbook signature - 60/60 frames diffing "interval count own N / van
+  N-1" at recurring rows + three "interval value own ~940 / van ~472" -
+  i.e. a mis-ordered per-row chain. Root cause: band_add_span's
+  middle-insert case inserted the new span AFTER the located node; the
+  listing (0x00547B91) inserts BEFORE it (new->Next = node; new->Prev =
+  node->Prev; node->Prev = new; new->Prev->Next = new - the new span is
+  LEFT of the located node by construction, so insert-after breaks the
+  sorted-chain invariant and every later walk/merge/LeftMost-update on
+  that row lands in the wrong place). One-line class of bug, whole-mask
+  corruption: exactly the "visually massively broken" the compose's clip
+  then amplified. FIXED + the unreachable `else` in the merge path aligned
+  with vanilla's guard (0x00547BDF returns WITHOUT extending when
+  node->Next == 0). Module renamed stage5.* -> clipmask.* (files,
+  namespace, env EFPATCH_CLIPMASK_*, chat /clipmask + /cm alias, log
+  gb-clipmask.log, rows cm phase1/apply/gdi, stamp "[RT]   cm phase:",
+  analyzer -Group cm; the legacy B_Stage5Region/B_Stage5MaskAdd rows and
+  the six dormant RT_S5* hook names stay - they pre-date the module and
+  keep log history continuous). Re-verify from gate (a).
+  NEXT LIVE STEPS in order: (a) /clipmask verify at
+  1x (serial ground truth, expect 0 diffs/60 frames), (b) /clipmask on + the
   same at 0.5x (MT ground truth - band AddSpan + arenas), (c) /p1 ab1
-  frame A/B, (d) [S5-AUTO] perf at 0.5x heavy scene + the worker sweep
-  with -Stage "s5".
+  frame A/B, (d) [CM-AUTO] perf at 0.5x heavy scene + the worker sweep
+  with -Stage "cm".
   **LIVE FIX (zoom crash, two iterations):** the first manual run crashed
   in compose_band_fn when zooming - `n` unaligned garbage. Iteration 1
   bounded the walk by the mask's [Min_Line..Max_Line] (AddSpan/
@@ -2220,7 +2239,7 @@ parallelizable system in the residual.
 | draw_view render lock window (mode 0xA holds it across vft) | 0x0060C001..0x0060C054 |
 | stage5 bracket (Merge_n_Align return -> compose prep) | 0x0060EFF3..0x0060F1EF |
 | stage5 flow-redirect head patch (E9 -> s5_thunk) | 0x0060EFF3 (bytes 8B 85 B4 02 00 00) |
-| stage5 verify tail patch (E9 -> s5_tail_thunk, during [S5-VERIFY] only) | 0x0060F1EF (bytes 8B 9D 90 00 00 00) -> re-exec tail jumps 0x0060F1F5 |
+| stage5 verify tail patch (E9 -> cm_tail_thunk, during [CM-VERIFY] only) | 0x0060F1EF (bytes 8B 9D 90 00 00 00) -> re-exec tail jumps 0x0060F1F5 |
 | stage5 mask-add sites (AddSpan / AddShape_Align / Add_GDI_Clip_Mask) | 0x0060F030 / 0x0060F079 / 0x0060F108 / 0x0060F11F / 0x0060F1A7 / 0x0060F1B8 |
 | `TShape::shape_draw` / `shape_mirror` | 0x005430C0 / 0x00543270 |
 | `RGE_Sprite::do_draw` / `draw` | 0x0054A3A0 / 0x0054A5C0 |

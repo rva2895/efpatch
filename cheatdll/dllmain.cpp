@@ -155,7 +155,7 @@
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
-#include "stage5.h"
+#include "clipmask.h"
 #ifdef TARGET_VOOBLY
 #include "legacypatch.h"
 #include "iuserpatch.h"
@@ -391,7 +391,7 @@ void setHooksCC()
     slpblit::initializeSlpBlit(GetModuleHandleW(DLL_NAME));
     spritereplay::initializeSpritereplay(GetModuleHandleW(DLL_NAME));
     compose::initializeCompose(GetModuleHandleW(DLL_NAME));
-    stage5::initializeStage5(GetModuleHandleW(DLL_NAME));
+    clipmask::initializeClipmask(GetModuleHandleW(DLL_NAME));
 
     log("setHooksCC() complete");
 }
