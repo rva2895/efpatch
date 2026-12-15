@@ -137,6 +137,21 @@ constexpr std::uintptr_t kGdiNodes = 0x006142C0;             // DClipInfo_List::
 // unaccounted gap between handle_idle entry and its update+paint children).
 constexpr std::uintptr_t kGameIdle = 0x005EF300;            // TRIBE_Game::handle_idle - main-loop iteration body
 constexpr std::uintptr_t kScreenPaint = 0x004F7E60;         // TRIBE_Screen_Game::handle_paint - paint orchestration
+// [FRAME-PHASE] the paint dispatch chain: handle_paint (B_ScreenPaint) is
+// NOT called from handle_idle directly - it runs inside the WM_PAINT
+// handler RGE_Base_Game::handle_paint 0x00429830, which the game-update
+// tail dispatches synchronously (draw_window = UpdateWindow when
+// main_view->need_redraw, listing .c:243501). The handler wraps:
+//   check_paint (timings[5]) -> a GetBltStatus spin-wait on the primary
+//   surface (up to 100 ms, mouse_blit_sync) -> sound play_list
+//   (timings[10]) -> mouse erase -> the panel-tree paint
+//   (getTop()->handle_paint = B_ScreenPaint, timings[2]) -> mouse draw
+//   (timings[8]) -> THE PRESENT: TDrawSystem::Paint 0x00471CB0 + ValidateRect
+//   (timings[3]) -> calc_timings/mouse-restore.
+// B_WmPaint (the handler wall) + B_Present (the present wall) therefore
+// classify the frame-phases residual as wait (present/blt) vs work.
+constexpr std::uintptr_t kGameWmPaint = 0x00429830;         // RGE_Base_Game::handle_paint - the WM_PAINT handler wall
+constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;     // TDrawSystem::Paint - the present (Flip/Blt + ValidateRect by caller)
 
 // --- terrain tile cache creation: TShape::TShape2 is called exclusively by
 // the dynamic tile cache (initial pool fill in Init_Dynamic_Tile_Cache, the
@@ -307,6 +322,21 @@ enum {
     B_Stage5Region,      // bracket: Merge_n_Align return -> PtrSpanCopy entry
                          // (occlusion compares + master-mask building; both
                          // called once per frame, so the bracket is exact)
+    B_WmPaint,           // [FRAME-PHASE] RGE_Base_Game::handle_paint 0x429830 -
+                         // the WM_PAINT handler WALL that CONTAINS
+                         // B_ScreenPaint: check_paint + the GetBltStatus
+                         // spin-wait (mouse_blit_sync, up to 100 ms) + sound
+                         // play_list + mouse erase/draw + the panel-tree
+                         // paint + the present. Dispatched synchronously by
+                         // the game-update tail (draw_window = UpdateWindow).
+                         // Its difference vs B_ScreenPaint + B_Present is the
+                         // unbooked wait/work (blit spin, sound, mouse).
+    B_Present,           // [FRAME-PHASE] TDrawSystem::Paint 0x471CB0 - the
+                         // PRESENT: DDraw Blt backbuffer -> primary with
+                         // DDBLT_WAIT (partial-rect capable). Engine-booked
+                         // as timings[3]. The one stage that reads only the
+                         // finished backbuffer - the natural async-offload
+                         // candidate (fence at next-frame render start).
     B_Stage5MaskAdd,     // mask-add share of the stage5 region: the six
                          // call sites inside the bracket (2x AddSpan rect
                          // fills, 2x AddShape_Align, 2x Add_GDI_Clip_Mask).
@@ -532,6 +562,12 @@ constexpr HookEntry kHookEntries[] = {
     { kGdiNodes, 10 },
     // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(7) - the ESP form is 89/ModRM, not the EAX-only A3
     { kGameIdle, 21 },
+    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
+    // handle_paint (WM_PAINT handler): sub esp,14h(3) push ebx ebp esi edi(4)
+    //                 mov edi,ds:timeGetTime(6) mov esi,ecx(2)
+    { kGameWmPaint, 15 },
+    // TDrawSystem::Paint: sub esp,2Ch(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
+    { kDrawSystemPaint, 8 },
     // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
     { kScreenPaint, 9 },
 };
@@ -763,6 +799,8 @@ using Fn_MousePoll = void (__thiscall*)(TMousePointer*);
 using Fn_GdiNodes = DClipInfo_Node* (__thiscall*)(DClipInfo_List*, int, int, int, int, int, int, int, int, int, int, int, int, int);
 using Fn_GameIdle = int (__thiscall*)(TRIBE_Game*);
 using Fn_ScreenPaint = int (__thiscall*)(TRIBE_Screen_Game*);
+using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
+using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
 
 // trampoline entries, filled by installHooks in kHookEntries order
 void* g_tr_viewDraw;
@@ -798,6 +836,8 @@ void* g_tr_mousePoll;
 void* g_tr_gdiNodes;
 void* g_tr_gameIdle;
 void* g_tr_screenPaint;
+void* g_tr_wmPaint;
+void* g_tr_drawSystemPaint;
 
 // ---------------------------------------------------------------------------
 // Entry wrappers. __fastcall(this, void*) mirrors the engine's __thiscall at
@@ -1169,6 +1209,28 @@ int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
     return result;
 }
 
+// [FRAME-PHASE] the WM_PAINT handler wall (the dispatch chain is documented
+// at kGameWmPaint): B_ScreenPaint runs NESTED inside this. The difference
+// B_WmPaint - B_ScreenPaint - B_Present is check_paint + the GetBltStatus
+// spin + sound + mouse - the frame-phases "residual" classification.
+int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
+                          unsigned wparam, int lparam) {
+    const std::uint64_t start = QpcNow();
+    const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
+        game, wnd, msg, wparam, lparam);
+    bucket_add(B_WmPaint, QpcNow() - start);
+    return result;
+}
+
+// [FRAME-PHASE] the present itself (engine timings[3]): DDraw Blt
+// backbuffer -> primary, DDBLT_WAIT. Reads only the finished backbuffer -
+// the one stage with no sim-state dependency (async-offload candidate).
+void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
+    const std::uint64_t start = QpcNow();
+    reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+    bucket_add(B_Present, QpcNow() - start);
+}
+
 // ---------------------------------------------------------------------------
 // Call-site wrappers inside view_function_terrain.
 // (the ASMDraw_Sprite / ASMSpecialDraw_Sprite stage wrappers now live above,
@@ -1289,6 +1351,8 @@ const StageLine kStageLines[] = {
     { B_GdiNodes,        "      gdi nodes   " },
     { B_GameIdle,        "  game idle(frame)" },
     { B_ScreenPaint,     "  screen paint    " },
+    { B_WmPaint,         "  wm paint wall  " },
+    { B_Present,         "  present        " },
     { B_TileCreate,      "        tile new  " },
 };
 
@@ -1375,6 +1439,26 @@ void Report() {
                       g_buckets[B_GameIdle].calls
                           ? static_cast<double>(g_buckets[B_GameIdle].calls) / frames : 0.0);
         Log(lineP);
+        // [FRAME-PHASE] the paint interior, engine-booked (add_to_timing,
+        // INTEGER ms granularity): id 6 = Main_View::draw body minus sprite
+        // segments, id 12 = the sprite segments inside it, id 7 = the
+        // minimap, id 21 = the misc panels. The rest of B_ScreenPaint =
+        // the screen's own draw + orchestration. NOTE: in P1-MT windows
+        // ids 11/12 are ~0 (the band replay bypasses RGE_Sprite::draw), so
+        // main-view reads as id 6 alone there.
+        const double fr = frames;
+        const double main_ms = static_cast<double>(g_engineTiming[6].cycles) / fr;
+        const double spr_ms = static_cast<double>(g_engineTiming[12].cycles) / fr;
+        const double map_ms = static_cast<double>(g_engineTiming[7].cycles) / fr;
+        const double pan_ms = static_cast<double>(g_engineTiming[21].cycles) / fr;
+        const double screen_frame = paint_ms / fr;
+        const double rest = screen_frame - main_ms - spr_ms - map_ms - pan_ms;
+        char lineS[192]{};
+        std::snprintf(lineS, sizeof(lineS),
+                      "[RT]   paint split: screen %.3f = main-view %.3f (spr %.3f) + "
+                      "map %.3f + panels %.3f; self+orch %.3f ms/frame\r\n",
+                      screen_frame, main_ms, spr_ms, map_ms, pan_ms, rest);
+        Log(lineS);
     }
 
     // Tile cache churn: creations/frame against recompositions/frame —
@@ -1538,6 +1622,7 @@ bool installHooks() {
         &g_tr_addTiming, &g_tr_pickBestTarget, &g_tr_updateDispSel, &g_tr_tileMaskNum,
         &g_tr_tileCreate, &g_tr_objectOutline, &g_tr_pickWalk,
         &g_tr_mousePoll, &g_tr_gdiNodes, &g_tr_gameIdle, &g_tr_screenPaint,
+        &g_tr_wmPaint, &g_tr_drawSystemPaint,
     };
     void* hooks[] = {
         reinterpret_cast<void*>(&RT_ViewDraw), reinterpret_cast<void*>(&RT_ViewUpdate),
@@ -1557,6 +1642,7 @@ bool installHooks() {
         reinterpret_cast<void*>(&RT_PickWalk),
         reinterpret_cast<void*>(&RT_MousePoll), reinterpret_cast<void*>(&RT_GdiNodes),
         reinterpret_cast<void*>(&RT_GameIdle), reinterpret_cast<void*>(&RT_ScreenPaint),
+        reinterpret_cast<void*>(&RT_WmPaint), reinterpret_cast<void*>(&RT_DrawSystemPaint),
     };
     static_assert(sizeof(trampolines) / sizeof(trampolines[0]) == kHookEntryCount,
                   "trampoline table must match kHookEntries");

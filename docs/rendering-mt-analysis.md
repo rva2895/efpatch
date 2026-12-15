@@ -2198,12 +2198,20 @@ TRIBE_Game::handle_idle              0x005EF300  [NEW B_GameIdle = iteration wal
     (RGE_Diamond_Map_View__draw, id 7) + panels
 ```
 add_to_timing category map (call sites verified): 1 =
-Screen_Game::handle_game_update; 6/12 = segments of Main_View::draw;
-7 = Diamond_Map_View::draw; 11 (4 sites in RGE_Sprite::draw/do_draw
-region + Main_View::draw) = sprite-draw segments; 13 =
-Main_View::handle_mouse_up; 14 = Game_World::update; 15 =
-0x004F7FC4 (Screen_Game area); 17 = vft pick segment; 21 =
-Screen_Game::handle_paint.
+Screen_Game::handle_game_update; 6 = Main_View::draw body MINUS the sprite
+segments; 7 = Diamond_Map_View::draw (minimap); 11 (4 sites in
+RGE_Sprite::draw/do_draw) = sprite-draw segments; 12 = the id-11 sprite
+segment delta inside Main_View::draw (accum(11) across the body - NOT
+"the empty segment after" as first guessed); 13 =
+Main_View::handle_mouse_up; 14 = Game_World::update; 15/16 = never booked
+(reserved); 17 = vft pick segment; 21 = misc panels paint sum. Plus
+DIRECT timings[] bookings in the WM_PAINT handler
+(RGE_Base_Game::handle_paint 0x429830): 2 = the panel-tree paint
+(getTop()->handle_paint = our B_ScreenPaint), 3 = the present
+(TDrawSystem::Paint + ValidateRect), 5 = check_paint, 8 = mouse
+erase/draw, 10 = sound play_list. calc_timings (every ~1 s from
+handle_paint) then derives 0 = the window wall, 4 = the residual (window
+wall minus booked total), 9 = timings[2] - id 6 - id 7.
 
 **Measured (ab1-session engine timers, 1x):** id 1 (game update)
 ~2.2-2.4 ms/frame; id 6 (Main_View::draw body) = the draw itself (the
