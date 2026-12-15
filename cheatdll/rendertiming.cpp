@@ -152,6 +152,24 @@ constexpr std::uintptr_t kScreenPaint = 0x004F7E60;         // TRIBE_Screen_Game
 // classify the frame-phases residual as wait (present/blt) vs work.
 constexpr std::uintptr_t kGameWmPaint = 0x00429830;         // RGE_Base_Game::handle_paint - the WM_PAINT handler wall
 constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;     // TDrawSystem::Paint - the present (Flip/Blt + ValidateRect by caller)
+// [PRESENT-FENCE] verification harness for the async-present design. The
+// design: kick present(N) on a worker at B_Present, fence (join) at the
+// next WM_PAINT handler entry (B_WmPaint) - NOT at world-render start,
+// which is NOT the only backbuffer write: the custom mouse cursor redraws
+// the render surface via DDraw Blt (background restore + cursor) from
+// RGE_Base_Game::handle_mouse_move -> TMousePointer::Poll/draw at ANY time
+// (throttled ~34 ms), plus TDrawArea::Lock(render_area). All other writers
+// are ordered: the update-tail panel updates (set_text2/set_picture/score
+// displays) are flag-only (set_redraw - verified set_text3/set_picture),
+// and show_timings only sets text (draws next paint). The harness asserts
+// the remaining unordered-writer set empirically: g_presentInFlight is
+// TRUE from the present kick until the fence (next handler entry), and
+// the mouse trio counts every blit that lands inside that window. Zero
+// violations over a session with mouse movement = the fence placement is
+// sound GIVEN the mouse gate (defer cursor blits while in flight).
+constexpr std::uintptr_t kMousePtrDraw = 0x0049F630;        // TMousePointer::draw - cursor Blt + render_area lock (mode 1)
+constexpr std::uintptr_t kMousePtrErase = 0x0049F930;       // TMousePointer::erase
+constexpr std::uintptr_t kMousePtrPoll = 0x0049FBE0;        // TMousePointer::Poll - movement redraw (restore Blt + cursor Blt)
 
 // --- terrain tile cache creation: TShape::TShape2 is called exclusively by
 // the dynamic tile cache (initial pool fill in Init_Dynamic_Tile_Cache, the
@@ -724,6 +742,7 @@ using Fn_GameIdle = int (__thiscall*)(TRIBE_Game*);
 using Fn_ScreenPaint = int (__thiscall*)(TRIBE_Screen_Game*);
 using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
 using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
+using Fn_MousePtr = void (__thiscall*)(TMousePointer*);
 
 // trampoline entries, filled by installHooks in table order
 void* g_tr_viewDraw;
@@ -761,6 +780,17 @@ void* g_tr_gameIdle;
 void* g_tr_screenPaint;
 void* g_tr_wmPaint;
 void* g_tr_drawSystemPaint;
+void* g_tr_mousePtrDraw;
+void* g_tr_mousePtrErase;
+void* g_tr_mousePtrPoll;
+
+// [PRESENT-FENCE] in-flight window: TRUE from the present kick until the
+// next WM_PAINT handler entry (the fence). The mouse trio increments the
+// violation counter while TRUE; the render thread only reads it at report
+// time, and the mouse thread writes are single-LONG atomics.
+volatile LONG g_presentInFlight = 0;
+volatile LONG g_mouseInFlight = 0;       // window count
+volatile LONG g_mouseInFlightTotal = 0;  // lifetime
 
 // ---------------------------------------------------------------------------
 // Entry wrappers. __fastcall(this, void*) mirrors the engine's __thiscall at
@@ -1138,6 +1168,9 @@ int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
 // spin + sound + mouse - the frame-phases "residual" classification.
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
+    // [PRESENT-FENCE] the fence: any async present from the previous frame
+    // must be complete before this handler writes the surface again.
+    g_presentInFlight = 0;
     const std::uint64_t start = QpcNow();
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
@@ -1150,8 +1183,30 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 // the one stage with no sim-state dependency (async-offload candidate).
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     const std::uint64_t start = QpcNow();
+    // [PRESENT-FENCE] open the in-flight window: in the async design the
+    // blit would run on a worker from HERE until the fence (next handler
+    // entry, RT_WmPaint), so the flag deliberately stays TRUE across the
+    // handler tail + update + pump - the overlap the fence must protect.
+    g_presentInFlight = 1;
     reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
     bucket_add(B_Present, QpcNow() - start);
+}
+
+// [PRESENT-FENCE] the unordered-writer probes: these three are the custom
+// cursor's surface writes (DDraw Blt restore + cursor, plus
+// TDrawArea::Lock(render_area) in mode 1), invoked from mouse movement at
+// arbitrary times - i.e., inside the in-flight window of an async present.
+void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*) {
+    if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
+    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrDraw)(mp);
+}
+void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
+    if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
+    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
+}
+void __fastcall RT_MousePtrPoll(TMousePointer* mp, void*) {
+    if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
+    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrPoll)(mp);
 }
 
 // ---------------------------------------------------------------------------
@@ -1382,6 +1437,19 @@ void Report() {
                       "map %.3f + panels %.3f; self+orch %.3f ms/frame\r\n",
                       screen_frame, main_ms, spr_ms, map_ms, pan_ms, rest);
         Log(lineS);
+        // [PRESENT-FENCE] the async-present design check: mouse-cursor
+        // surface writes (DDraw Blt restore + cursor) that landed inside
+        // the present-kick -> next-paint-entry window. Zero over a session
+        // WITH mouse movement = the fence at handler entry is sound given
+        // a mouse gate; nonzero = the gate is required (expected nonzero
+        // here - this IS the measurement that proves the gate's necessity).
+        char lineF[160]{};
+        std::snprintf(lineF, sizeof(lineF),
+                      "[RT]   present fence: mouse-in-flight %ld (lifetime %ld)\r\n",
+                      static_cast<long>(g_mouseInFlight),
+                      static_cast<long>(g_mouseInFlightTotal));
+        Log(lineF);
+        g_mouseInFlight = 0;
     }
 
     // Tile cache churn: creations/frame against recompositions/frame —
@@ -1618,6 +1686,13 @@ bool installHooks() {
         { kGameWmPaint, 15, &g_tr_wmPaint, reinterpret_cast<void*>(&RT_WmPaint) },
         // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
         { kDrawSystemPaint, 8, &g_tr_drawSystemPaint, reinterpret_cast<void*>(&RT_DrawSystemPaint) },
+        // [PRESENT-FENCE] mouse trio (the unordered backbuffer writer):
+        // draw: push ecx ebx ebp esi(4) mov esi,ecx(2) push edi(1)
+        { kMousePtrDraw, 7, &g_tr_mousePtrDraw, reinterpret_cast<void*>(&RT_MousePtrDraw) },
+        // erase: push esi(1) mov esi,ecx(2) push edi(1)
+        { kMousePtrErase, 4, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
+        // poll: push ecx ebx esi edi(4) mov esi,ecx(2)
+        { kMousePtrPoll, 6, &g_tr_mousePtrPoll, reinterpret_cast<void*>(&RT_MousePtrPoll) },
     };
     constexpr int kHookEntryCount = sizeof(rows) / sizeof(rows[0]);
 
