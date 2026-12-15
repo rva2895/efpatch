@@ -2310,6 +2310,18 @@ drains before the flag flips. init note: Paint self-guards on null
 surfaces, so worker execution during setup_graphics_system is identical
 to main execution - no init special case needed (the earlier
 "arm on first WM_PAINT" idea was dropped as convoluted).
+**A/B AUTOMATED:** [PRESENT-AUTO] - chat /present auto N arms the
+rotation: the async gate flips ON/OFF every N rendertiming windows
+(frame-aligned at the boundary), each completed window is stamped
+"[RT]   present phase: on|off", and p1_phase_report.ps1 -Group present
+aggregates the two populations. Keep /p1 auto + ab, /compose auto,
+/cm auto and the pool sweep OFF while running it.
+**FENCE-WAIT METRIC:** B_PresentFence ("present wait" row) logs the
+main-thread stall inside join_present() - the time the handler entry
+(mouse blits) blocks waiting for the worker's blit to complete. This is
+the direct cost the async design trades against the ~2.9 ms off-thread
+blit: async is a net win only if fence-wait + residual races stay well
+under the off-thread blit wall. 0 calls when async is off.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),
