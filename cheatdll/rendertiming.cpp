@@ -524,6 +524,18 @@ std::size_t g_trampolineUsed = 0;
 // 2 GB region and the ranges are validated before patching.
 void* installTrampoline(std::uintptr_t target, void* hook, std::size_t stolen) {
     const std::uint8_t* prologue = reinterpret_cast<const std::uint8_t*>(target);
+    // The entry patch is a 5-byte E9 - stolen MUST be >= 5, or the patch
+    // overruns the stolen region into the first byte of the NEXT instruction
+    // (the stolen>5 NOP fixup below does not cover it, and the trampoline's
+    // jmp-back lands on the corrupted byte). Refuse instead.
+    if (stolen < 5) {
+        char line[128]{};
+        std::snprintf(line, sizeof(line),
+                      "[RT] refusing trampoline at %08X: stolen %zu < 5-byte jmp\r\n",
+                      static_cast<unsigned>(target), stolen);
+        Log(line);
+        return nullptr;
+    }
     if (DecodePrologue(prologue, stolen) != stolen) {
         char line[160]{};
         if (prologue[0] == 0xE9) {
@@ -1765,8 +1777,9 @@ bool installHooks() {
         // [PRESENT-FENCE] mouse trio (the unordered backbuffer writer):
         // draw: push ecx ebx ebp esi(4) mov esi,ecx(2) push edi(1)
         { kMousePtrDraw, 7, &g_tr_mousePtrDraw, reinterpret_cast<void*>(&RT_MousePtrDraw) },
-        // erase: push esi(1) mov esi,ecx(2) push edi(1)
-        { kMousePtrErase, 4, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
+        // erase: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+134h](6)
+        //        - stolen MUST be >= 5: the entry patch itself is a 5-byte jmp
+        { kMousePtrErase, 10, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
         // poll: push ecx ebx esi edi(4) mov esi,ecx(2)
         { kMousePtrPoll, 6, &g_tr_mousePtrPoll, reinterpret_cast<void*>(&RT_MousePtrPoll) },
     };
