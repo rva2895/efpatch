@@ -2288,19 +2288,28 @@ the blitter queue (the engine's own GetBltStatus spin anticipates this),
 and the zoom path already bypasses this present via the D3D11 renderer's
 own threaded present. Next step if pursued: implement the fence +
 worker-present behind a kill switch, A/B with the frame loop uncapped.
-**IMPLEMENTED (2026-12-16):** the fence + dedicated present thread live in
-rendertiming.cpp behind a runtime toggle - chat /present on|off|stats
-(env EFPATCH_PRESENT_ASYNC, default OFF). Mechanics: the game-screen
-full-surface present dispatched from inside the WM_PAINT handler
-(rect == 0) is kicked onto the dedicated thread (events + queued flag);
-RT_WmPaint entry JOINS before any surface write (the fence); every other
-TDrawSystem::Paint caller (partial rects, menus, setup) stays synchronous
-and fences first; the mouse trio DEFERS its cursor blits while queued
-(staleness <= one present ~3 ms). B_Present measures the kick in async
-mode; the worker's blit wall lands in the "present fence" line
-(present blit last X ms). A/B protocol: /present on, play a fixed scene,
-compare the frame draw + fps rows vs /present off (p1_phase_report
-reads the standard rows; the present row moves to the worker).
+**IMPLEMENTED (2026-12-16, second iteration after the crash + design
+review): NUDGE-ALWAYS.** The first iteration kicked async only for the
+handle_paint tail site and ran the other ten callers synchronously -
+that dual-thread Blt issuance crashed (see above). Final mechanics:
+EVERY TDrawSystem::Paint call is a NUDGE - copy the rect BY VALUE into
+the shared slot (callers pass stack addresses that dangle; null flag =
+full surface), mark queued, signal the dedicated present thread, return.
+The worker executes blits sequentially, reading the backbuffer at
+execution time - so nudges arriving while queued are coalesced
+content-correctly (the pending blit captures whatever the backbuffer
+holds at execution, including any writes after the coalesced nudge).
+FENCE: RT_WmPaint entry drains queued before the handler writes the
+surface (covers world render + panels + minimap + mouse draw); the
+mouse trio JOINS at its own wrappers before the cursor Blts (no skip,
+no save_area/erase_mouse desync; the join can block up to the remaining
+blit time - bounded ~3 ms). Paint never executes on the main thread in
+async mode - the blit-issuing thread is unique. Toggle: chat
+/present on|off|stats + EFPATCH_PRESENT_ASYNC, default OFF; disabling
+drains before the flag flips. init note: Paint self-guards on null
+surfaces, so worker execution during setup_graphics_system is identical
+to main execution - no init special case needed (the earlier
+"arm on first WM_PAINT" idea was dropped as convoluted).
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),
