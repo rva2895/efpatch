@@ -563,13 +563,19 @@ constexpr HookEntry kHookEntries[] = {
     // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(7) - the ESP form is 89/ModRM, not the EAX-only A3
     { kGameIdle, 21 },
     // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
+    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
+    { kScreenPaint, 9 },
+    // !! kHookEntries is paired INDEX-FOR-INDEX with the trampolines[] and
+    // hooks[] arrays in installHooks() - a mismatched order installs the
+    // WRONG WRAPPER on a site (this exact bug shipped once: wmPaint/
+    // drawSystemPaint inserted here cross-wired three paint sites and
+    // corrupted the caller stack by 4 bytes per paint). New entries go
+    // AFTER kScreenPaint, matching the arrays' append order.
     // handle_paint (WM_PAINT handler): sub esp,14h(3) push ebx ebp esi edi(4)
     //                 mov edi,ds:timeGetTime(6) mov esi,ecx(2)
     { kGameWmPaint, 15 },
-    // TDrawSystem::Paint: sub esp,2Ch(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
+    // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
     { kDrawSystemPaint, 8 },
-    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
-    { kScreenPaint, 9 },
 };
 constexpr int kHookEntryCount = sizeof(kHookEntries) / sizeof(kHookEntries[0]);
 
