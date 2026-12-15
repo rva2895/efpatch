@@ -2254,6 +2254,41 @@ what remains serial is either determinism-bound (the sim) or
 composition-order-bound (paint layering). The next quantified step is a
 session with the new frame-phases line to size the residual.
 
+**PAINT DISPATCH INSTRUMENTED (2026-12-16, B_WmPaint/B_Present + the
+paint-split line): first session measured (26 windows, P1 seq, mid-weight
+scene ~2.9 ms view draws).** Verified dispatch chain: handle_paint
+(B_ScreenPaint) runs INSIDE the WM_PAINT handler
+(RGE_Base_Game::handle_paint 0x429830), which the game-update tail
+dispatches synchronously (draw_window = UpdateWindow when
+main_view->need_redraw). MEAN +- SE per frame:
+  present (B_Present = timings[3])   2.938 +- 0.026 ms  (median 2.907)
+  screen paint (B_ScreenPaint)       3.418 +- 0.141
+  wm paint wall (B_WmPaint)          6.325 +- 0.121
+  wm - screen - present              -0.049 +- 0.090  -> surroundings
+  (check_paint + GetBltStatus spin + sound + mouse) are ~0 this session -
+  no blit-wait storm.
+  paint interior: main-view 2.981 +- 0.103 (the world render), map
+  0.044 +- 0.004, misc panels 0.117 +- 0.012, screen-self+orch
+  0.267 +- 0.080 - the minimap/panels are CONFIRMED small (the earlier
+  0.544 ms paint-minus-framedraw attribution was wrong; the real body is
+  the world render itself).
+  frame budget: idle 9.06 +- 0.43 = paint 3.42 + game-update 2.00 +
+  residual 3.64 +- 0.32.
+**THE PRESENT IS A TOP-TIER BLOCK: ~2.9 ms/frame of DDraw Blt
+(backbuffer -> primary, DDBLT_WAIT) - equal to the entire world render
+(2.93 +- 0.10 ms/view draw) and larger than the sim update (2.0).** It
+reads ONLY the finished backbuffer - no sim-state dependency - so the
+async-offload design needs no snapshot: kick present(N) on a worker after
+ValidateRect, fence at the START of frame N+1's world render (the only
+backbuffer writer). The overlap window (game-update + residual before the
+next render, ~5.6 ms) exceeds the present (2.9), so the fence join would
+be free -> up to ~2.9 ms/frame wall saving IF the frame loop is
+present-capped. Caveats: DDBLT_WAIT on a worker thread still contends for
+the blitter queue (the engine's own GetBltStatus spin anticipates this),
+and the zoom path already bypasses this present via the D3D11 renderer's
+own threaded present. Next step if pursued: implement the fence +
+worker-present behind a kill switch, A/B with the frame loop uncapped.
+
 **RESIDUAL MEASURED (2026-12-14, 164 windows / 1x / ~153 fps, first
 session with the frame-phases hooks):** `idle 986 = paint 335 (34%) +
 game-update 189 (19.2%) + residual 462 ms (46.8%)` per ~1 s window.
