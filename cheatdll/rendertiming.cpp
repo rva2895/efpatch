@@ -488,96 +488,13 @@ void SetLogPath(HMODULE module) {
 
 // ---------------------------------------------------------------------------
 // Trampoline installer.
-
-struct HookEntry {
-    std::uintptr_t target;
-    std::size_t stolen;
-};
-
-// Prologue byte counts, one per entry hook in installHooks(). Each value was
-// verified instruction-by-instruction against the IDA listing (boundaries
-// from address deltas); the runtime decoder re-checks before patching.
-constexpr HookEntry kHookEntries[] = {
-    // draw: sub esp,50h(3) push ebp(1) push edi(1) mov ebp,ecx(2)
-    { kViewDraw, 7 },
-    // update: sub esp,8(3) push esi(1) mov esi,ecx(2)
-    { kViewUpdate, 6 },
-    // draw_view: mov eax,[esp+8](4) sub esp,10h(3)
-    { kDrawView, 7 },
-    // vft: sub esp,0B0h(6) push ebx push ebp mov ebp,ecx push esi push edi (6)
-    { kVft, 12 },
-    // draw_tile: push ebp(1) mov ebp,esp(2) sub esp,0D8h(6) push ebx esi edi (3)
-    { kDrawTile, 12 },
-    // draw_terrain_shape: push ebx(1) mov ebx,[esp+10h](4) push ebp(1) push esi(1)
-    { kTerrainShape, 7 },
-    // shape_draw: mov eax,[esp+10h](4) push ebx push ebp xor bl,bl push esi push edi (6)
-    { kShapeDraw, 10 },
-    // shape_mirror: same shape as shape_draw
-    { kShapeMirror, 10 },
-    // OL_Draw: sub esp,0Ch(3) mov ecx,[esp+10h](4) xor eax,eax(2)
-    { kOLDraw, 9 },
-    // GetCachedDynamicTile: push -1(2) push seh(5) mov eax,fs:0(6) push eax(1)
-    { kCacheTile, 14 },
-    // NonAlphaBlendTiles: sub esp,0Ch(3) mov eax,[esp+8](4) mov edx,ecx(2)
-    { kNonAlphaBlend, 9 },
-    // AlphaBlendTiles: push ebp(1) mov ebp,esp(2) sub esp,60h(3) push ebx push esi mov esi,ecx push edi (6)
-    { kAlphaBlend, 11 },
-    // PtrSpanCopy: push ebp(1) mov ebp,esp(2) sub esp,0Ch(3) push ebx esi edi (3)
-    { kPtrSpanCopy, 9 },
-    // Update_Render_Pointers: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+20h](3) mov ecx,[esi+348h](6)
-    { kUpdateRenderPtrs, 13 },
-    // OverlayMemCopy: push ebp(1) mov ebp,esp(2) sub esp,18h(3) mov eax,[ebp+xDelta](3)
-    { kOverlayMemCopy, 9 },
-    // ProcessQueuedBlit: sub esp,10h(3) push esi(1) mov esi,ecx(2) push edi(1)
-    { kQueuedBlit, 7 },
-    // AddDrawNode: push ecx(1) mov edx,[esp+30h](4) push ebx(1) mov ebx,ecx(2) push ebp(1)
-    { kAddDrawNode, 9 },
-    // Merge_n_Align: push ebx ebp esi (3) mov esi,ecx(2) xor ebp,ebp(2) push edi(1)
-    { kMergeAlign, 8 },
-    // AddShape_Align: mov edx,[esp+8](4) push ebx ebp esi edi (4) mov edi,ecx(2)
-    { kAddShapeAlign, 10 },
-    // AddMiniList: push ebx ebp esi (3) mov esi,[esp+10h](4) test esi,esi(2) push edi(1)
-    { kAddMiniList, 10 },
-    // SubtractMiniList: same shape as AddMiniList
-    { kSubMiniList, 10 },
-    // draw_list: push ecx(1) push esi(1) mov esi,[esp+8](4) test esi,esi(2)
-    { kParticleList, 8 },
-    // add_to_timing: mov eax,[esp+4](4) shl eax,5(3) add eax,ecx(2)
-    { kAddTiming, 9 },
-    // pick_best_target (base impl): sub esp,524h(6) mov eax,[esp+530h](7)
-    { kPickBestTarget, 13 },
-    // update_display_selected_objects: push ebp(1) push esi(1) mov esi,ecx(2) call [timeGetTime](6)
-    { kUpdateDispSel, 10 },
-    // get_tile_mask_num: sub esp,8(3) mov eax,[esp+0Ch](4) mov edx,[esp+10h](4) push ebx(1)
-    { kTileMaskNum, 11 },
-    // TShape::TShape2: push ebx(1) push ebp(1) mov ebp,[esp+8](4) mov ebx,ecx(2) push esi(1) push edi(1)
-    { kTileCreate, 10 },
-    // draw_object_outline: sub esp,4Ch(3) push ebx ebp esi edi (4) mov edi,ecx(2)
-    { kObjectOutline, 9 },
-    // pick: sub esp,10h(3) mov eax,[esp+14h](4) push esi(1)
-    { kPickWalk, 8 },
-    // TMousePointer::Poll: push ecx ebx esi edi (4) mov esi,ecx(2) mov [esp+0Ch],0(8)
-    { kMousePoll, 14 },
-    // AddGDINode: push ebx(1) push ebp(1) mov ebp,[esp+8+DrawLevel](4) push esi(1) mov esi,ecx(2) push edi(1)
-    { kGdiNodes, 10 },
-    // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(7) - the ESP form is 89/ModRM, not the EAX-only A3
-    { kGameIdle, 21 },
-    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
-    // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
-    { kScreenPaint, 9 },
-    // !! kHookEntries is paired INDEX-FOR-INDEX with the trampolines[] and
-    // hooks[] arrays in installHooks() - a mismatched order installs the
-    // WRONG WRAPPER on a site (this exact bug shipped once: wmPaint/
-    // drawSystemPaint inserted here cross-wired three paint sites and
-    // corrupted the caller stack by 4 bytes per paint). New entries go
-    // AFTER kScreenPaint, matching the arrays' append order.
-    // handle_paint (WM_PAINT handler): sub esp,14h(3) push ebx ebp esi edi(4)
-    //                 mov edi,ds:timeGetTime(6) mov esi,ecx(2)
-    { kGameWmPaint, 15 },
-    // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
-    { kDrawSystemPaint, 8 },
-};
-constexpr int kHookEntryCount = sizeof(kHookEntries) / sizeof(kHookEntries[0]);
+//
+// The ONE pairing table lives inside installHooks() as HookRow rows —
+// target + stolen prologue bytes + trampoline out-param + replacement
+// function in a single place, so a hook is declared exactly once and the
+// pairing is structural (an earlier version kept three separate arrays
+// that were paired by index; inserting rows out of order cross-wired the
+// paint hooks and corrupted the caller stack by 4 bytes per paint).
 
 void* g_trampolineBase = nullptr;
 std::size_t g_trampolineUsed = 0;
@@ -808,7 +725,7 @@ using Fn_ScreenPaint = int (__thiscall*)(TRIBE_Screen_Game*);
 using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
 using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
 
-// trampoline entries, filled by installHooks in kHookEntries order
+// trampoline entries, filled by installHooks in table order
 void* g_tr_viewDraw;
 void* g_tr_viewUpdate;
 void* g_tr_drawView;
@@ -1618,47 +1535,96 @@ bool installHooks() {
         return false;
     }
 
-    void** trampolines[] = {
-        &g_tr_viewDraw, &g_tr_viewUpdate, &g_tr_drawView, &g_tr_vft,
-        &g_tr_drawTile, &g_tr_terrainShape, &g_tr_shapeDraw, &g_tr_shapeMirror,
-        &g_tr_olDraw, &g_tr_cacheTile, &g_tr_nonAlphaBlend, &g_tr_alphaBlend,
-        &g_tr_ptrSpanCopy, &g_tr_updateRenderPtrs, &g_tr_overlayMemCopy,
-        &g_tr_queuedBlit, &g_tr_addDrawNode, &g_tr_mergeAlign, &g_tr_addShapeAlign,
-        &g_tr_addMiniList, &g_tr_subMiniList, &g_tr_particles,
-        &g_tr_addTiming, &g_tr_pickBestTarget, &g_tr_updateDispSel, &g_tr_tileMaskNum,
-        &g_tr_tileCreate, &g_tr_objectOutline, &g_tr_pickWalk,
-        &g_tr_mousePoll, &g_tr_gdiNodes, &g_tr_gameIdle, &g_tr_screenPaint,
-        &g_tr_wmPaint, &g_tr_drawSystemPaint,
+    // The single pairing table (see the note above the trampoline
+    // installer): one row per entry hook. Prologue byte counts were
+    // verified instruction-by-instruction against the IDA listing
+    // (boundaries from address deltas); the runtime decoder re-checks
+    // before patching.
+    struct HookRow {
+        std::uintptr_t target;
+        std::size_t stolen;
+        void** trampoline_out;
+        void* hook;
     };
-    void* hooks[] = {
-        reinterpret_cast<void*>(&RT_ViewDraw), reinterpret_cast<void*>(&RT_ViewUpdate),
-        reinterpret_cast<void*>(&RT_DrawView), reinterpret_cast<void*>(&RT_Vft),
-        reinterpret_cast<void*>(&RT_DrawTile), reinterpret_cast<void*>(&RT_TerrainShape),
-        reinterpret_cast<void*>(&RT_ShapeDraw), reinterpret_cast<void*>(&RT_ShapeMirror),
-        reinterpret_cast<void*>(&RT_OLDraw), reinterpret_cast<void*>(&RT_CacheTile),
-        reinterpret_cast<void*>(&RT_NonAlphaBlend), reinterpret_cast<void*>(&RT_AlphaBlend),
-        reinterpret_cast<void*>(&RT_PtrSpanCopy), reinterpret_cast<void*>(&RT_UpdateRenderPtrs),
-        reinterpret_cast<void*>(&RT_OverlayMemCopy), reinterpret_cast<void*>(&RT_QueuedBlit),
-        reinterpret_cast<void*>(&RT_AddDrawNode), reinterpret_cast<void*>(&RT_MergeAlign),
-        reinterpret_cast<void*>(&RT_AddShapeAlign), reinterpret_cast<void*>(&RT_AddMiniList),
-        reinterpret_cast<void*>(&RT_SubMiniList), reinterpret_cast<void*>(&RT_Particles),
-        reinterpret_cast<void*>(&RT_AddTiming), reinterpret_cast<void*>(&RT_PickBestTarget),
-        reinterpret_cast<void*>(&RT_UpdateDispSel), reinterpret_cast<void*>(&RT_TileMaskNum),
-        reinterpret_cast<void*>(&RT_TileCreate), reinterpret_cast<void*>(&RT_ObjectOutline),
-        reinterpret_cast<void*>(&RT_PickWalk),
-        reinterpret_cast<void*>(&RT_MousePoll), reinterpret_cast<void*>(&RT_GdiNodes),
-        reinterpret_cast<void*>(&RT_GameIdle), reinterpret_cast<void*>(&RT_ScreenPaint),
-        reinterpret_cast<void*>(&RT_WmPaint), reinterpret_cast<void*>(&RT_DrawSystemPaint),
+    const HookRow rows[] = {
+        // draw: sub esp,50h(3) push ebp(1) push edi(1) mov ebp,ecx(2)
+        { kViewDraw, 7, &g_tr_viewDraw, reinterpret_cast<void*>(&RT_ViewDraw) },
+        // update: sub esp,8(3) push esi(1) mov esi,ecx(2)
+        { kViewUpdate, 6, &g_tr_viewUpdate, reinterpret_cast<void*>(&RT_ViewUpdate) },
+        // draw_view: mov eax,[esp+8](4) sub esp,10h(3)
+        { kDrawView, 7, &g_tr_drawView, reinterpret_cast<void*>(&RT_DrawView) },
+        // vft: sub esp,0B0h(6) push ebx push ebp mov ebp,ecx push esi push edi (6)
+        { kVft, 12, &g_tr_vft, reinterpret_cast<void*>(&RT_Vft) },
+        // draw_tile: push ebp(1) mov ebp,esp(2) sub esp,0D8h(6) push ebx esi edi (3)
+        { kDrawTile, 12, &g_tr_drawTile, reinterpret_cast<void*>(&RT_DrawTile) },
+        // draw_terrain_shape: push ebx(1) mov ebx,[esp+10h](4) push ebp(1) push esi(1)
+        { kTerrainShape, 7, &g_tr_terrainShape, reinterpret_cast<void*>(&RT_TerrainShape) },
+        // shape_draw: mov eax,[esp+10h](4) push ebx push ebp xor bl,bl push esi push edi (6)
+        { kShapeDraw, 10, &g_tr_shapeDraw, reinterpret_cast<void*>(&RT_ShapeDraw) },
+        // shape_mirror: same shape as shape_draw
+        { kShapeMirror, 10, &g_tr_shapeMirror, reinterpret_cast<void*>(&RT_ShapeMirror) },
+        // OL_Draw: sub esp,0Ch(3) mov ecx,[esp+10h](4) xor eax,eax(2)
+        { kOLDraw, 9, &g_tr_olDraw, reinterpret_cast<void*>(&RT_OLDraw) },
+        // GetCachedDynamicTile: push -1(2) push seh(5) mov eax,fs:0(6) push eax(1)
+        { kCacheTile, 14, &g_tr_cacheTile, reinterpret_cast<void*>(&RT_CacheTile) },
+        // NonAlphaBlendTiles: sub esp,0Ch(3) mov eax,[esp+8](4) mov edx,ecx(2)
+        { kNonAlphaBlend, 9, &g_tr_nonAlphaBlend, reinterpret_cast<void*>(&RT_NonAlphaBlend) },
+        // AlphaBlendTiles: push ebp(1) mov ebp,esp(2) sub esp,60h(3) push ebx push esi mov esi,ecx push edi (6)
+        { kAlphaBlend, 11, &g_tr_alphaBlend, reinterpret_cast<void*>(&RT_AlphaBlend) },
+        // PtrSpanCopy: push ebp(1) mov ebp,esp(2) sub esp,0Ch(3) push ebx esi edi (3)
+        { kPtrSpanCopy, 9, &g_tr_ptrSpanCopy, reinterpret_cast<void*>(&RT_PtrSpanCopy) },
+        // Update_Render_Pointers: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+20h](3) mov ecx,[esi+348h](6)
+        { kUpdateRenderPtrs, 13, &g_tr_updateRenderPtrs, reinterpret_cast<void*>(&RT_UpdateRenderPtrs) },
+        // OverlayMemCopy: push ebp(1) mov ebp,esp(2) sub esp,18h(3) mov eax,[ebp+xDelta](3)
+        { kOverlayMemCopy, 9, &g_tr_overlayMemCopy, reinterpret_cast<void*>(&RT_OverlayMemCopy) },
+        // ProcessQueuedBlit: sub esp,10h(3) push esi(1) mov esi,ecx(2) push edi(1)
+        { kQueuedBlit, 7, &g_tr_queuedBlit, reinterpret_cast<void*>(&RT_QueuedBlit) },
+        // AddDrawNode: push ecx(1) mov edx,[esp+30h](4) push ebx(1) mov ebx,ecx(2) push ebp(1)
+        { kAddDrawNode, 9, &g_tr_addDrawNode, reinterpret_cast<void*>(&RT_AddDrawNode) },
+        // Merge_n_Align: push ebx ebp esi (3) mov esi,ecx(2) xor ebp,ebp(2) push edi(1)
+        { kMergeAlign, 8, &g_tr_mergeAlign, reinterpret_cast<void*>(&RT_MergeAlign) },
+        // AddShape_Align: mov edx,[esp+8](4) push ebx ebp esi edi (4) mov edi,ecx(2)
+        { kAddShapeAlign, 10, &g_tr_addShapeAlign, reinterpret_cast<void*>(&RT_AddShapeAlign) },
+        // AddMiniList: push ebx ebp esi (3) mov esi,[esp+10h](4) test esi,esi(2) push edi(1)
+        { kAddMiniList, 10, &g_tr_addMiniList, reinterpret_cast<void*>(&RT_AddMiniList) },
+        // SubtractMiniList: same shape as AddMiniList
+        { kSubMiniList, 10, &g_tr_subMiniList, reinterpret_cast<void*>(&RT_SubMiniList) },
+        // draw_list: push ecx(1) push esi(1) mov esi,[esp+8](4) test esi,esi(2)
+        { kParticleList, 8, &g_tr_particles, reinterpret_cast<void*>(&RT_Particles) },
+        // add_to_timing: mov eax,[esp+4](4) shl eax,5(3) add eax,ecx(2)
+        { kAddTiming, 9, &g_tr_addTiming, reinterpret_cast<void*>(&RT_AddTiming) },
+        // pick_best_target (base impl): sub esp,524h(6) mov eax,[esp+530h](7)
+        { kPickBestTarget, 13, &g_tr_pickBestTarget, reinterpret_cast<void*>(&RT_PickBestTarget) },
+        // update_display_selected_objects: push ebp(1) push esi(1) mov esi,ecx(2) call [timeGetTime](6)
+        { kUpdateDispSel, 10, &g_tr_updateDispSel, reinterpret_cast<void*>(&RT_UpdateDispSel) },
+        // get_tile_mask_num: sub esp,8(3) mov eax,[esp+0Ch](4) mov edx,[esp+10h](4) push ebx(1)
+        { kTileMaskNum, 11, &g_tr_tileMaskNum, reinterpret_cast<void*>(&RT_TileMaskNum) },
+        // TShape::TShape2: push ebx(1) push ebp(1) mov ebp,[esp+8](4) mov ebx,ecx(2) push esi(1) push edi(1)
+        { kTileCreate, 10, &g_tr_tileCreate, reinterpret_cast<void*>(&RT_TileCreate) },
+        // draw_object_outline: sub esp,4Ch(3) push ebx ebp esi edi (4) mov edi,ecx(2)
+        { kObjectOutline, 9, &g_tr_objectOutline, reinterpret_cast<void*>(&RT_ObjectOutline) },
+        // pick: sub esp,10h(3) mov eax,[esp+14h](4) push esi(1)
+        { kPickWalk, 8, &g_tr_pickWalk, reinterpret_cast<void*>(&RT_PickWalk) },
+        // TMousePointer::Poll: push ecx ebx esi edi (4) mov esi,ecx(2) mov [esp+0Ch],0(8)
+        { kMousePoll, 14, &g_tr_mousePoll, reinterpret_cast<void*>(&RT_MousePoll) },
+        // AddGDINode: push ebx(1) push ebp(1) mov ebp,[esp+8+DrawLevel](4) push esi(1) mov esi,ecx(2) push edi(1)
+        { kGdiNodes, 10, &g_tr_gdiNodes, reinterpret_cast<void*>(&RT_GdiNodes) },
+        // TRIBE_Game::handle_idle: mov eax,fs:0(6) push 0FFFFFFFFh(2) push offset SEH(5) push eax(1) mov fs:0,esp(7) - the ESP form is 89/ModRM, not the EAX-only A3
+        { kGameIdle, 21, &g_tr_gameIdle, reinterpret_cast<void*>(&RT_GameIdle) },
+        // TRIBE_Screen_Game::handle_paint: sub esp,8(3) push esi(1) mov esi,ecx(2) mov eax,[esi+20h](3)
+        { kScreenPaint, 9, &g_tr_screenPaint, reinterpret_cast<void*>(&RT_ScreenPaint) },
+        // handle_paint (WM_PAINT handler): sub esp,14h(3) push ebx ebp esi edi(4)
+        //                 mov edi,ds:timeGetTime(6) mov esi,ecx(2)
+        { kGameWmPaint, 15, &g_tr_wmPaint, reinterpret_cast<void*>(&RT_WmPaint) },
+        // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
+        { kDrawSystemPaint, 8, &g_tr_drawSystemPaint, reinterpret_cast<void*>(&RT_DrawSystemPaint) },
     };
-    static_assert(sizeof(trampolines) / sizeof(trampolines[0]) == kHookEntryCount,
-                  "trampoline table must match kHookEntries");
-    static_assert(sizeof(hooks) / sizeof(hooks[0]) == kHookEntryCount,
-                  "hook table must match kHookEntries");
+    constexpr int kHookEntryCount = sizeof(rows) / sizeof(rows[0]);
 
     int installed = 0;
-    for (int i = 0; i < kHookEntryCount; ++i) {
-        *trampolines[i] = installTrampoline(kHookEntries[i].target, hooks[i], kHookEntries[i].stolen);
-        if (*trampolines[i]) ++installed;
+    for (const HookRow& r : rows) {
+        *r.trampoline_out = installTrampoline(r.target, r.hook, r.stolen);
+        if (*r.trampoline_out) ++installed;
     }
 
     // stage-boundary call sites inside view_function_terrain
