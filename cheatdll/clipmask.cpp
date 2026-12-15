@@ -189,11 +189,21 @@ namespace {
     // -----------------------------------------------------------------------
     // Config + counters.
 
-    bool g_mtOn = true;                  // MT path gate (kill switch). Shipped ON
-                                         // after the [CM-VERIFY] mask A/B gates
-                                         // passed (2 arms x 60 frames, 0 diffs);
-                                         // /clipmask off or EFPATCH_CLIPMASK_MT=0
-                                         // is the kill switch
+    bool g_mtOn = false;                 // MT path gate. The [CM-VERIFY] mask A/B
+                                         // passed (2 arms x 60 frames, 0 diffs),
+                                         // but the first [CM-AUTO] perf session
+                                         // measured a NET LOSS at 1x-mid scenes:
+                                         // region ON 0.379+-0.008 vs OFF
+                                         // 0.199+-0.005 ms/frame (fps -4.6+-1.9),
+                                         // apply bucket 0.347 vs serial ~0.162
+                                         // (2.1x) - band imbalance (equal-ROW
+                                         // partition over a skewed span
+                                         // distribution) + fork/join overhead.
+                                         // Re-enable after the equal-span
+                                         // partition + apply-bucket split fix
+                                         // and a 0.5x heavy-scene test.
+                                         // /clipmask on or EFPATCH_CLIPMASK_MT=1
+                                         // re-arms it.
     int  g_autoWindows = 0;              // [CM-AUTO] 0 = off; N >= 2 = rotation
     bool g_autoMtOn = true;              // rotation starts ON
     int  g_autoCount = 0;

@@ -1995,6 +1995,37 @@ Results (Dec 2026 sweep, post fog-family transcription):
   rotation (no stamps exist yet; the session ran the gate fixed-on) and
   the worker sweep with -Stage "cm" at 0.5x heavy scene (the target is
   the apply share: 297-313 us/frame under MT at this scene).
+  **[CM-AUTO] PERF SESSION (2026-12-15, 1516 stamped windows / ~170K
+  frames, P1 fixed MTF): NEGATIVE RESULT - the MT path is a measured net
+  loss at this scene; default flipped back OFF.** Scene ramps 1.3 -> 3.5
+  ms frames through the log (battle buildup). Statistics: analytic SE for
+  means, bootstrap SE (1500 resamples) for medians, paired gate-flip
+  estimator (151 flips whole log) as the scene-controlled check.
+  WHOLE LOG: stage5 reg ON 0.379+-0.008 vs OFF 0.199+-0.005 ms/frame
+  (diff +0.180+-0.009, z=19.3); frame draw ON 2.817+-0.042 vs OFF
+  2.477+-0.036 (+0.340+-0.056, z=6.1); fps ON 109.7+-1.4 vs OFF
+  114.3+-1.3 (-4.6+-1.9, z=-2.4). LATE section (last 30% of the log,
+  frame 2.9-3.5 ms, 455 w): reg ON 0.478+-0.014 vs OFF 0.238+-0.009
+  (+0.240+-0.017, z=14.3); frame +0.542+-0.091 (z=5.9); fps -5.3+-1.3
+  (z=-4.1) - the loss GROWS with scene density, it does not amortize.
+  EARLY (frame 1.3-2.4 ms): frame +0.068+-0.057 (z=1.2, ns) - a wash.
+  PAIRED FLIPS agree (WHOLE, 151 flips): stage5 reg net -0.142+-0.011
+  (z=-12.4), frame draw -0.210+-0.053 (z=-3.9), fps -2.4+-1.2 (z=2.0).
+  The loss is concentrated in the apply: cm apply 0.347+-0.008 ms/frame
+  vs the serial apply ~0.162 (span shape row) = 2.1x - while cm phase1
+  (compares) 0.027 matches the serial compares (~0.037). Since the masks
+  are proven identical and the per-row span sequences are order-identical
+  (bands partition lines in order + stable counting sort), the loss is
+  pure overhead/imbalance: (1) phase-3 bands partition equal ROW counts
+  but spans/row are heavily skewed (unit clusters) - the join waits for
+  the densest band; (2) two fork/joins per frame (wake + join latency);
+  (3) cm apply conflates phase 2 (expand+sort) with phase 3 - a bucket
+  split is needed to attribute. NEXT: (1) split cm apply into expand vs
+  bands buckets; (2) partition bands by equal SPAN COUNT (prefix over
+  g_rowoff - still contiguous rows, disjointness preserved); (3) re-test
+  here AND at the 0.5x heavy scene (reg 3.31 ms - the regime where fixed
+  overheads amortize; that is the 5.6 target). Mask correctness stands
+  (verify gates green); only the performance case is unproven.
   **LIVE FIX (zoom crash, two iterations):** the first manual run crashed
   in compose_band_fn when zooming - `n` unaligned garbage. Iteration 1
   bounded the walk by the mask's [Min_Line..Max_Line] (AddSpan/
