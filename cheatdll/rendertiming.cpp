@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <process.h>
 
 #include "rendertiming.h"
 #include "bandpool.h"
@@ -792,6 +793,53 @@ volatile LONG g_presentInFlight = 0;
 volatile LONG g_mouseInFlight = 0;       // window count
 volatile LONG g_mouseInFlightTotal = 0;  // lifetime
 
+// [PRESENT-ASYNC] the dedicated present thread: fire-and-forget blit with a
+// manual fence (join at RT_WmPaint entry). Bandpool is fork-join and
+// wrong-shaped for a single fire-and-forget op, so the present gets its own
+// parked thread. Lives for the process lifetime; parked on g_presentKick.
+HANDLE g_presentKick = nullptr;      // auto-reset: one blit per signal
+HANDLE g_presentDone = nullptr;      // auto-reset: blit complete
+HANDLE g_presentThread = nullptr;
+TDrawSystem* g_presentSystem = nullptr;   // captured at kick (rect is always null on this path)
+tagRECT* g_presentRect = nullptr;         // ditto - always null on the kicked path
+volatile LONG g_presentQueued = 0;        // 1 = blit queued/running, not complete
+bool g_presentAsync = false;              // EFPATCH_PRESENT_ASYNC / chat /present on
+bool g_inWmPaint = false;                 // true inside the WM_PAINT handler body
+volatile LONG g_presentLastUs = 0;        // worker's last blit wall (us)
+volatile LONG g_presentDeferred = 0;      // mouse blits deferred this window
+volatile LONG g_presentDeferredTotal = 0; // lifetime
+
+// Fence: called at RT_WmPaint entry (and by any non-async Paint caller).
+// The worker clears g_presentQueued BEFORE SetEvent(g_presentDone), so
+// after WAIT_OBJECT_0 the blit is fully complete and queued reads 0.
+void join_present() {
+    if (g_presentQueued)
+        WaitForSingleObject(g_presentDone, INFINITE);
+}
+
+static unsigned __stdcall present_thread(void*) {
+    for (;;) {
+        if (WaitForSingleObject(g_presentKick, INFINITE) != WAIT_OBJECT_0)
+            return 0;
+        const std::uint64_t start = QpcNow();
+        reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
+            g_presentSystem, g_presentRect);
+        g_presentLastUs = static_cast<LONG>((QpcNow() - start) / 1000);
+        InterlockedExchange(&g_presentQueued, 0);
+        SetEvent(g_presentDone);
+    }
+}
+
+void ensure_present_thread() {
+    if (g_presentThread) return;
+    g_presentKick = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
+    g_presentDone = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
+    if (!g_presentKick || !g_presentDone) return;
+    unsigned tid = 0;
+    g_presentThread = reinterpret_cast<HANDLE>(_beginthreadex(
+        nullptr, 0, present_thread, nullptr, 0, &tid));
+}
+
 // ---------------------------------------------------------------------------
 // Entry wrappers. __fastcall(this, void*) mirrors the engine's __thiscall at
 // the patched entry (same stack layout; zoom.cpp uses the same pattern).
@@ -1168,43 +1216,67 @@ int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
 // spin + sound + mouse - the frame-phases "residual" classification.
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
-    // [PRESENT-FENCE] the fence: any async present from the previous frame
-    // must be complete before this handler writes the surface again.
+    // [PRESENT-FENCE] the fence: join the in-flight async present BEFORE
+    // this handler (or anything it dispatches) writes the surface again.
+    join_present();
     g_presentInFlight = 0;
+    g_inWmPaint = 1;
     const std::uint64_t start = QpcNow();
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
+    g_inWmPaint = 0;
     bucket_add(B_WmPaint, QpcNow() - start);
     return result;
 }
 
 // [FRAME-PHASE] the present itself (engine timings[3]): DDraw Blt
 // backbuffer -> primary, DDBLT_WAIT. Reads only the finished backbuffer -
-// the one stage with no sim-state dependency (async-offload candidate).
+// the one stage with no sim-state dependency.
+//
+// [PRESENT-ASYNC] when enabled (EFPATCH_PRESENT_ASYNC / chat /present on),
+// the game-screen full-surface present dispatched from inside the WM_PAINT
+// handler (rect == 0) is KICKED onto the dedicated present thread instead
+// of running inline: the handler returns immediately, the blit overlaps
+// the following update + pump (~5.6 ms measured), and the next handler
+// entry JOINS before any surface write (fence above). Every other caller
+// (partial rects, menus, setup) stays synchronous and also fences first.
+// The mouse gate (below) defers cursor blits while a blit is queued -
+// cursor staleness <= one present (~3 ms), imperceptible.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
+    if (g_presentAsync && g_inWmPaint && rect == nullptr && g_presentThread) {
+        join_present();   // paranoia fence-before-kick (normally joined at RT_WmPaint)
+        g_presentSystem = system;
+        InterlockedExchange(&g_presentQueued, 1);
+        SetEvent(g_presentKick);
+        return;   // kick returns immediately; the fence is at the next RT_WmPaint
+    }
     const std::uint64_t start = QpcNow();
-    // [PRESENT-FENCE] open the in-flight window: in the async design the
-    // blit would run on a worker from HERE until the fence (next handler
-    // entry, RT_WmPaint), so the flag deliberately stays TRUE across the
-    // handler tail + update + pump - the overlap the fence must protect.
-    g_presentInFlight = 1;
+    join_present();   // a non-async Paint caller also fences the in-flight blit
     reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
     bucket_add(B_Present, QpcNow() - start);
 }
 
-// [PRESENT-FENCE] the unordered-writer probes: these three are the custom
-// cursor's surface writes (DDraw Blt restore + cursor, plus
-// TDrawArea::Lock(render_area) in mode 1), invoked from mouse movement at
-// arbitrary times - i.e., inside the in-flight window of an async present.
+// [PRESENT-FENCE] the unordered-writer probes + [PRESENT-ASYNC] the gate:
+// these three are the custom cursor's surface writes (DDraw Blt restore +
+// cursor, plus TDrawArea::Lock(render_area) in mode 1), invoked from mouse
+// movement at arbitrary times - i.e., inside the in-flight window of an
+// async present. While a blit is queued (async on), the write is DEFERRED:
+// skipped here, redrawn at the next paint (handle_paint always redraws the
+// cursor; staleness <= one present ~3 ms, imperceptible). The window
+// counters below still track what the gate defers / what the sync path
+// would have raced.
 void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*) {
+    if (g_presentAsync && g_presentQueued) { InterlockedIncrement(&g_presentDeferred); InterlockedIncrement(&g_presentDeferredTotal); return; }
     if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrDraw)(mp);
 }
 void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
+    if (g_presentAsync && g_presentQueued) { InterlockedIncrement(&g_presentDeferred); InterlockedIncrement(&g_presentDeferredTotal); return; }
     if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
 }
 void __fastcall RT_MousePtrPoll(TMousePointer* mp, void*) {
+    if (g_presentAsync && g_presentQueued) { InterlockedIncrement(&g_presentDeferred); InterlockedIncrement(&g_presentDeferredTotal); return; }
     if (g_presentInFlight) { InterlockedIncrement(&g_mouseInFlight); InterlockedIncrement(&g_mouseInFlightTotal); }
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrPoll)(mp);
 }
@@ -1445,11 +1517,15 @@ void Report() {
         // here - this IS the measurement that proves the gate's necessity).
         char lineF[160]{};
         std::snprintf(lineF, sizeof(lineF),
-                      "[RT]   present fence: mouse-in-flight %ld (lifetime %ld)\r\n",
-                      static_cast<long>(g_mouseInFlight),
-                      static_cast<long>(g_mouseInFlightTotal));
+                      "[RT]   present fence: deferred %ld (lifetime %ld), async %s, "
+                      "blit last %.3f ms\r\n",
+                      static_cast<long>(g_presentDeferred),
+                      static_cast<long>(g_presentDeferredTotal),
+                      g_presentAsync ? "on" : "off",
+                      g_presentLastUs * 0.001);
         Log(lineF);
         g_mouseInFlight = 0;
+        g_presentDeferred = 0;
     }
 
     // Tile cache churn: creations/frame against recompositions/frame —
@@ -1755,10 +1831,51 @@ void rendertiming_cm_add(int bucket, std::uint64_t cycles, unsigned calls) {
     if (cycles > b.max_cycles) b.max_cycles = cycles;
 }
 
+// ---------------------------------------------------------------------------
+// [PRESENT-ASYNC] public toggle + stats (chat /present, rendertiming.h).
+// The fence join runs on the calling thread, so disabling drains the
+// in-flight blit before the flag flips.
+
+void rendertiming_set_present_async(bool on) {
+    if (on) ensure_present_thread();
+    join_present();          // drain before the flip (either direction)
+    g_presentAsync = on;
+    char line[128]{};
+    std::snprintf(line, sizeof(line),
+                  "[RT] present async: %s (game-screen full-surface present runs on "
+                  "the dedicated thread; fence at WM_PAINT entry; mouse blits "
+                  "deferred while queued)\r\n", on ? "on" : "off");
+    Log(line);
+}
+
+bool rendertiming_present_async() { return g_presentAsync; }
+
+int rendertiming_write_present_stats(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    return std::snprintf(out, static_cast<size_t>(cap),
+                         "present: async %s, queued %ld, last blit %.3f ms, "
+                         "deferred %ld (lifetime %ld)",
+                         g_presentAsync ? "on" : "off",
+                         static_cast<long>(g_presentQueued),
+                         g_presentLastUs * 0.001,
+                         static_cast<long>(g_presentDeferred),
+                         static_cast<long>(g_presentDeferredTotal));
+}
+
 #pragma optimize( "s", on )
 void initializeRenderTiming(HMODULE module) {
     SetLogPath(module);
+    char env[16] = {};
+    size_t len = 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_PRESENT_ASYNC") && len > 0
+        && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
+        ensure_present_thread();
+        g_presentAsync = true;
+    }
     if (installHooks())
-        Log("[RT] render timing ready — report every 1000 ms of drawn frames\r\n");
+        Log("[RT] render timing ready - report every 1000 ms of drawn frames\r\n");
+    if (g_presentAsync)
+        Log("[RT] present async: on (game-screen present kicked to the dedicated "
+            "thread; fence at WM_PAINT entry; mouse blits deferred while queued)\r\n");
 }
 #pragma optimize( "", on )

@@ -5,6 +5,7 @@
 #include "spritereplay.h"
 #include "compose.h"
 #include "clipmask.h"
+#include "rendertiming.h"
 #include "bandpool.h"
 //#include "functionlist.h"
 
@@ -903,6 +904,37 @@ bool check_chat_command(const char* str)
         else
         {
             chat("usage: /clipmask on|off|auto N|verify [on|off]|stats");
+        }
+        return true;
+    }
+    else if (strstr(str, "/present") == str)
+    {
+        // [PRESENT-ASYNC] the game-screen present: /present [on|off|stats]
+        char arg[16] = {};
+        const char* sp = str + strlen("/present");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
+        {
+            rendertiming_set_present_async(true);
+            chat("present async: on (game-screen present kicked to the dedicated "
+                 "thread; fence at WM_PAINT entry; cursor blits deferred while queued)");
+        }
+        else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
+        {
+            rendertiming_set_present_async(false);
+            chat("present async: off (inline DDraw Blt, engine-timing behavior)");
+        }
+        else if (!_stricmp(arg, "stats"))
+        {
+            char buf[192];
+            rendertiming_write_present_stats(buf, sizeof(buf));
+            chat("%s", buf);
+        }
+        else
+        {
+            chat("usage: /present on|off|stats");
         }
         return true;
     }

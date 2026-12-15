@@ -2288,6 +2288,19 @@ the blitter queue (the engine's own GetBltStatus spin anticipates this),
 and the zoom path already bypasses this present via the D3D11 renderer's
 own threaded present. Next step if pursued: implement the fence +
 worker-present behind a kill switch, A/B with the frame loop uncapped.
+**IMPLEMENTED (2026-12-16):** the fence + dedicated present thread live in
+rendertiming.cpp behind a runtime toggle - chat /present on|off|stats
+(env EFPATCH_PRESENT_ASYNC, default OFF). Mechanics: the game-screen
+full-surface present dispatched from inside the WM_PAINT handler
+(rect == 0) is kicked onto the dedicated thread (events + queued flag);
+RT_WmPaint entry JOINS before any surface write (the fence); every other
+TDrawSystem::Paint caller (partial rects, menus, setup) stays synchronous
+and fences first; the mouse trio DEFERS its cursor blits while queued
+(staleness <= one present ~3 ms). B_Present measures the kick in async
+mode; the worker's blit wall lands in the "present fence" line
+(present blit last X ms). A/B protocol: /present on, play a fixed scene,
+compare the frame draw + fps rows vs /present off (p1_phase_report
+reads the standard rows; the present row moves to the worker).
 
 **RESIDUAL MEASURED (2026-12-14, 164 windows / 1x / ~153 fps, first
 session with the frame-phases hooks):** `idle 986 = paint 335 (34%) +
