@@ -2316,7 +2316,10 @@ CALL-SITE EXACT - RT_DrawSystemPaint checks _ReturnAddress() against
 callers take the synchronous path and fence first. A new hook on a
 site with a <5-byte prologue is now also refused by installTrampoline
 (stolen < 5 guard - the E9 must fit the stolen region).
-
+ENVIRONMENT FACT (user-verified, recorded): NOTHING wraps ddraw.dll in
+this setup, and NOTHING except efpatch.dll alters the game's code - a
+foreign-thread Blt goes straight to the game's own DDraw stack; crash
+analysis must not assume wrapper layers.
 **RESIDUAL MEASURED (2026-12-14, 164 windows / 1x / ~153 fps, first
 session with the frame-phases hooks):** `idle 986 = paint 335 (34%) +
 game-update 189 (19.2%) + residual 462 ms (46.8%)` per ~1 s window.
