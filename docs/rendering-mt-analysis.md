@@ -2301,6 +2301,21 @@ mode; the worker's blit wall lands in the "present fence" line
 (present blit last X ms). A/B protocol: /present on, play a fixed scene,
 compare the frame draw + fps rows vs /present off (p1_phase_report
 reads the standard rows; the present row moves to the worker).
+**FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
+TDrawSystem::Paint has ELEVEN call sites (listing-verified):
+setup_graphics_system, check_paint (&update_rect partial present),
+handle_paint tail (0x429AD4, rect = 0 - the intended kick site),
+handle_close, TMousePointer::off, TPanel::paint (&clip_rect),
+TEasy_Panel::set_focus, TScreenPanel::set_focus x2, Credits handle_idle
+x2. The first kick condition (g_inWmPaint && rect == 0) was LOOSE -
+panel set_focus presents fire at arbitrary times (e.g., the very chat
+interaction of arming the toggle) and got kicked onto the worker,
+racing whatever the main thread did next. Fixed: the kick is now
+CALL-SITE EXACT - RT_DrawSystemPaint checks _ReturnAddress() against
+0x429AD4 + 5 (the timings[3] call inside the handler) - the other ten
+callers take the synchronous path and fence first. A new hook on a
+site with a <5-byte prologue is now also refused by installTrampoline
+(stolen < 5 guard - the E9 must fit the stolen region).
 
 **RESIDUAL MEASURED (2026-12-14, 164 windows / 1x / ~153 fps, first
 session with the frame-phases hooks):** `idle 986 = paint 335 (34%) +

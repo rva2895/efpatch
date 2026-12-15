@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <intrin.h>
 #include <process.h>
 
 #include "rendertiming.h"
@@ -153,6 +154,17 @@ constexpr std::uintptr_t kScreenPaint = 0x004F7E60;         // TRIBE_Screen_Game
 // classify the frame-phases residual as wait (present/blt) vs work.
 constexpr std::uintptr_t kGameWmPaint = 0x00429830;         // RGE_Base_Game::handle_paint - the WM_PAINT handler wall
 constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;     // TDrawSystem::Paint - the present (Flip/Blt + ValidateRect by caller)
+constexpr std::uintptr_t kPaintKickSite = 0x00429AD4;       // its `call TDrawSystem::Paint` inside the WM_PAINT handler (timings[3] site)
+// TDrawSystem::Paint has ELEVEN call sites (listing-verified):
+//   0x426903 setup_graphics_system | 0x428426 check_paint (partial present,
+//   &update_rect) | 0x429AD4 handle_paint tail (rect = 0 - THE kick site,
+//   timings[3]) | 0x429F8F handle_close | 0x49FAF7 TMousePointer::off |
+//   0x4B637F TPanel::paint (&clip_rect) | 0x4BB1AB TEasy_Panel::set_focus |
+//   0x4D0179/0x4D01DF TScreenPanel::set_focus | 0x4F209A/0x4F210F
+//   TRIBE_Credits_Screen::handle_idle. The async kick MUST be call-site
+//   exact (return address == 0x429AD4+5): the loose g_inWmPaint+rect==0
+//   condition also caught panel set_focus/off presents at arbitrary points
+//   and raced the main thread.
 // [PRESENT-FENCE] verification harness for the async-present design. The
 // design: kick present(N) on a worker at B_Present, fence (join) at the
 // next WM_PAINT handler entry (B_WmPaint) - NOT at world-render start,
@@ -829,7 +841,16 @@ void join_present() {
         WaitForSingleObject(g_presentDone, INFINITE);
 }
 
+volatile bool fff = false;
+
 static unsigned __stdcall present_thread(void*) {
+    if (!fff)
+    {
+        fff = true;
+        __debugbreak();
+    }
+
+
     for (;;) {
         if (WaitForSingleObject(g_presentKick, INFINITE) != WAIT_OBJECT_0)
             return 0;
@@ -1255,7 +1276,14 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 // The mouse gate (below) defers cursor blits while a blit is queued -
 // cursor staleness <= one present (~3 ms), imperceptible.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
-    if (g_presentAsync && g_inWmPaint && rect == nullptr && g_presentThread) {
+    // [PRESENT-ASYNC] call-site-exact kick: ONLY the timings[3] present at
+    // the tail of the WM_PAINT handler (ret addr = 0x429AD4 + 5). The other
+    // ten callers (check_paint partial presents, TPanel::paint, mouse off,
+    // panel set_focus, credits) stay synchronous and fence first.
+    void* ret = _ReturnAddress();
+    const bool from_paint_tail =
+        reinterpret_cast<std::uintptr_t>(ret) == kPaintKickSite + 5;
+    if (g_presentAsync && from_paint_tail && rect == nullptr && g_presentThread) {
         join_present();   // paranoia fence-before-kick (normally joined at RT_WmPaint)
         g_presentSystem = system;
         InterlockedExchange(&g_presentQueued, 1);
