@@ -370,6 +370,12 @@ enum {
                          // as timings[3]. The one stage that reads only the
                          // finished backbuffer - the natural async-offload
                          // candidate (fence at next-frame render start).
+    B_PresentFence,      // [PRESENT-ASYNC] the MAIN-THREAD STALL inside
+                         // join_present() waiting for the worker's blit to
+                         // complete (the WM_PAINT-entry fence + the mouse
+                         // trio's pre-blit joins). 0 calls when async is
+                         // off; the wall is the direct cost the async
+                         // design trades against the off-thread blit.
     B_Stage5MaskAdd,     // mask-add share of the stage5 region: the six
                          // call sites inside the bracket (2x AddSpan rect
                          // fills, 2x AddShape_Align, 2x Add_GDI_Clip_Mask).
@@ -830,13 +836,48 @@ volatile LONG g_presentQueued = 0;   // 1 = at least one blit pending/running
 bool g_presentAsync = false;              // EFPATCH_PRESENT_ASYNC / chat /present on
 volatile LONG g_presentLastUs = 0;        // worker's last blit wall (us)
 
+// [PRESENT-AUTO] the on/off A/B rotation: flips the async gate every N
+// rendertiming windows, frame-aligned at the window boundary (same
+// protocol as [COMPOSE-AUTO]). While armed the rotation overrides the
+// manual gate; disarming restores /present on|off. The flip runs on the
+// main thread (TickReport fires from RT_ViewDraw), so plain writes.
+int g_presentAutoWindows = 0;             // 0 = off; N >= 2 = flip every N windows
+bool g_presentAutoOn = true;              // rotation starts ON
+int g_presentAutoCount = 0;
+
+bool present_gate() {
+    return g_presentAutoWindows > 0 ? g_presentAutoOn : g_presentAsync;
+}
+
+// [PRESENT-AUTO] stamp the COMPLETED window with the gate it ran under,
+// then flip at the boundary (frame-aligned - TickReport fires between
+// frames). Same contract as [COMPOSE-AUTO]/[CM-AUTO].
+const char* present_auto_tick() {
+    if (g_presentAutoWindows <= 0)
+        return g_presentAsync ? "on" : "off";
+    const char* stamp = g_presentAutoOn ? "on" : "off";
+    if (++g_presentAutoCount >= g_presentAutoWindows) {
+        g_presentAutoCount = 0;
+        g_presentAutoOn = !g_presentAutoOn;
+        char line[96]{};
+        std::snprintf(line, sizeof(line), "[RT] present auto: -> %s\r\n",
+                      g_presentAutoOn ? "on" : "off");
+        Log(line);
+    }
+    return stamp;
+}
+
 // Fence: called at RT_WmPaint entry (and by any backbuffer writer that must
 // not race the blit - the mouse trio joins here too). The worker clears
 // queued BEFORE SetEvent(done), so draining the while-loop guarantees every
-// pending blit has completed before the writer proceeds.
+// pending blit has completed before the writer proceeds. The stall wall
+// lands in B_PresentFence (0 calls when async is off).
 void join_present() {
+    if (!g_presentQueued) return;
+    const std::uint64_t start = QpcNow();
     while (g_presentQueued)
         WaitForSingleObject(g_presentDone, INFINITE);
+    bucket_add(B_PresentFence, QpcNow() - start);
 }
 
 static unsigned __stdcall present_thread(void*) {
@@ -1264,7 +1305,7 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     // async off = vanilla: the present runs inline on the calling thread
     // (the main thread in all eleven call sites).
-    if (!g_presentAsync) {
+    if (!present_gate()) {
         const std::uint64_t start = QpcNow();
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
         bucket_add(B_Present, QpcNow() - start);
@@ -1425,6 +1466,7 @@ const StageLine kStageLines[] = {
     { B_ScreenPaint,     "  screen paint    " },
     { B_WmPaint,         "  wm paint wall  " },
     { B_Present,         "  present        " },
+    { B_PresentFence,    "  present wait   " },
     { B_TileCreate,      "        tile new  " },
 };
 
@@ -1541,7 +1583,7 @@ void Report() {
         std::snprintf(lineF, sizeof(lineF),
                       "[RT]   present fence: async %s, blit last %.3f ms, "
                       "queued %ld\r\n",
-                      g_presentAsync ? "on" : "off",
+                      present_gate() ? "on" : "off",
                       g_presentLastUs * 0.001,
                       static_cast<long>(g_presentQueued));
         Log(lineF);
@@ -1659,6 +1701,15 @@ void TickReport() {
         std::snprintf(cmStamp, sizeof(cmStamp), "[RT]   cm phase: %s\r\n",
                       clipmask::auto_window_tick());
         Log(cmStamp);
+    }
+    // [PRESENT-AUTO] stamp (only while armed): the async-present gate this
+    // window ran under - p1_phase_report.ps1 -Group present aggregates the
+    // on/off A/B. The flip happens at the window boundary, frame-aligned.
+    if (g_presentAutoWindows > 0) {
+        char presentStamp[64];
+        std::snprintf(presentStamp, sizeof(presentStamp), "[RT]   present phase: %s\r\n",
+                      present_auto_tick());
+        Log(presentStamp);
     }
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
@@ -1869,6 +1920,19 @@ void rendertiming_set_present_async(bool on) {
 }
 
 bool rendertiming_present_async() { return g_presentAsync; }
+
+void rendertiming_set_present_auto(int windows_per_phase) {
+    g_presentAutoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
+    g_presentAutoCount = 0;
+    if (g_presentAutoWindows >= 2)
+        g_presentAutoOn = true;   // rotation starts ON
+    char line[128]{};
+    std::snprintf(line, sizeof(line), "[RT] present auto: %s (%d windows/phase)\r\n",
+                  g_presentAutoWindows >= 2 ? "armed" : "off", g_presentAutoWindows);
+    Log(line);
+}
+
+int rendertiming_present_auto_windows() { return g_presentAutoWindows; }
 
 int rendertiming_write_present_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
