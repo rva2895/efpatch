@@ -1262,6 +1262,14 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 // Backbuffer writers fence by draining queued at their start: the WM_PAINT
 // handler here, and the mouse trio before their own Blts.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
+    // async off = vanilla: the present runs inline on the calling thread
+    // (the main thread in all eleven call sites).
+    if (!g_presentAsync) {
+        reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+        return;
+    }
+    // [PRESENT-ASYNC] nudge: copy the rect by value (callers pass stack
+    // addresses that dangle), mark queued, signal the worker, return.
     ensure_present_thread();
     if (!g_presentThread)
         return reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
