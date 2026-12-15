@@ -189,8 +189,11 @@ namespace {
     // -----------------------------------------------------------------------
     // Config + counters.
 
-    bool g_mtOn = false;                 // MT path gate (kill switch; default off
-                                         // until the mask A/B gates pass)
+    bool g_mtOn = true;                  // MT path gate (kill switch). Shipped ON
+                                         // after the [CM-VERIFY] mask A/B gates
+                                         // passed (2 arms x 60 frames, 0 diffs);
+                                         // /clipmask off or EFPATCH_CLIPMASK_MT=0
+                                         // is the kill switch
     int  g_autoWindows = 0;              // [CM-AUTO] 0 = off; N >= 2 = rotation
     bool g_autoMtOn = true;              // rotation starts ON
     int  g_autoCount = 0;

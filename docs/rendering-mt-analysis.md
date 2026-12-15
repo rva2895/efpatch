@@ -1982,6 +1982,19 @@ Results (Dec 2026 sweep, post fog-family transcription):
   same at 0.5x (MT ground truth - band AddSpan + arenas), (c) /p1 ab1
   frame A/B, (d) [CM-AUTO] perf at 0.5x heavy scene + the worker sweep
   with -Stage "cm".
+  **GATE RESULT (2026-12-15): [CM-VERIFY] PASSED - two arms (two game
+  starts), 60 frames each, 0 diff frames.** The second arm ran with
+  /clipmask on: the timing log's MT windows show the region internally
+  consistent under MT - e.g. stage5 reg 334.8 us/frame = cm phase1 22.3 +
+  cm apply 297.0 + cm gdi ~14.8 (+ dispatch residual), s5 maskadd bucket =
+  apply+gdi exactly, ~18K span rows/frame, GDI adds ~78/frame (~4.8K/63) -
+  confirming GDI items are rare and the serial-tail design is right.
+  MT shipped as the DEFAULT (the documented precondition - mask A/B gates
+  pass - is met); /clipmask off or EFPATCH_CLIPMASK_MT=0 is the kill
+  switch. REMAINING GATES: (c) /p1 ab1 frame A/B, (d) perf - [CM-AUTO]
+  rotation (no stamps exist yet; the session ran the gate fixed-on) and
+  the worker sweep with -Stage "cm" at 0.5x heavy scene (the target is
+  the apply share: 297-313 us/frame under MT at this scene).
   **LIVE FIX (zoom crash, two iterations):** the first manual run crashed
   in compose_band_fn when zooming - `n` unaligned garbage. Iteration 1
   bounded the walk by the mask's [Min_Line..Max_Line] (AddSpan/
