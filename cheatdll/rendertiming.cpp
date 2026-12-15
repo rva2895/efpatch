@@ -1265,7 +1265,9 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     // async off = vanilla: the present runs inline on the calling thread
     // (the main thread in all eleven call sites).
     if (!g_presentAsync) {
+        const std::uint64_t start = QpcNow();
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+        bucket_add(B_Present, QpcNow() - start);
         return;
     }
     // [PRESENT-ASYNC] nudge: copy the rect by value (callers pass stack
