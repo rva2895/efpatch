@@ -2444,6 +2444,32 @@ blit enter" = worker stuck in the engine's DDBLT_WAIT blit; tail = "main
 wm paint enter" = hung inside engine handler code; tail = "main fence
 wait enter" = fence-side (should be impossible at 100 ms cap). Volume:
 ~6-7 lines/frame (~70 KB/s, ~250 MB/h) - a debugging-build tradeoff.
+**FIRST TRACE SESSION CRASHED - STACK CLASS #4 FOUND (2026-12-16,
+23:49):** the log tail was the diagnosis: "main mouse draw enter" ->
+"main mouse draw exit" -> death (no "wm paint exit") - the crash is the
+mouse-draw wrapper's RETURN path. Root cause: TMousePointer::draw takes
+dMode as a STACK argument (thiscall callee-clean ret 4; handler calls
+draw(mouse, 0|1)), but the wrapper was fastcall(mp, void*) = ret 0 and
+called the trampoline WITHOUT dMode - draw's ret 4 popped 4 unpushed
+bytes (+4 ESP drift inside the wrapper, and a garbage dMode read from
+our own frame). The old 2-line wrapper survived by accident: its
+epilogue restored ESP from the frame pointer and the caller's leftover
+slot was absorbed by the next callee-clean call; adding the tracef exit
+call after the trampoline changed the wrapper's codegen and made the
+drift fatal. This violates the documented mouse-trio dMode convention
+("draw takes dMode - wrapper is ret 4") - the convention had been lost
+in code. FIXED: the wrapper is now fastcall(mp, void*, int dMode)
+(ret 4 - matches the engine) and the trampoline is called WITH dMode -
+no drift, and draw now sees the real dMode (the garbage-dMode behavior
+bug dies with it). erase(this)/Poll(this) take NO stack args - their
+2-argument wrappers (ret 0) are correct (decompile-verified). Audit of
+every other bracketed site: RT_WmPaint ret 16 == handle_paint ret 16,
+RT_DrawSystemPaint ret 4 == Paint ret 4 (nudge path included) - no other
+violations. NOTE surfaced by the same audit: kMousePtrPoll (0x49FBE0) is
+the SECOND hook row on that address (kMousePoll -> RT_MousePoll installs
+first), so it is refused as pre-hooked (E9 -> our own RT_MousePoll at
+0x68213750): g_tr_mousePtrPoll stays NULL, RT_MousePtrPoll is dead code,
+and the mouse Poll path does NOT fence - only draw/erase do.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),

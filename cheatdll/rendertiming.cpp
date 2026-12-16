@@ -899,7 +899,8 @@ using Fn_GameIdle = int (__thiscall*)(TRIBE_Game*);
 using Fn_ScreenPaint = int (__thiscall*)(TRIBE_Screen_Game*);
 using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
 using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
-using Fn_MousePtr = void (__thiscall*)(TMousePointer*);
+using Fn_MousePtr = void (__thiscall*)(TMousePointer*);              // erase/poll: no stack args
+using Fn_MousePtrDraw = void (__thiscall*)(TMousePointer*, int);     // draw: dMode on the stack
 
 // trampoline entries, filled by installHooks in table order
 void* g_tr_viewDraw;
@@ -1544,10 +1545,19 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
 // racing it: the cursor redraw then executes strictly after the present
 // completes (the join can block up to the remaining blit time, bounded -
 // invisible). No skip, no save_area/erase_mouse desync.
-void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*) {
+// [ABI] TMousePointer::draw takes dMode as a STACK argument (thiscall,
+// callee-clean ret 4 - decompile: draw(this, int dMode); the handler calls
+// draw(mouse, 0|1)). The wrapper MUST mirror that stack contract: fastcall
+// with dMode on the stack (ret 4) and the trampoline called WITH dMode.
+// The 2-argument wrapper (ret 0) let draw's ret 4 pop 4 UNPUSHED bytes:
+// +4 ESP drift inside the wrapper (the tracef exit call then walked the
+// handler's stack - the game died right after "mouse draw exit") and a
+// garbage dMode read from our own frame. erase(this)/Poll(this) take NO
+// stack args - their 2-argument wrappers (ret 0) are correct.
+void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*, int dMode) {
     join_present();
     tracef("[RTT] main mouse draw enter\r\n");
-    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrDraw)(mp);
+    reinterpret_cast<Fn_MousePtrDraw>(g_tr_mousePtrDraw)(mp, dMode);
     tracef("[RTT] main mouse draw exit\r\n");
 }
 void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
