@@ -1714,7 +1714,7 @@ Results (Dec 2026 sweep, post fog-family transcription):
   and the phase-to-phase frame deltas in log order; unstamped pre-auto
   log history is skipped automatically; `-Tail N` limits to the last N
   stamped windows).
-  **[P1-FAST] IMPLEMENTED (2026-12-13 ~21:45, commit 9b84b3d+):** (b1)
+  **[P1-FAST] IMPLEMENTED (2026-12-13 ~21:45, commit 78d058a+):** (b1)
   compact spec snapshots — `SpecCompactCtx` (slpblit) carries ONLY the 12
   fields the spec interpreter reads (verified against every `c.` field read
   in CtxSpecialDraw_SpriteImpl + SpecDrawRows/SpecFindPair/SpecFillRun:
@@ -2497,7 +2497,7 @@ brackets ("[RTT] main mouse poll enter/exit") + times (B_MousePoll row
 unchanged) - 37/37 trampolines install, the fence-coverage claim in the
 writer enumeration is true again, and a hang inside Poll's blits will
 now show as "main mouse poll enter" without exit. THE GONE GLITCH: the
-visual update glitch on window switching died with the d2c0aec dMode
+visual update glitch on window switching died with the 6139857 dMode
 fix - draw had been reading GARBAGE dMode from the wrapper frame since
 the fence trio was installed (dMode forces draw past its
 throttle/position gates and selects the render-area path), so every
