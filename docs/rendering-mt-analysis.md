@@ -2470,6 +2470,40 @@ the SECOND hook row on that address (kMousePoll -> RT_MousePoll installs
 first), so it is refused as pre-hooked (E9 -> our own RT_MousePoll at
 0x68213750): g_tr_mousePtrPoll stays NULL, RT_MousePtrPoll is dead code,
 and the mouse Poll path does NOT fence - only draw/erase do.
+**THE DEAD POLL HOOK INVESTIGATED (2026-12-17):** the dead row was the
+Poll FENCE (join_present before Poll's surface writes); the ALIVE row on
+the same address is the Poll TIMING hook (kMousePoll -> RT_MousePoll,
+the "mouse poll" row). Decompile ground truth on what the dead fence
+was protecting: TMousePointer::Poll writes THE PRIMARY SURFACE DIRECTLY
+- restore Blt -> restoreSurface/PrimarySurface, save Blt READING the
+primary into save_area, cursor via PrimarySurface->BltFast (Mouse_Mode
+0) or Lock(primary_area)+shape_draw (mode 1) - and calls NO erase/draw
+internally, so none of Poll's primary writes were ever fenced under
+async present. The docs' earlier "cursor redraws the render surface"
+model was wrong for Poll: draw/erase write the render-surface side
+(draw's save-Blt reads renderSurface), Poll writes the primary (the
+surface the worker blits INTO). Consequences of the dead fence:
+(1) Poll's primary writes raced the worker's present blit - the save-Blt
+can capture torn frame content and the next restore paints it back, plus
+cursor-vs-present overwrites - visible worst around window switches
+(activation churn + present spikes); (2) Poll's own Blt(DDBLT_WAIT on
+the primary) can block behind a stuck worker blit ON THE MAIN THREAD -
+invisible to the bounded fence (the fence row was dead - never ran) and
+invisible to the trace (the bracketed wrapper was the dead one): a
+plausible culprit for the zero-give-up deadlock, unproven until a traced
+repro; (3) the trace had a blind spot exactly at Poll. FIX (merged into
+the RT_MousePoll hook): ONE row on 0x49FBE0 now fences (join_present) +
+brackets ("[RTT] main mouse poll enter/exit") + times (B_MousePoll row
+unchanged) - 37/37 trampolines install, the fence-coverage claim in the
+writer enumeration is true again, and a hang inside Poll's blits will
+now show as "main mouse poll enter" without exit. THE GONE GLITCH: the
+visual update glitch on window switching died with the d2c0aec dMode
+fix - draw had been reading GARBAGE dMode from the wrapper frame since
+the fence trio was installed (dMode forces draw past its
+throttle/position gates and selects the render-area path), so every
+window-switch forced draw ran with undefined mode; passing the real
+dMode restored the engine's behavior. Poll's primary-write race class
+is separately closed by the merged fence.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),

@@ -203,7 +203,10 @@ constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;     // TDrawSystem::Pain
 // cursor blits JOIN while a blit is in flight).
 constexpr std::uintptr_t kMousePtrDraw = 0x0049F630;        // TMousePointer::draw - cursor Blt + render_area lock (mode 1)
 constexpr std::uintptr_t kMousePtrErase = 0x0049F930;       // TMousePointer::erase
-constexpr std::uintptr_t kMousePtrPoll = 0x0049FBE0;        // TMousePointer::Poll - movement redraw (restore Blt + cursor Blt)
+// [MERGED] the third member of this trio, Poll (0x49FBE0), shares its
+// address with the kMousePoll timing row - the separate kMousePtrPoll
+// fence row was always refused (pre-hooked by our own E9) and is now
+// MERGED into RT_MousePoll: fence + trace brackets + timing in one hook.
 
 // --- terrain tile cache creation: TShape::TShape2 is called exclusively by
 // the dynamic tile cache (initial pool fill in Init_Dynamic_Tile_Cache, the
@@ -940,7 +943,6 @@ void* g_tr_wmPaint;
 void* g_tr_drawSystemPaint;
 void* g_tr_mousePtrDraw;
 void* g_tr_mousePtrErase;
-void* g_tr_mousePtrPoll;
 
 // [PRESENT-FENCE] in-flight window: TRUE from the present kick until the
 // next WM_PAINT handler entry (the fence). WORKER-OWNED since the fence
@@ -1447,9 +1449,23 @@ unsigned __int8 __fastcall RT_PickWalk(RGE_View* view, void*, unsigned int pick_
 }
 
 void __fastcall RT_MousePoll(TMousePointer* mouse, void*) {
+    // [PRESENT-FENCE] + [RT-TRACE] + timing, MERGED in one hook: two rows
+    // used to target the same address 0x49FBE0 (kMousePoll timing first,
+    // kMousePtrPoll fence second) - the second was refused as pre-hooked by
+    // the FIRST's own E9 patch, so the Poll fence never ran and the trace
+    // had a blind spot exactly here (the bracketed wrapper was the dead
+    // one). Fence before Poll's surface writes: decompile-verified, Poll
+    // writes THE PRIMARY directly (restore Blt -> primary, save Blt reading
+    // the primary, cursor via PrimarySurface->BltFast or
+    // Lock(primary_area)+shape_draw) and calls NO erase/draw - without this
+    // join its primary writes race the worker's present blit (the save-Blt
+    // can capture torn frame content; the next restore paints it back).
+    join_present();
+    tracef("[RTT] main mouse poll enter\r\n");
     const std::uint64_t start = QpcNow();
     reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
     bucket_add(B_MousePoll, QpcNow() - start);
+    tracef("[RTT] main mouse poll exit\r\n");
 }
 
 DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type, int sort_line,
@@ -1537,14 +1553,21 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     SetEvent(g_presentKick);
 }
 
-// [PRESENT-FENCE] the unordered-writer probes + [PRESENT-ASYNC] the gate:
-// these three are the custom cursor's surface writes (DDraw Blt restore +
-// cursor, plus TDrawArea::Lock(render_area) in mode 1), invoked from mouse
-// movement at arbitrary times - i.e., inside the in-flight window of an
-// async present. Under async they JOIN the in-flight blit instead of
-// racing it: the cursor redraw then executes strictly after the present
-// completes (the join can block up to the remaining blit time, bounded -
-// invisible). No skip, no save_area/erase_mouse desync.
+// [PRESENT-FENCE] the unordered-writer hooks + [PRESENT-ASYNC] the gate.
+// The custom cursor writes TWO surfaces, decompile-verified: draw/erase
+// write the RENDER-surface side (draw's save-Blt reads renderSurface, the
+// cursor lands via Lock(render_area)+shape_draw or BltFast->renderSurface -
+// the in-frame cursor, ordered by the present), while Poll (on mouse
+// movement, between frames) writes THE PRIMARY directly: restore Blt ->
+// primary, save Blt reading the primary, cursor via
+// PrimarySurface->BltFast or Lock(primary_area)+shape_draw - and calls NO
+// erase/draw internally, so Poll needs its own fence (merged into
+// RT_MousePoll, see below). All of these run at arbitrary times - inside
+// the in-flight window of an async present. Under async they JOIN the
+// in-flight blit instead of racing it: the cursor redraw then executes
+// strictly after the present completes (the join can block up to the
+// remaining blit time, bounded - invisible). No skip, no
+// save_area/erase_mouse desync.
 // [ABI] TMousePointer::draw takes dMode as a STACK argument (thiscall,
 // callee-clean ret 4 - decompile: draw(this, int dMode); the handler calls
 // draw(mouse, 0|1)). The wrapper MUST mirror that stack contract: fastcall
@@ -1565,12 +1588,6 @@ void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
     tracef("[RTT] main mouse erase enter\r\n");
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
     tracef("[RTT] main mouse erase exit\r\n");
-}
-void __fastcall RT_MousePtrPoll(TMousePointer* mp, void*) {
-    join_present();
-    tracef("[RTT] main mouse poll enter\r\n");
-    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrPoll)(mp);
-    tracef("[RTT] main mouse poll exit\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2124,8 +2141,9 @@ bool installHooks() {
         // erase: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+134h](6)
         //        - stolen MUST be >= 5: the entry patch itself is a 5-byte jmp
         { kMousePtrErase, 10, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
-        // poll: push ecx ebx esi edi(4) mov esi,ecx(2)
-        { kMousePtrPoll, 6, &g_tr_mousePtrPoll, reinterpret_cast<void*>(&RT_MousePtrPoll) },
+        // poll is NOT a separate row: kMousePoll (above) owns 0x49FBE0 and
+        // RT_MousePoll merges the fence + trace brackets + timing (a second
+        // row on the same address was always refused as pre-hooked).
     };
     constexpr int kHookEntryCount = sizeof(rows) / sizeof(rows[0]);
 
