@@ -958,35 +958,6 @@ bool check_chat_command(const char* str)
         }
         return true;
     }
-    else if (strstr(str, "/rtlog") == str)
-    {
-        // [REPORT-IO] live A/B of the report-write I/O pattern: legacy =
-        // pre-fix per-line open/write/close (the ~1 Hz report stutter),
-        // batch = the fix (persistent handle + one buffered write/window).
-        // Watch the "[RT]   report io" row in gb-render-timing.log.
-        char arg[16] = {};
-        const char* sp = str + strlen("/rtlog");
-        while (*sp == ' ') ++sp;
-        strncpy(arg, sp, sizeof(arg) - 1);
-        arg[sizeof(arg) - 1] = '\0';
-        if (!_stricmp(arg, "legacy") || !_stricmp(arg, "old"))
-        {
-            rendertiming_set_log_legacy(true);
-            chat("rtlog: legacy per-line open/write/close - expect the ~1 Hz "
-                 "report-write stutter; watch 'report io' in the timing log");
-        }
-        else if (!_stricmp(arg, "batch") || !_stricmp(arg, "new"))
-        {
-            rendertiming_set_log_legacy(false);
-            chat("rtlog: batched - persistent handle, one WriteFile per report "
-                 "window; watch 'report io' in the timing log");
-        }
-        else
-        {
-            chat("usage: /rtlog batch|legacy");
-        }
-        return true;
-    }
     else if (strstr(str, "/p1") == str)
     {
         // [P1] stage-8 band replay: /p1 [on|off|ab|ab0|ab1|ab2|stats]

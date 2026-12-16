@@ -45,8 +45,14 @@
 // batches its output into one WriteFile over a persistent append handle, and
 // QPC-wraps itself into the "[RT]   report io" row (one window behind;
 // window counters, not Buckets — the tick zeroes the buckets after Report
-// runs). Legacy per-line pattern switchable for A/B: /rtlog legacy or
-// EFPATCH_LOG_LEGACY=1.
+// runs).
+//
+// [RT-TRACE] every call that can block on the present machinery (fence wait,
+// worker blit, inline present, mouse trio, the WM_PAINT handler wall) writes
+// one line before and one after — when the game hangs, the log tail names
+// the exact call that never returned. Lines are "[RTT] ..." and bypass the
+// report's batch buffer (real-time, worker-safe, outside the report io
+// accounting).
 
 #include "stdafx.h"
 
@@ -54,6 +60,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdarg>
 #include <intrin.h>
 #include <process.h>
 
@@ -528,10 +535,7 @@ char g_logPath[MAX_PATH]{};
 //   2. The report tick arms a batch buffer: everything Report() and the phase
 //      stamps Log() is appended in memory and issued as ONE WriteFile at the
 //      end of the tick.
-// EFPATCH_LOG_LEGACY=1 (or chat /rtlog legacy) restores the old per-line
-// pattern for a live A/B of the fix.
 HANDLE g_logFile = nullptr;          // persistent append handle (null = disabled)
-bool g_logLegacy = false;            // true = legacy per-line open/write/close
 
 // Per-tick counters - window counters, NOT Buckets: TickReport zeroes
 // g_buckets AFTER Report() has run, so anything accumulated inside the tick
@@ -557,20 +561,7 @@ std::uint64_t g_lastLogBytes = 0;
 // OutputDebugStringA stays at the Log() layer so the stream keeps its
 // line-per-call shape and is not part of the measured file cost).
 void LogWrite(const char* message, std::size_t length) {
-    if (g_logLegacy) {
-        if (!g_logPath[0]) { ++g_tickLogWrites; g_tickLogBytes += length; return; }
-        const std::uint64_t start = QpcNow();
-        HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            WriteFile(file, message, static_cast<DWORD>(length), &written, nullptr);
-            CloseHandle(file);
-        }
-        const std::uint64_t cost = QpcNow() - start;
-        g_tickLogCycles += cost;
-        if (cost > g_tickLogMax) g_tickLogMax = cost;
-    } else if (g_logFile) {
+    if (g_logFile) {
         const std::uint64_t start = QpcNow();
         DWORD written = 0;
         WriteFile(g_logFile, message, static_cast<DWORD>(length), &written, nullptr);
@@ -595,10 +586,7 @@ bool g_logBatchArmed = false;
 void Log(const char* message) {
     OutputDebugStringA(message);
     const std::size_t length = std::strlen(message);
-    // [REPORT-IO] legacy mode bypasses the batch ON PURPOSE: the A/B must
-    // reproduce the pre-fix pattern exactly - every line pays its own
-    // CreateFileA/WriteFile/CloseHandle round (~55 per report tick).
-    if (g_logBatchArmed && !g_logLegacy) {
+    if (g_logBatchArmed) {
         if (length > sizeof(g_logBatch) - g_logBatchLen) {
             LogWrite(message, length);   // overflow: degrade, never truncate
             return;
@@ -620,17 +608,45 @@ void LogFlush() {
     }
 }
 
+// [RT-TRACE] raw line: ODS + one append WriteFile, OUTSIDE the report's
+// batch buffer and its I/O accounting. The trace must be real-time even
+// while the report tick has the batch armed (the present worker logs at any
+// moment, concurrently with the tick), and it must not inflate the report
+// io row's counters.
+void LogTrace(const char* message) {
+    OutputDebugStringA(message);
+    if (g_logFile) {
+        DWORD written = 0;
+        WriteFile(g_logFile, message, static_cast<DWORD>(std::strlen(message)),
+                  &written, nullptr);
+    }
+}
+
+// [RT-TRACE] formatted trace line: one line before and after every call
+// that can block on the present machinery (fence wait, worker blit, inline
+// present, mouse trio, the WM_PAINT handler wall). When the game hangs, the
+// log tail NAMES the exact call that never returned - that is the whole
+// design. Prefixes: main = the engine thread, wrk = the present worker
+// (the two write concurrently; per-thread order is exact, cross-thread file
+// order may swap).
+void tracef(const char* fmt, ...) {
+    char line[128];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    LogTrace(line);
+}
+
 void SetLogPath(HMODULE module) {
     const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
     if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
     char* name = g_logPath + length;
     while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
     lstrcpyA(name, "gb-render-timing.log");
-    if (!g_logLegacy) {
-        g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
-    }
+    g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,6 +1028,9 @@ int g_presentFenceGiveupLogs = 0;            // bounded log lines
 void join_present() {
     if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
     const std::uint64_t start = QpcNow();
+    tracef("[RTT] main fence wait enter queued=%ld inflight=%ld\r\n",
+           static_cast<long>(g_presentQueued),
+           static_cast<long>(g_presentInFlight));
     const std::uint64_t deadline =
         start + static_cast<std::uint64_t>(kFenceGiveupMs / g_msPerCount);
     bool gave_up = false;
@@ -1052,6 +1071,8 @@ void join_present() {
         }
     } else {
         g_presentFenceGiveupStreak = 0;
+        tracef("[RTT] main fence wait exit %.2f ms\r\n",
+               (QpcNow() - start) * g_msPerCount);
     }
     bucket_add(B_PresentFence, QpcNow() - start);
 }
@@ -1066,10 +1087,12 @@ static unsigned __stdcall present_thread(void*) {
         // between the two stores would otherwise proceed mid-claim).
         InterlockedExchange(&g_presentInFlight, 1);
         InterlockedExchange(&g_presentQueued, 0);
+        tracef("[RTT] wrk blit enter\r\n");
         const std::uint64_t start = QpcNow();
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
             g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
         g_presentLastUs = static_cast<LONG>((QpcNow() - start) / 1000);
+        tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
         // idle BEFORE the final signal: a fence waking on done must observe
         // the idle pair (queued == 0, in-flight == 0) or keep waiting
         InterlockedExchange(&g_presentInFlight, 0);
@@ -1469,8 +1492,10 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
     // of hanging the game.
     join_present();
     const std::uint64_t start = QpcNow();
+    tracef("[RTT] main wm paint enter\r\n");
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
+    tracef("[RTT] main wm paint exit %.2f ms\r\n", (QpcNow() - start) * g_msPerCount);
     bucket_add(B_WmPaint, QpcNow() - start);
     return result;
 }
@@ -1492,7 +1517,10 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     // (the main thread in all eleven call sites).
     if (!present_gate()) {
         const std::uint64_t start = QpcNow();
+        tracef("[RTT] main present inline enter\r\n");
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+        tracef("[RTT] main present inline exit %.3f ms\r\n",
+               (QpcNow() - start) * g_msPerCount);
         bucket_add(B_Present, QpcNow() - start);
         return;
     }
@@ -1518,15 +1546,21 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
 // invisible). No skip, no save_area/erase_mouse desync.
 void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*) {
     join_present();
+    tracef("[RTT] main mouse draw enter\r\n");
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrDraw)(mp);
+    tracef("[RTT] main mouse draw exit\r\n");
 }
 void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
     join_present();
+    tracef("[RTT] main mouse erase enter\r\n");
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
+    tracef("[RTT] main mouse erase exit\r\n");
 }
 void __fastcall RT_MousePtrPoll(TMousePointer* mp, void*) {
     join_present();
+    tracef("[RTT] main mouse poll enter\r\n");
     reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrPoll)(mp);
+    tracef("[RTT] main mouse poll exit\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1682,7 +1716,7 @@ void Report() {
         char lineR[288]{};
         std::snprintf(lineR, sizeof(lineR),
                       "[RT]   %s %7.3f ms  (%5llu calls, avg %6.1f us, max %6.1f us, "
-                      "%.1f KB; tick avg %.2f, max %.2f ms over %llu, io=%s)\r\n",
+                      "%.1f KB; tick avg %.2f, max %.2f ms over %llu)\r\n",
                       "  report io       ",
                       wall_ms,
                       static_cast<unsigned long long>(g_lastLogWrites),
@@ -1691,8 +1725,7 @@ void Report() {
                       g_lastLogMax * ms_per * 1e3,
                       g_lastLogBytes / 1024.0,
                       tick_avg, g_reportWallMax * ms_per,
-                      static_cast<unsigned long long>(g_reportTicks),
-                      g_logLegacy ? "legacy" : "batch");
+                      static_cast<unsigned long long>(g_reportTicks));
         Log(lineR);
     }
 
@@ -2177,27 +2210,6 @@ void rendertiming_set_present_auto(int windows_per_phase) {
 
 int rendertiming_present_auto_windows() { return g_presentAutoWindows; }
 
-// [REPORT-IO] live A/B of the report-write fix: legacy = the pre-fix per-line
-// CreateFileA/WriteFile/CloseHandle pattern (the measured ~1 Hz stutter),
-// batch = persistent handle + one buffered WriteFile per report window.
-// Chat commands never run inside the armed region (the tick runs from
-// RT_ViewDraw, the chat handler from the message pump - same thread, disjoint
-// phases), so flipping between ticks is race-free.
-void rendertiming_set_log_legacy(bool legacy) {
-    g_logLegacy = legacy;
-    // legacy->batch in-session: open the handle now (init ran in legacy mode)
-    if (!legacy && !g_logFile && g_logPath[0]) {
-        g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
-    }
-    char line[128]{};
-    std::snprintf(line, sizeof(line), "[RT] log I/O: %s\r\n",
-                  legacy ? "legacy (per-line open/write/close - the stutter pattern)"
-                         : "batch (persistent handle, one WriteFile per report window)");
-    Log(line);
-}
-
 int rendertiming_write_present_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
@@ -2214,12 +2226,6 @@ int rendertiming_write_present_stats(char* out, int cap) {
 void initializeRenderTiming(HMODULE module) {
     char env[16] = {};
     size_t len = 0;
-    // [REPORT-IO] the legacy per-line open/write/close pattern (pre-fix I/O)
-    // stays switchable for a live A/B of the report-write stutter fix; must be
-    // read BEFORE SetLogPath (batch mode opens the persistent handle there).
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_LOG_LEGACY") && len > 0
-        && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0))
-        g_logLegacy = true;
     SetLogPath(module);
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_PRESENT_ASYNC") && len > 0
         && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
@@ -2228,11 +2234,8 @@ void initializeRenderTiming(HMODULE module) {
     }
     if (installHooks())
         Log("[RT] render timing ready - report every 1000 ms of drawn frames\r\n");
-    Log(g_logLegacy
-            ? "[RT] log I/O: legacy per-line CreateFileA/WriteFile/CloseHandle "
-              "(EFPATCH_LOG_LEGACY; expect the ~1 Hz report-write stutter)\r\n"
-            : "[RT] log I/O: batched - persistent handle, one WriteFile per "
-              "report window\r\n");
+    Log("[RT] log I/O: batched - persistent handle, one WriteFile per report "
+        "window; trace brackets on every blocking call\r\n");
     if (g_presentAsync)
         Log("[RT] present async: on (game-screen present kicked to the dedicated "
             "thread; fence at WM_PAINT entry; mouse blits deferred while queued)\r\n");

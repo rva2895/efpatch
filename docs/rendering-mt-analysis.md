@@ -2419,11 +2419,31 @@ tick wall last window + per-write calls/avg/max + tick avg/max over the
 session; one window behind; window counters, NOT a Bucket - TickReport
 zeroes the buckets AFTER Report runs, so a bucket added inside the tick
 would be wiped unprinted). Analyzer: p1_phase_report.ps1 -Stage
-"report io". Legacy A/B switches: chat /rtlog legacy|batch (live, no
-restart) or EFPATCH_LOG_LEGACY=1 at init. RE-VERIFY: play a session - the
-"report io" wall must read sub-ms in batch mode (~60 ms with /rtlog
-legacy), then re-run /present auto 10; the earlier present A/B's windows
+"report io". (The legacy per-line I/O pattern was briefly kept switchable
+as /rtlog legacy|batch + EFPATCH_LOG_LEGACY - AXED same day, never used:
+the fix needs no A/B switch.) RE-VERIFY: play a session - the
+"report io" wall must read sub-ms in batch mode (~60 ms with the old
+pattern), then re-run /present auto 10; the earlier present A/B's windows
 each carried one ~60 ms report hitch that this removes.
+**DEADLOCK TRACE (2026-12-16, the present hang twice more - proper
+logging):** the bounded fence did NOT stop the hangs (the 23:26-23:28
+session deadlocked with ZERO fence give-ups - the fence never even
+waited long, so the hang is OUTSIDE join_present). Per the agreed
+diagnosis protocol the instrumentation now brackets EVERY call that can
+block on the present machinery with one "[RTT]" line before and one
+after: main fence wait enter/exit (with queued/inflight), wrk blit
+enter/exit (with the blit wall), main present inline enter/exit (the
+vanilla path, relevant after an auto-disable), main mouse draw/erase/
+poll enter/exit, main wm paint enter/exit (the handler wall - catches
+hangs in the engine's own GetBltStatus spin / sound / panel paint).
+Trace lines are real-time (they bypass the report's batch buffer and the
+report io accounting; the worker writes concurrently with the tick, so
+cross-thread file order may swap - per-thread order is exact). When the
+game hangs, the log tail NAMES the call that never returned: tail = "wrk
+blit enter" = worker stuck in the engine's DDBLT_WAIT blit; tail = "main
+wm paint enter" = hung inside engine handler code; tail = "main fence
+wait enter" = fence-side (should be impossible at 100 ms cap). Volume:
+~6-7 lines/frame (~70 KB/s, ~250 MB/h) - a debugging-build tradeoff.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),
