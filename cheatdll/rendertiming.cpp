@@ -1449,23 +1449,22 @@ unsigned __int8 __fastcall RT_PickWalk(RGE_View* view, void*, unsigned int pick_
 }
 
 void __fastcall RT_MousePoll(TMousePointer* mouse, void*) {
-    // [PRESENT-FENCE] + [RT-TRACE] + timing, MERGED in one hook: two rows
-    // used to target the same address 0x49FBE0 (kMousePoll timing first,
-    // kMousePtrPoll fence second) - the second was refused as pre-hooked by
-    // the FIRST's own E9 patch, so the Poll fence never ran and the trace
-    // had a blind spot exactly here (the bracketed wrapper was the dead
-    // one). Fence before Poll's surface writes: decompile-verified, Poll
-    // writes THE PRIMARY directly (restore Blt -> primary, save Blt reading
-    // the primary, cursor via PrimarySurface->BltFast or
-    // Lock(primary_area)+shape_draw) and calls NO erase/draw - without this
-    // join its primary writes race the worker's present blit (the save-Blt
-    // can capture torn frame content; the next restore paints it back).
+    // [PRESENT-FENCE] + timing, MERGED in one hook: two rows used to target
+    // the same address 0x49FBE0 (kMousePoll timing first, kMousePtrPoll
+    // fence second) - the second was refused as pre-hooked by the FIRST's
+    // own E9 patch, so the Poll fence never ran. Fence before Poll's
+    // surface writes: decompile-verified, Poll writes THE PRIMARY directly
+    // (restore Blt -> primary, save Blt reading the primary, cursor via
+    // PrimarySurface->BltFast or Lock(primary_area)+shape_draw) and calls
+    // NO erase/draw - without this join its primary writes race the
+    // worker's present blit. NO trace brackets here: Poll fires from many
+    // engine loops (game, menus, comm poll), far too hot for per-call
+    // lines - a hang inside Poll's blits shows as an unmatched fence pair
+    // or an idle tail instead.
     join_present();
-    tracef("[RTT] main mouse poll enter\r\n");
     const std::uint64_t start = QpcNow();
     reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
     bucket_add(B_MousePoll, QpcNow() - start);
-    tracef("[RTT] main mouse poll exit\r\n");
 }
 
 DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type, int sort_line,
