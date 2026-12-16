@@ -2322,6 +2322,37 @@ main-thread stall inside join_present() - the time the handler entry
 the direct cost the async design trades against the ~2.9 ms off-thread
 blit: async is a net win only if fence-wait + residual races stay well
 under the off-thread blit wall. 0 calls when async is off.
+**FENCE LIVENESS HARDENED (2026-12-16, the "present on can deadlock"
+report):** the fence's wait was INFINITE and the worker's payload is the
+engine's own PrimarySurface->Blt(backbuffer, DDBLT_WAIT) (decompile
+0x471CB0: one Blt + GetClientRect/ClientToScreen, no locks, no
+SendMessage) - and DDBLT_WAIT has NO timeout. A windowed primary blit
+blocks for an unbounded time when the window is occluded/minimized (DWM
+stops composing the present queue), on display-mode changes, or on a
+driver stall - and the fence then hung the main thread indefinitely (the
+handler-entry fence fires every frame, the mouse trio on every move).
+Not an ABBA cycle in the handshake (the kick/done protocol is sound; no
+lost wakeups are constructible) - an unbounded wait amplifying any
+worker-side stall. FIX, mirroring the engine's own precedent
+(mouse_blit_sync GetBltStatus spin in handler 0x429830: capped 100 ms,
+then gives up): (1) the fence waits BOUNDED (100 ms) - past the cap it
+DISOWNS the pending blit (worker still completes or errors on its own),
+counts the event, and proceeds - one frame of content race beats a frozen
+game; (2) three fences giving up in a row = permanent worker stall ->
+async AUTO-DISABLES (vanilla inline present, full speed; /present on
+re-arms; skipped while /present auto is armed so A/B phases stay clean);
+(3) handshake hardened while auditing: the worker now CLAIMS a kick
+(in-flight=1 before queued=0) and drops in-flight BEFORE the final
+SetEvent(done) - the old single-flag handshake let blit N's completion
+clear the flag nudge N+1 had set, so a fence landing between the claim
+and blit N+1's completion proceeded MID-BLT (torn-frame window). The
+fence condition is (queued || in-flight); RT_WmPaint no longer force-
+clears in-flight (worker-owned). Evidence surfaces: "present fence:" row
+gains in-flight + giveups, /present stats gains both, and the bounded
+log lines "[RT] present fence GAVE UP ..." / "present async
+AUTO-DISABLED ..." (first 8) document any stall class seen in the wild.
+Fence walls still land in B_PresentFence - a give-up reads as a ~100 ms
+max in the row.
 **SESSION RECORD (2026-12-15/16, present-async arc complete):** three
 stack-corruption bugs found and fixed en route (the HookRow pairing
 cross-wire, the kMousePtrErase stolen 4 < 5-byte jmp overrun, the loose

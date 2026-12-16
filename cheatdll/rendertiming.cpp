@@ -188,11 +188,12 @@ constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;     // TDrawSystem::Pain
 // are ordered: the update-tail panel updates (set_text2/set_picture/score
 // displays) are flag-only (set_redraw - verified set_text3/set_picture),
 // and show_timings only sets text (draws next paint). The harness asserts
-// the remaining unordered-writer set empirically: g_presentInFlight is
-// TRUE from the present kick until the fence (next handler entry), and
-// the mouse trio counts every blit that lands inside that window. Zero
-// violations over a session with mouse movement = the fence placement is
-// sound GIVEN the mouse gate (defer cursor blits while in flight).
+// the remaining unordered-writer set empirically: g_presentInFlight covers
+// the worker's blit window (now WORKER-OWNED: raised at kick claim, dropped
+// at blit completion - see join_present), and the mouse trio counts every
+// blit that lands inside that window. Zero violations over a session with
+// mouse movement = the fence placement is sound GIVEN the mouse gate (the
+// cursor blits JOIN while a blit is in flight).
 constexpr std::uintptr_t kMousePtrDraw = 0x0049F630;        // TMousePointer::draw - cursor Blt + render_area lock (mode 1)
 constexpr std::uintptr_t kMousePtrErase = 0x0049F930;       // TMousePointer::erase
 constexpr std::uintptr_t kMousePtrPoll = 0x0049FBE0;        // TMousePointer::Poll - movement redraw (restore Blt + cursor Blt)
@@ -925,8 +926,13 @@ void* g_tr_mousePtrErase;
 void* g_tr_mousePtrPoll;
 
 // [PRESENT-FENCE] in-flight window: TRUE from the present kick until the
-// next WM_PAINT handler entry (the fence). Retained for diagnostics; the
-// mouse path now JOINS instead of skipping, so the harness counters stay 0.
+// next WM_PAINT handler entry (the fence). WORKER-OWNED since the fence
+// hardening: the present thread raises it when it claims a kick and clears
+// it when the blit completes - the fence waits on (queued || in-flight) so
+// it can never return while a blit is still executing (the old single-flag
+// handshake let blit N's completion clear the flag that nudge N+1 had set,
+// and a fence landing between the claim and blit N+1's completion proceeded
+// with the blit mid-flight - a torn-frame window).
 volatile LONG g_presentInFlight = 0;
 
 // [PRESENT-ASYNC] the dedicated present thread: fire-and-forget blit with a
@@ -978,14 +984,75 @@ const char* present_auto_tick() {
 
 // Fence: called at RT_WmPaint entry (and by any backbuffer writer that must
 // not race the blit - the mouse trio joins here too). The worker clears
-// queued BEFORE SetEvent(done), so draining the while-loop guarantees every
+// queued at the CLAIM (all pending nudges coalesce into the blit it is about
+// to run) and in-flight at completion, so draining the loop guarantees every
 // pending blit has completed before the writer proceeds. The stall wall
 // lands in B_PresentFence (0 calls when async is off).
+//
+// [PRESENT-FENCE-LIVENESS] the wait is BOUNDED - the old INFINITE wait was a
+// freeze class: the worker's payload is the engine's own
+// PrimarySurface->Blt(backbuffer, DDBLT_WAIT) (decompile 0x471CB0 - one call,
+// no locks of its own), and DDBLT_WAIT has NO timeout. When the window is
+// occluded/minimized (DWM stops composing the present queue), on a display
+// mode change or a driver stall, that blit blocks for an unbounded time -
+// and the fence then hung the main thread indefinitely at the next handler
+// entry (every frame) or mouse move. The engine caps its own equivalent
+// spin (mouse_blit_sync GetBltStatus, handler 0x429830) at 100 ms and GIVES
+// UP; the fence mirrors that contract: after 100 ms it disowns the pending
+// blit (the worker still completes or errors on its own - the flag only
+// governs who waits), counts the event, and lets the writer proceed - one
+// frame of content race beats a frozen game. Three fences giving up in a
+// row = a permanent worker stall: async auto-disengages (vanilla inline
+// behavior, full speed) instead of paying 100 ms/frame; /present on re-arms.
+constexpr double kFenceGiveupMs = 100.0;
+std::uint64_t g_presentFenceGiveups = 0;     // lifetime events
+int g_presentFenceGiveupStreak = 0;          // consecutive (reset by a clean drain)
+int g_presentFenceGiveupLogs = 0;            // bounded log lines
+
 void join_present() {
-    if (!g_presentQueued) return;
+    if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
     const std::uint64_t start = QpcNow();
-    while (g_presentQueued)
-        WaitForSingleObject(g_presentDone, INFINITE);
+    const std::uint64_t deadline =
+        start + static_cast<std::uint64_t>(kFenceGiveupMs / g_msPerCount);
+    bool gave_up = false;
+    while (g_presentQueued || (g_presentInFlight && present_gate())) {
+        const std::uint64_t now = QpcNow();
+        if (now >= deadline) { gave_up = true; break; }
+        const DWORD remain_ms =
+            static_cast<DWORD>(1.0 + (deadline - now) * g_msPerCount);
+        WaitForSingleObject(g_presentDone, remain_ms);
+    }
+    if (gave_up) {
+        InterlockedExchange(&g_presentQueued, 0);   // disown: the worker's blit
+                                                    // completes (or errors) on
+                                                    // its own; nobody waits on it
+        ++g_presentFenceGiveups;
+        ++g_presentFenceGiveupStreak;
+        if (g_presentFenceGiveupLogs < 8) {
+            ++g_presentFenceGiveupLogs;
+            char line[192]{};
+            std::snprintf(line, sizeof(line),
+                          "[RT] present fence GAVE UP after %.1f ms - worker blit "
+                          "stalled (occlusion/mode change/driver); blit disowned, "
+                          "lifetime giveups %llu\r\n",
+                          (QpcNow() - start) * g_msPerCount,
+                          static_cast<unsigned long long>(g_presentFenceGiveups));
+            Log(line);
+        }
+        if (g_presentFenceGiveupStreak >= 3 && g_presentAsync
+            && g_presentAutoWindows == 0) {
+            g_presentAsync = false;   // A/B rotations keep running clean; manual
+            g_presentFenceGiveupStreak = 0;
+            char line[192]{};
+            std::snprintf(line, sizeof(line),
+                          "[RT] present async AUTO-DISABLED after 3 consecutive "
+                          "stalled fences (vanilla inline present; /present on "
+                          "re-arms)\r\n");
+            Log(line);
+        }
+    } else {
+        g_presentFenceGiveupStreak = 0;
+    }
     bucket_add(B_PresentFence, QpcNow() - start);
 }
 
@@ -993,11 +1060,19 @@ static unsigned __stdcall present_thread(void*) {
     for (;;) {
         if (WaitForSingleObject(g_presentKick, INFINITE) != WAIT_OBJECT_0)
             return 0;
+        // claim: everything pending at this moment coalesces into this blit.
+        // in-flight raised BEFORE queued drops so the fence's
+        // (queued || in-flight) condition never shows a gap (a fence landing
+        // between the two stores would otherwise proceed mid-claim).
+        InterlockedExchange(&g_presentInFlight, 1);
+        InterlockedExchange(&g_presentQueued, 0);
         const std::uint64_t start = QpcNow();
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
             g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
         g_presentLastUs = static_cast<LONG>((QpcNow() - start) / 1000);
-        InterlockedExchange(&g_presentQueued, 0);
+        // idle BEFORE the final signal: a fence waking on done must observe
+        // the idle pair (queued == 0, in-flight == 0) or keep waiting
+        InterlockedExchange(&g_presentInFlight, 0);
         SetEvent(g_presentDone);
     }
 }
@@ -1389,9 +1464,10 @@ int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
     // [PRESENT-FENCE] the fence: drain any queued async present BEFORE this
-    // handler (or anything it dispatches) writes the surface again.
+    // handler (or anything it dispatches) writes the surface again. Bounded
+    // (see join_present): a stalled worker blit disowns after 100 ms instead
+    // of hanging the game.
     join_present();
-    g_presentInFlight = 0;
     const std::uint64_t start = QpcNow();
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
@@ -1715,14 +1791,18 @@ void Report() {
         // fence (handler entry) covers them by construction (all ordered
         // writers verified: world render + panels + minimap + mouse draw
         // inside the handler; the mouse-movement blits JOIN at their
-        // wrappers). The line reports the worker's blit wall per window.
-        char lineF[160]{};
+        // wrappers). The line reports the worker's blit wall per window and
+        // the fence give-up count - any nonzero giveups is a stalled-blit
+        // event (occlusion/mode change) that the 100 ms cap caught.
+        char lineF[192]{};
         std::snprintf(lineF, sizeof(lineF),
                       "[RT]   present fence: async %s, blit last %.3f ms, "
-                      "queued %ld\r\n",
+                      "queued %ld, in-flight %ld, giveups %llu\r\n",
                       present_gate() ? "on" : "off",
                       g_presentLastUs * 0.001,
-                      static_cast<long>(g_presentQueued));
+                      static_cast<long>(g_presentQueued),
+                      static_cast<long>(g_presentInFlight),
+                      static_cast<unsigned long long>(g_presentFenceGiveups));
         Log(lineF);
     }
 
@@ -2121,10 +2201,13 @@ void rendertiming_set_log_legacy(bool legacy) {
 int rendertiming_write_present_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "present: async %s, queued %ld, last blit %.3f ms",
-                         g_presentAsync ? "on" : "off",
+                         "present: async %s, queued %ld, in-flight %ld, last blit %.3f ms, "
+                         "fence giveups %llu",
+                         present_gate() ? "on" : "off",
                          static_cast<long>(g_presentQueued),
-                         g_presentLastUs * 0.001);
+                         static_cast<long>(g_presentInFlight),
+                         g_presentLastUs * 0.001,
+                         static_cast<unsigned long long>(g_presentFenceGiveups));
 }
 
 #pragma optimize( "s", on )
