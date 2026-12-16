@@ -86,7 +86,13 @@ namespace {
     // ---------------------------------------------------------------------------
     // Config.
 
-    bool g_enabled = false;   // /p1 on|off (env EFPATCH_P1_MT=1 seeds it); default OFF
+    bool g_enabled = true;    // [P1] stage-8 band replay: default ON (the
+                              // mt-render branch's measured win - stage8 MT
+                              // scales to the top rung, 0.908 -> 0.496 ms);
+                              // EFPATCH_P1_MT=0 or /p1 off disables. The gate
+                              // is mt_ready(): ctx blitter + pool >= 2 workers
+                              // (cores >= 4) - below that the vanilla path
+                              // runs and the workers stay parked.
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
     // [P1-FAST] ON by default (2026-12-14, after the 0.5x volume
     // measurement): production P1 MT = the COMPACT spec snapshot. Measured:
