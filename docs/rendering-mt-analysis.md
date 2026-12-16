@@ -2322,6 +2322,27 @@ main-thread stall inside join_present() - the time the handler entry
 the direct cost the async design trades against the ~2.9 ms off-thread
 blit: async is a net win only if fence-wait + residual races stay well
 under the off-thread blit wall. 0 calls when async is off.
+**SESSION RECORD (2026-12-15/16, present-async arc complete):** three
+stack-corruption bugs found and fixed en route (the HookRow pairing
+cross-wire, the kMousePtrErase stolen 4 < 5-byte jmp overrun, the loose
+kick condition catching panel set_focus presents) - each visible in the
+debugger as caller-frame corruption, each fixed with a listing-verified
+invariant (index-paired single table, stolen >= 5 guard, call-site-exact
+retaddr kick). Redesigned to nudge-always per design review. A/B verdict:
++31.9 +- 2.2 fps (z = 14.8), handler wall -3.23 +- 0.06 ms, fence stall
+1.242 +- 0.016 ms - DEFAULT ON. OPEN THREAD handed to the next session:
+stutters ~every second near session end (late-game scene). LEADING
+HYPOTHESIS: the per-second REPORT WRITE - rendertiming's Report() fires
+from RT_ViewDraw once per g_reportInterval (~1000 ms) INSIDE THE WORLD
+RENDER on the main thread, and Log() opens/writes/closes the log file PER
+LINE (~50 CreateFileA/WriteFile/CloseHandle rounds per window) - a
+multi-millisecond hitch once per second, felt more in late-game frames.
+Secondary suspects on the same 1 s cadence: the engine's calc_timings +
+show_timings inside the handler tail, and OUR fence line + paint-split
+Log() calls in the same tick. VERIFY FIRST: QPC-wrap Report() and the
+Log() helper (bucket or counter), confirm the stall wall and cadence,
+then fix (persistent file handle, single-buffered write, or move the
+report off the render thread) and A/B with /present auto.
 **A/B MEASURED (2026-12-16, [PRESENT-AUTO] session: 1529 stamped
 windows / ~203K frames, ON 769 w / OFF 760 w, all means +- SE):**
   present wait (fence stall)   1.242 +- 0.016 ms/frame (async cost)
