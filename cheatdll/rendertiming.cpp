@@ -36,6 +36,17 @@
 // Overhead is one QPC pair per measured call (~50 ns) — negligible next to a
 // per-frame stage, and per-call averages are reported alongside counts so
 // tiny-span rows (AddMiniList et al.) can be read with that in mind.
+//
+// [REPORT-IO] the report itself used to puncture the frame: once per window
+// (~1000 ms) Report() paid a CreateFileA/WriteFile/CloseHandle round PER LINE
+// (~55 lines), measured ~60 ms per window late-session on the growing log
+// (filter-driver cost grows with file size) — the ~1 Hz stutter, visible in
+// the session log as screen-paint max minus frame-draw max. The tick now
+// batches its output into one WriteFile over a persistent append handle, and
+// QPC-wraps itself into the "[RT]   report io" row (one window behind;
+// window counters, not Buckets — the tick zeroes the buckets after Report
+// runs). Legacy per-line pattern switchable for A/B: /rtlog legacy or
+// EFPATCH_LOG_LEGACY=1.
 
 #include "stdafx.h"
 
@@ -506,15 +517,106 @@ void mergeWorkerSlots() {
 
 char g_logPath[MAX_PATH]{};
 
+// [REPORT-IO] log plumbing. The 1 Hz late-session stutter is THIS module's
+// report write: Report() (~50-60 lines per window) used to pay a
+// CreateFileA/WriteFile/CloseHandle round PER LINE - measured ~60 ms per
+// window late-session on the stutter-session log (287/320 windows, growing
+// with file size; docs section 8). Fix, two halves:
+//   1. ONE persistent append handle, opened at init - FILE_APPEND_DATA access
+//      makes every WriteFile append to EOF, so no per-line open/close.
+//   2. The report tick arms a batch buffer: everything Report() and the phase
+//      stamps Log() is appended in memory and issued as ONE WriteFile at the
+//      end of the tick.
+// EFPATCH_LOG_LEGACY=1 (or chat /rtlog legacy) restores the old per-line
+// pattern for a live A/B of the fix.
+HANDLE g_logFile = nullptr;          // persistent append handle (null = disabled)
+bool g_logLegacy = false;            // true = legacy per-line open/write/close
+
+// Per-tick counters - window counters, NOT Buckets: TickReport zeroes
+// g_buckets AFTER Report() has run, so anything accumulated inside the tick
+// would be wiped before it could ever be printed. Scalars are
+// snapshot-carried instead: Report() prints the PREVIOUS tick's values
+// (one-window lag, unambiguous - the current tick's numbers are only complete
+// after its flush). Runs on the render/main thread only (the present worker
+// and the band workers never Log), so plain adds are safe.
+std::uint64_t g_reportWallLast = 0;  // whole report-tick wall (Report + stamps + flush)
+std::uint64_t g_reportWallSum = 0;
+std::uint64_t g_reportWallMax = 0;
+std::uint64_t g_reportTicks = 0;
+std::uint64_t g_tickLogWrites = 0;   // file writes since the last snapshot
+std::uint64_t g_tickLogCycles = 0;
+std::uint64_t g_tickLogMax = 0;
+std::uint64_t g_tickLogBytes = 0;
+std::uint64_t g_lastLogWrites = 0;   // the previous tick's snapshot
+std::uint64_t g_lastLogCycles = 0;
+std::uint64_t g_lastLogMax = 0;
+std::uint64_t g_lastLogBytes = 0;
+
+// Low-level file write, QPC-wrapped into the per-tick counters (the debug
+// OutputDebugStringA stays at the Log() layer so the stream keeps its
+// line-per-call shape and is not part of the measured file cost).
+void LogWrite(const char* message, std::size_t length) {
+    if (g_logLegacy) {
+        if (!g_logPath[0]) { ++g_tickLogWrites; g_tickLogBytes += length; return; }
+        const std::uint64_t start = QpcNow();
+        HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(file, message, static_cast<DWORD>(length), &written, nullptr);
+            CloseHandle(file);
+        }
+        const std::uint64_t cost = QpcNow() - start;
+        g_tickLogCycles += cost;
+        if (cost > g_tickLogMax) g_tickLogMax = cost;
+    } else if (g_logFile) {
+        const std::uint64_t start = QpcNow();
+        DWORD written = 0;
+        WriteFile(g_logFile, message, static_cast<DWORD>(length), &written, nullptr);
+        const std::uint64_t cost = QpcNow() - start;
+        g_tickLogCycles += cost;
+        if (cost > g_tickLogMax) g_tickLogMax = cost;
+    }
+    ++g_tickLogWrites;
+    g_tickLogBytes += length;
+}
+
+// [REPORT-IO] batch buffer: armed ONLY around the report tick (TickReport is
+// its sole arm/flush point, on the render/main thread between frames - chat
+// commands and everything else Log() outside the armed region and write
+// directly). 16 KB covers the worst-case window (~12 KB with the
+// every-10th-window lifetime totals); an overflow degrades that one line to a
+// direct write - bounded, never truncated.
+char g_logBatch[16384]{};
+std::size_t g_logBatchLen = 0;
+bool g_logBatchArmed = false;
+
 void Log(const char* message) {
     OutputDebugStringA(message);
-    if (!g_logPath[0]) return;
-    HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(file, message, static_cast<DWORD>(std::strlen(message)), &written, nullptr);
-    CloseHandle(file);
+    const std::size_t length = std::strlen(message);
+    // [REPORT-IO] legacy mode bypasses the batch ON PURPOSE: the A/B must
+    // reproduce the pre-fix pattern exactly - every line pays its own
+    // CreateFileA/WriteFile/CloseHandle round (~55 per report tick).
+    if (g_logBatchArmed && !g_logLegacy) {
+        if (length > sizeof(g_logBatch) - g_logBatchLen) {
+            LogWrite(message, length);   // overflow: degrade, never truncate
+            return;
+        }
+        std::memcpy(g_logBatch + g_logBatchLen, message, length);
+        g_logBatchLen += length;
+        return;
+    }
+    LogWrite(message, length);
+}
+
+// [REPORT-IO] end of the armed region: one WriteFile for the whole report.
+void LogFlush() {
+    if (!g_logBatchArmed) return;
+    g_logBatchArmed = false;         // strays after this point write directly
+    if (g_logBatchLen) {
+        LogWrite(g_logBatch, g_logBatchLen);
+        g_logBatchLen = 0;
+    }
 }
 
 void SetLogPath(HMODULE module) {
@@ -523,6 +625,11 @@ void SetLogPath(HMODULE module) {
     char* name = g_logPath + length;
     while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
     lstrcpyA(name, "gb-render-timing.log");
+    if (!g_logLegacy) {
+        g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1485,6 +1592,34 @@ void Report() {
                   static_cast<unsigned long>(g_frames), frame_ms, frame_max);
     Log(line);
 
+    // [REPORT-IO] the report tick's own cost, one window behind (the wall is
+    // booked at the END of the tick, after the flush - see TickReport).
+    // calls = file writes the previous tick paid, avg/max = per-write wall,
+    // "tick avg/max" = whole-tick walls over the session. Deliberately NOT a
+    // Bucket: TickReport zeroes g_buckets after Report() runs, so a bucket
+    // added inside the tick would be wiped before it could ever be printed.
+    // Analyzer: p1_phase_report.ps1 -Stage "report io".
+    {
+        const double wall_ms = g_reportWallLast * ms_per;
+        const double tick_avg = g_reportTicks
+            ? g_reportWallSum * ms_per / g_reportTicks : 0.0;
+        char lineR[288]{};
+        std::snprintf(lineR, sizeof(lineR),
+                      "[RT]   %s %7.3f ms  (%5llu calls, avg %6.1f us, max %6.1f us, "
+                      "%.1f KB; tick avg %.2f, max %.2f ms over %llu, io=%s)\r\n",
+                      "  report io       ",
+                      wall_ms,
+                      static_cast<unsigned long long>(g_lastLogWrites),
+                      g_lastLogWrites
+                          ? g_lastLogCycles * ms_per * 1e3 / g_lastLogWrites : 0.0,
+                      g_lastLogMax * ms_per * 1e3,
+                      g_lastLogBytes / 1024.0,
+                      tick_avg, g_reportWallMax * ms_per,
+                      static_cast<unsigned long long>(g_reportTicks),
+                      g_logLegacy ? "legacy" : "batch");
+        Log(lineR);
+    }
+
     for (const StageLine& stage : kStageLines) {
         const Bucket& b = g_buckets[stage.bucket];
         if (!b.calls) continue;
@@ -1664,6 +1799,23 @@ void TickReport() {
         return;
     }
     if (QpcNow() < g_nextReport) return;
+    // [REPORT-IO] snapshot the PREVIOUS tick's log traffic for Report's
+    // "report io" row, zero the live counters, then arm the batch: everything
+    // Report() and the phase stamps below Log() is buffered and issued as ONE
+    // WriteFile at the flush - the report's I/O no longer punctures the frame
+    // (~55 per-line CreateFileA/WriteFile/CloseHandle rounds used to cost
+    // ~60 ms once per window late-session; see Report's "report io" row).
+    g_lastLogWrites = g_tickLogWrites;
+    g_lastLogCycles = g_tickLogCycles;
+    g_lastLogMax = g_tickLogMax;
+    g_lastLogBytes = g_tickLogBytes;
+    g_tickLogWrites = 0;
+    g_tickLogCycles = 0;
+    g_tickLogMax = 0;
+    g_tickLogBytes = 0;
+    const std::uint64_t tickStart = QpcNow();
+    g_logBatchArmed = true;
+    g_logBatchLen = 0;
     ++g_windows;
     mergeWorkerSlots();
     Report();
@@ -1713,6 +1865,10 @@ void TickReport() {
                       present_auto_tick());
         Log(presentStamp);
     }
+    // [REPORT-IO] close the tick: one write for the whole buffered report,
+    // then book the wall the frame just paid (printed by the NEXT tick's
+    // "report io" row - the wrap must span Report + stamps + flush + resets).
+    LogFlush();
     g_nextReport = QpcNow() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;
@@ -1727,6 +1883,11 @@ void TickReport() {
         b.calls = 0;
         b.max_cycles = 0;
     }
+    const std::uint64_t wall = QpcNow() - tickStart;
+    g_reportWallLast = wall;
+    g_reportWallSum += wall;
+    if (wall > g_reportWallMax) g_reportWallMax = wall;
+    ++g_reportTicks;
 }
 
 // ---------------------------------------------------------------------------
@@ -1936,6 +2097,27 @@ void rendertiming_set_present_auto(int windows_per_phase) {
 
 int rendertiming_present_auto_windows() { return g_presentAutoWindows; }
 
+// [REPORT-IO] live A/B of the report-write fix: legacy = the pre-fix per-line
+// CreateFileA/WriteFile/CloseHandle pattern (the measured ~1 Hz stutter),
+// batch = persistent handle + one buffered WriteFile per report window.
+// Chat commands never run inside the armed region (the tick runs from
+// RT_ViewDraw, the chat handler from the message pump - same thread, disjoint
+// phases), so flipping between ticks is race-free.
+void rendertiming_set_log_legacy(bool legacy) {
+    g_logLegacy = legacy;
+    // legacy->batch in-session: open the handle now (init ran in legacy mode)
+    if (!legacy && !g_logFile && g_logPath[0]) {
+        g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
+    }
+    char line[128]{};
+    std::snprintf(line, sizeof(line), "[RT] log I/O: %s\r\n",
+                  legacy ? "legacy (per-line open/write/close - the stutter pattern)"
+                         : "batch (persistent handle, one WriteFile per report window)");
+    Log(line);
+}
+
 int rendertiming_write_present_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
@@ -1947,9 +2129,15 @@ int rendertiming_write_present_stats(char* out, int cap) {
 
 #pragma optimize( "s", on )
 void initializeRenderTiming(HMODULE module) {
-    SetLogPath(module);
     char env[16] = {};
     size_t len = 0;
+    // [REPORT-IO] the legacy per-line open/write/close pattern (pre-fix I/O)
+    // stays switchable for a live A/B of the report-write stutter fix; must be
+    // read BEFORE SetLogPath (batch mode opens the persistent handle there).
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_LOG_LEGACY") && len > 0
+        && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0))
+        g_logLegacy = true;
+    SetLogPath(module);
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_PRESENT_ASYNC") && len > 0
         && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
         ensure_present_thread();
@@ -1957,6 +2145,11 @@ void initializeRenderTiming(HMODULE module) {
     }
     if (installHooks())
         Log("[RT] render timing ready - report every 1000 ms of drawn frames\r\n");
+    Log(g_logLegacy
+            ? "[RT] log I/O: legacy per-line CreateFileA/WriteFile/CloseHandle "
+              "(EFPATCH_LOG_LEGACY; expect the ~1 Hz report-write stutter)\r\n"
+            : "[RT] log I/O: batched - persistent handle, one WriteFile per "
+              "report window\r\n");
     if (g_presentAsync)
         Log("[RT] present async: on (game-screen present kicked to the dedicated "
             "thread; fence at WM_PAINT entry; mouse blits deferred while queued)\r\n");

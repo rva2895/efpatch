@@ -2363,6 +2363,36 @@ fence scheduling latency (~1.2 ms average, the main thread hitting the
 fence before the worker drains). No crashes across the full session
 including aggressive mouse movement - the call-site-exact kick +
 join-gate fixed the crash class. DEFAULT FLIPPED TO ON.
+**STUTTER ROOT-CAUSED (2026-12-16, the ~1 Hz late-session hitch - it was
+OUR report write):** Confirmed from the stutter-session log (439 windows
+across 2 installs, 320 full windows) BEFORE code changes, by subtraction:
+on the report frame the hitch runs inside RT_ViewDraw AFTER the
+B_FrameDraw QPC snapshot, so screen-paint MAX - frame-draw MAX isolates it
+per window. 287/320 full windows carry it: median 57.5 ms, p90 75.7 ms,
+max 476.8 ms, once per window (= 1 Hz = the report interval). It grows
+with session length (block medians 4.9 -> 5.9 -> 49 -> 61 -> 66 ms across
+the log) tracking the log file's growth - the per-line
+CreateFileA/WriteFile/CloseHandle cost (~55 lines/window) inflates with
+file size under the filter-driver stack. Location proof: the spike sits
+inside screen paint (wm-paint-max - screen-paint-max median 0.06 ms),
+which excludes the engine's calc_timings/show_timings in the handler TAIL
+- the whole tail residual (blit spin, sound, mouse-restore, calc_timings)
+is bounded < 4 ms p90, two orders below the hitch; engine timer id 6 (the
+main-view draw body that contains TickReport) inflates consistently. FIX
+shipped same day: (1) persistent append handle opened once at init
+(FILE_APPEND_DATA means every WriteFile appends - no per-line open/close);
+(2) the report tick arms a 16 KB batch buffer - Report() + the phase
+stamps append in memory and the tick issues ONE WriteFile at flush;
+(3) the tick QPC-wraps itself into a new "[RT]   report io" row (whole
+tick wall last window + per-write calls/avg/max + tick avg/max over the
+session; one window behind; window counters, NOT a Bucket - TickReport
+zeroes the buckets AFTER Report runs, so a bucket added inside the tick
+would be wiped unprinted). Analyzer: p1_phase_report.ps1 -Stage
+"report io". Legacy A/B switches: chat /rtlog legacy|batch (live, no
+restart) or EFPATCH_LOG_LEGACY=1 at init. RE-VERIFY: play a session - the
+"report io" wall must read sub-ms in batch mode (~60 ms with /rtlog
+legacy), then re-run /present auto 10; the earlier present A/B's windows
+each carried one ~60 ms report hitch that this removes.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),

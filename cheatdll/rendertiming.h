@@ -22,3 +22,9 @@ int rendertiming_write_present_stats(char* out, int cap);
 // per phase; 0 disarms). Stamp: "[RT]   present phase: on|off" per window.
 void rendertiming_set_present_auto(int windows_per_phase);
 int rendertiming_present_auto_windows();
+// [REPORT-IO] live A/B of the log-write pattern: legacy = pre-fix per-line
+// CreateFileA/WriteFile/CloseHandle (the measured ~1 Hz report stutter),
+// batch = persistent handle + one buffered WriteFile per report window.
+// The report's own wall + write cost is logged per window as the
+// "[RT]   report io ..." row (one window behind).
+void rendertiming_set_log_legacy(bool legacy);
