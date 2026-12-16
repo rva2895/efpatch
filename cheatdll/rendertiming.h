@@ -18,3 +18,7 @@ void rendertiming_set_present_async(bool on);
 bool rendertiming_present_async();
 // one-line status: async state, queue depth, last blit wall, deferral counts
 int rendertiming_write_present_stats(char* out, int cap);
+// [PRESENT-AUTO] arm/disarm the async on/off A/B rotation (N >= 2 windows
+// per phase; 0 disarms). Stamp: "[RT]   present phase: on|off" per window.
+void rendertiming_set_present_auto(int windows_per_phase);
+int rendertiming_present_auto_windows();

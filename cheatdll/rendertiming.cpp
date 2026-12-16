@@ -833,7 +833,9 @@ TDrawSystem* g_presentSystem = nullptr;
 tagRECT g_presentRectVal = {};       // rect VALUE copied at nudge (callers pass
 bool g_presentRectNull = false;      // stack addresses that dangle); null = full
 volatile LONG g_presentQueued = 0;   // 1 = at least one blit pending/running
-bool g_presentAsync = false;              // EFPATCH_PRESENT_ASYNC / chat /present on
+bool g_presentAsync = true;              // DEFAULT ON (the [PRESENT-AUTO] A/B
+                                         // measured +31.9 +- 2.2 fps, z = 14.8);
+                                         // /present off reverts to inline
 volatile LONG g_presentLastUs = 0;        // worker's last blit wall (us)
 
 // [PRESENT-AUTO] the on/off A/B rotation: flips the async gate every N

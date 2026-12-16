@@ -2322,6 +2322,26 @@ main-thread stall inside join_present() - the time the handler entry
 the direct cost the async design trades against the ~2.9 ms off-thread
 blit: async is a net win only if fence-wait + residual races stay well
 under the off-thread blit wall. 0 calls when async is off.
+**A/B MEASURED (2026-12-16, [PRESENT-AUTO] session: 1529 stamped
+windows / ~203K frames, ON 769 w / OFF 760 w, all means +- SE):**
+  present wait (fence stall)   1.242 +- 0.016 ms/frame (async cost)
+  wm paint wall   ON 2.912 +- 0.038 | OFF 6.143 +- 0.047
+                  -> the handler wall shrinks 3.23 +- 0.06 ms (z = -53)
+  frame draw      ON 2.414 +- 0.035 | OFF 2.571 +- 0.039
+                  -> -0.157 +- 0.053 ms (z = -3.0), async faster
+  fps             ON 148.5 +- 1.6 | OFF 116.6 +- 1.5
+                  -> +31.9 +- 2.2 fps (z = 14.8)
+  paired flips (152): wm paint +3.10 +- 0.05 (z = 61), frame draw
+  +0.052 +- 0.041 (ns), fps async +29.7 +- 1.3 (z = 22.9).
+VERDICT: the async present is a MAJOR measured win - +30 fps with the
+main-thread handler wall shrinking by the full present wall minus a
+1.2 ms fence stall. The worker's Paint call itself returns in ~30 us
+(DDBLT_WAIT queues/respects blitter availability - the CPU-side call is
+nearly free on the worker), so the design's remaining cost is just the
+fence scheduling latency (~1.2 ms average, the main thread hitting the
+fence before the worker drains). No crashes across the full session
+including aggressive mouse movement - the call-site-exact kick +
+join-gate fixed the crash class. DEFAULT FLIPPED TO ON.
 **FIRST ASYNC SESSION CRASHED (same day) - root cause found and fixed:**
 TDrawSystem::Paint has ELEVEN call sites (listing-verified):
 setup_graphics_system, check_paint (&update_rect partial present),

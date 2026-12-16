@@ -926,6 +926,26 @@ bool check_chat_command(const char* str)
             rendertiming_set_present_async(false);
             chat("present async: off (inline DDraw Blt, engine-timing behavior)");
         }
+        else if (strstr(arg, "auto") == arg)
+        {
+            // /present auto [windows-per-phase] - [PRESENT-AUTO]: flips ONLY
+            // the async-present gate on/off every N rendertiming windows;
+            // rendertiming stamps "[RT]   present phase: on|off" per window
+            // and p1_phase_report.ps1 -Group present aggregates the A/B.
+            // Keep /p1 auto, /compose auto, /cm auto and the pool sweep OFF
+            // while running it.
+            const char* num = arg + strlen("auto");
+            while (*num == ' ') ++num;
+            const int k = atoi(num);
+            rendertiming_set_present_auto(k);
+            if (k >= 2)
+                chat("present auto: rotating async present ON/OFF every %d report "
+                     "windows. Keep /p1 auto + ab, /compose auto, /cm auto OFF; "
+                     "aggregate with p1_phase_report.ps1 -Group present "
+                     "-Stage present", k);
+            else
+                chat("present auto: off (manual /present on|off)");
+        }
         else if (!_stricmp(arg, "stats"))
         {
             char buf[192];
@@ -934,7 +954,7 @@ bool check_chat_command(const char* str)
         }
         else
         {
-            chat("usage: /present on|off|stats");
+            chat("usage: /present on|off|auto N|stats");
         }
         return true;
     }
