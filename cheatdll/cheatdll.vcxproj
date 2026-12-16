@@ -407,6 +407,8 @@
     <ClInclude Include="zannfort.h" />
     <ClInclude Include="zoom.h" />
     <ClInclude Include="rendertiming.h" />
+    <ClInclude Include="presentasync.h" />
+    <ClInclude Include="hooktramp.h" />
     <ClInclude Include="bandpool.h" />
     <ClInclude Include="slpblit.h" />
     <ClInclude Include="spritereplay.h" />
@@ -624,6 +626,8 @@
     <ClCompile Include="zannfort.cpp" />
     <ClCompile Include="zoom.cpp" />
     <ClCompile Include="rendertiming.cpp" />
+    <ClCompile Include="presentasync.cpp" />
+    <ClCompile Include="hooktramp.cpp" />
     <ClCompile Include="bandpool.cpp" />
     <ClCompile Include="slpblit.cpp" />
     <ClCompile Include="spritereplay.cpp" />

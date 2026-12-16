@@ -152,6 +152,7 @@
 #include "mods.h"
 #include "zoom.h"
 #include "rendertiming.h"
+#include "presentasync.h"
 #include "slpblit.h"
 #include "spritereplay.h"
 #include "compose.h"
@@ -387,6 +388,7 @@ void setHooksCC()
 
     //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
     initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
+    presentasync_init(GetModuleHandleW(DLL_NAME));
     initializeRenderTiming(GetModuleHandleW(DLL_NAME));
     slpblit::initializeSlpBlit(GetModuleHandleW(DLL_NAME));
     spritereplay::initializeSpritereplay(GetModuleHandleW(DLL_NAME));

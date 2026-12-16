@@ -1,0 +1,473 @@
+// presentasync.cpp - the game-screen async present feature (see
+// presentasync.h). Extracted from the rendertiming module: this is a
+// performance FEATURE, not instrumentation - it stays in production builds
+// while the rendertiming measurement layer compiles out behind
+// EFPATCH_RENDER_TIMING. The module also owns gb-render-timing.log (the
+// shared log file rendertiming's report writes through) and the deadlock-
+// hunt trace brackets, which are gated by the same define plus the /rttrace
+// runtime switch.
+//
+// The hook rows below carry the listing-verified stolen byte counts and the
+// mouse-trio ABI conventions documented in docs/rendering-mt-analysis.md:
+// draw takes dMode as a stack argument (thiscall callee-clean ret 4) and
+// the trampoline is called WITH it; erase/poll take no stack args.
+
+#include "stdafx.h"
+
+#include <Windows.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cstdarg>
+#include <process.h>
+
+#include "presentasync.h"
+#include "hooktramp.h"
+#ifdef EFPATCH_RENDER_TIMING
+#include "rendertiming.h"
+#endif
+
+namespace {
+
+// --- addresses (listing-verified; stolen byte counts from the listing's
+// address deltas, re-checked at install time by the shared decoder) ---
+constexpr std::uintptr_t kGameWmPaint = 0x00429830;      // RGE_Base_Game::handle_paint - the WM_PAINT handler wall
+constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;  // TDrawSystem::Paint - the present (DDraw Blt backbuffer -> primary, DDBLT_WAIT)
+constexpr std::uintptr_t kMousePtrDraw = 0x0049F630;     // TMousePointer::draw - cursor Blt + render_area lock (mode 1)
+constexpr std::uintptr_t kMousePtrErase = 0x0049F930;    // TMousePointer::erase
+constexpr std::uintptr_t kMousePoll = 0x0049FBE0;        // TMousePointer::Poll - movement redraw ON THE PRIMARY (restore Blt, save Blt reading the primary, cursor BltFast/shape_draw)
+
+// --- log (the module owns the file; rendertiming's report and this
+// feature's state lines both write through presentasync_log) ---
+char g_logPath[MAX_PATH]{};
+HANDLE g_logFile = nullptr;
+
+// --- deadlock-hunt trace: compiled out of production; runtime-switched
+// (/rttrace) when the timing instrumentation is compiled in ---
+#ifdef EFPATCH_RENDER_TIMING
+bool g_trace = false;
+
+void tracef(const char* fmt, ...) {
+    if (!g_trace) return;
+    char line[128];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    presentasync_log(line);
+}
+#endif
+
+// --- QPC (the fence deadline needs a ms-per-count; the timing bridges only
+// exist when the measurement layer is compiled in) ---
+double g_msPerCount = 0.0;
+std::uint64_t qpcNow() {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart);
+}
+
+// --- trampoline typedefs (thiscall member functions; the engine is 32-bit
+// so every original is reached through a trampoline entry pointer) ---
+using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
+using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
+using Fn_MousePtr = void (__thiscall*)(TMousePointer*);              // erase/poll: no stack args
+using Fn_MousePtrDraw = void (__thiscall*)(TMousePointer*, int);     // draw: dMode on the stack
+using Fn_MousePoll = void (__thiscall*)(TMousePointer*);
+
+// trampoline entries, filled by installHooks in table order
+void* g_tr_wmPaint;
+void* g_tr_drawSystemPaint;
+void* g_tr_mousePtrDraw;
+void* g_tr_mousePtrErase;
+void* g_tr_mousePoll;
+
+// --- feature state ---
+HANDLE g_presentKick = nullptr;      // auto-reset: one blit per signal
+HANDLE g_presentDone = nullptr;      // auto-reset: blit complete
+HANDLE g_presentThread = nullptr;
+TDrawSystem* g_presentSystem = nullptr;
+tagRECT g_presentRectVal = {};       // rect VALUE copied at nudge (callers pass
+bool g_presentRectNull = false;      // stack addresses that dangle); null = full
+volatile LONG g_presentQueued = 0;   // 1 = at least one blit pending/running
+bool g_presentAsync = true;          // default ON (A/B measured +31.9 fps; /present off reverts)
+volatile LONG g_presentLastUs = 0;   // worker's last blit wall (us)
+
+// [PRESENT-FENCE] the worker's blit window: raised when the worker claims a
+// kick, dropped when the blit completes - the fence waits on
+// (queued || in-flight) so it can never return while a blit is executing.
+volatile LONG g_presentInFlight = 0;
+
+// [PRESENT-AUTO] the on/off A/B rotation: flips the async gate every N
+// rendertiming windows (frame-aligned at the boundary). State lives here;
+// the tick driver is rendertiming's report tick (measurement-gated).
+int g_presentAutoWindows = 0;        // 0 = off; N >= 2 = flip every N windows
+bool g_presentAutoOn = true;         // rotation starts ON
+int g_presentAutoCount = 0;
+
+// [PRESENT-FENCE-LIVENESS] bounded fence: the worker's payload is the
+// engine's own PrimarySurface->Blt(backbuffer, DDBLT_WAIT) (no timeout) -
+// past this cap the fence disowns the pending blit instead of hanging the
+// main thread (mirrors the engine's own mouse_blit_sync GetBltStatus spin,
+// capped at 100 ms in the WM_PAINT handler).
+constexpr double kFenceGiveupMs = 100.0;
+std::uint64_t g_fenceGiveups = 0;    // lifetime events
+int g_fenceGiveupStreak = 0;         // consecutive (reset by a clean drain)
+int g_fenceGiveupLogs = 0;           // bounded log lines
+
+bool present_gate() {
+    return g_presentAutoWindows > 0 ? g_presentAutoOn : g_presentAsync;
+}
+
+// Fence: called at RT_WmPaint entry (and by the cursor wrappers before
+// their own Blts). The worker clears queued at the CLAIM (all pending
+// nudges coalesce into the blit it is about to run) and in-flight at
+// completion, so draining the loop guarantees every pending blit has
+// completed before the writer proceeds.
+void join_present() {
+    if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
+    const std::uint64_t start = qpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main fence wait enter queued=%ld inflight=%ld\r\n",
+           static_cast<long>(g_presentQueued),
+           static_cast<long>(g_presentInFlight));
+#endif
+    const std::uint64_t deadline =
+        start + static_cast<std::uint64_t>(kFenceGiveupMs / g_msPerCount);
+    bool gave_up = false;
+    while (g_presentQueued || (g_presentInFlight && present_gate())) {
+        const std::uint64_t now = qpcNow();
+        if (now >= deadline) { gave_up = true; break; }
+        const DWORD remain_ms =
+            static_cast<DWORD>(1.0 + (deadline - now) * g_msPerCount);
+        WaitForSingleObject(g_presentDone, remain_ms);
+    }
+    if (gave_up) {
+        InterlockedExchange(&g_presentQueued, 0);   // disown: the worker's blit
+                                                    // completes (or errors) on
+                                                    // its own; nobody waits on it
+        ++g_fenceGiveups;
+        ++g_fenceGiveupStreak;
+        if (g_fenceGiveupLogs < 8) {
+            ++g_fenceGiveupLogs;
+            char line[192]{};
+            std::snprintf(line, sizeof(line),
+                          "[RT] present fence GAVE UP after %.1f ms - worker blit "
+                          "stalled (occlusion/mode change/driver); blit disowned, "
+                          "lifetime giveups %llu\r\n",
+                          (qpcNow() - start) * g_msPerCount,
+                          static_cast<unsigned long long>(g_fenceGiveups));
+            presentasync_log(line);
+        }
+        if (g_fenceGiveupStreak >= 3 && g_presentAsync
+            && g_presentAutoWindows == 0) {
+            g_presentAsync = false;   // A/B rotations keep running clean; manual
+            g_fenceGiveupStreak = 0;
+            char line[192]{};
+            std::snprintf(line, sizeof(line),
+                          "[RT] present async AUTO-DISABLED after 3 consecutive "
+                          "stalled fences (vanilla inline present; /present on "
+                          "re-arms)\r\n");
+            presentasync_log(line);
+        }
+    } else {
+        g_fenceGiveupStreak = 0;
+    }
+#ifdef EFPATCH_RENDER_TIMING
+    rendertiming_cm_add(rendertiming::kBucketPresentFence, qpcNow() - start, 1);
+#endif
+}
+
+static unsigned __stdcall present_thread(void*) {
+    for (;;) {
+        if (WaitForSingleObject(g_presentKick, INFINITE) != WAIT_OBJECT_0)
+            return 0;
+        // claim: everything pending at this moment coalesces into this blit.
+        // in-flight raised BEFORE queued drops so the fence's
+        // (queued || in-flight) condition never shows a gap.
+        InterlockedExchange(&g_presentInFlight, 1);
+        InterlockedExchange(&g_presentQueued, 0);
+#ifdef EFPATCH_RENDER_TIMING
+        tracef("[RTT] wrk blit enter\r\n");
+#endif
+        const std::uint64_t start = qpcNow();
+        reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
+            g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
+        g_presentLastUs = static_cast<LONG>((qpcNow() - start) / 1000);
+#ifdef EFPATCH_RENDER_TIMING
+        tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
+#endif
+        // idle BEFORE the final signal: a fence waking on done must observe
+        // the idle pair (queued == 0, in-flight == 0) or keep waiting
+        InterlockedExchange(&g_presentInFlight, 0);
+        SetEvent(g_presentDone);
+    }
+}
+
+void ensure_present_thread() {
+    if (g_presentThread) return;
+    g_presentKick = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
+    g_presentDone = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
+    if (!g_presentKick || !g_presentDone) return;
+    unsigned tid = 0;
+    g_presentThread = reinterpret_cast<HANDLE>(_beginthreadex(
+        nullptr, 0, present_thread, nullptr, 0, &tid));
+}
+
+#ifdef EFPATCH_RENDER_TIMING
+// [PRESENT-AUTO] stamp the COMPLETED window with the gate it ran under,
+// then flip at the boundary (frame-aligned - the rendertiming report tick
+// fires between frames).
+const char* auto_tick() {
+    if (g_presentAutoWindows <= 0)
+        return g_presentAsync ? "on" : "off";
+    const char* stamp = g_presentAutoOn ? "on" : "off";
+    if (++g_presentAutoCount >= g_presentAutoWindows) {
+        g_presentAutoCount = 0;
+        g_presentAutoOn = !g_presentAutoOn;
+        char line[96]{};
+        std::snprintf(line, sizeof(line), "[RT] present auto: -> %s\r\n",
+                      g_presentAutoOn ? "on" : "off");
+        presentasync_log(line);
+    }
+    return stamp;
+}
+#endif
+
+// [FRAME-PHASE] the WM_PAINT handler wall: check_paint + the GetBltStatus
+// spin + sound + mouse erase/draw + the panel-tree paint + the present.
+// The fence runs at ENTRY, before anything in the handler writes a surface.
+int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
+                          unsigned wparam, int lparam) {
+    join_present();
+    const std::uint64_t start = qpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main wm paint enter\r\n");
+#endif
+    const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
+        game, wnd, msg, wparam, lparam);
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main wm paint exit %.2f ms\r\n", (qpcNow() - start) * g_msPerCount);
+    rendertiming_cm_add(rendertiming::kBucketWmPaint, qpcNow() - start, 1);
+#endif
+    return result;
+}
+
+// [PRESENT-ASYNC] every call to TDrawSystem::Paint is a NUDGE when async is
+// on; with async off the vanilla inline blit runs (and is timed).
+void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
+    if (!present_gate()) {
+        const std::uint64_t start = qpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        tracef("[RTT] main present inline enter\r\n");
+#endif
+        reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+#ifdef EFPATCH_RENDER_TIMING
+        tracef("[RTT] main present inline exit %.3f ms\r\n",
+               (qpcNow() - start) * g_msPerCount);
+        rendertiming_cm_add(rendertiming::kBucketPresent, qpcNow() - start, 1);
+#endif
+        return;
+    }
+    // nudge: copy the rect by value (callers pass stack addresses that
+    // dangle), mark queued, signal the worker, return.
+    ensure_present_thread();
+    if (!g_presentThread)
+        return reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
+    if (rect) { g_presentRectVal = *rect; g_presentRectNull = false; }
+    else      { g_presentRectNull = true; }
+    g_presentSystem = system;
+    InterlockedExchange(&g_presentQueued, 1);
+    SetEvent(g_presentKick);
+}
+
+// [PRESENT-FENCE] the cursor wrappers join the in-flight blit before their
+// own Blts (draw/erase write the render-surface side; the merged Poll hook
+// below fences the primary-surface redraw path).
+
+// [ABI] TMousePointer::draw takes dMode as a STACK argument (thiscall,
+// callee-clean ret 4; the handler calls draw(mouse, 0|1)). The wrapper
+// MUST mirror that stack contract: fastcall with dMode on the stack
+// (ret 4) and the trampoline called WITH dMode.
+void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*, int dMode) {
+    join_present();
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main mouse draw enter\r\n");
+#endif
+    reinterpret_cast<Fn_MousePtrDraw>(g_tr_mousePtrDraw)(mp, dMode);
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main mouse draw exit\r\n");
+#endif
+}
+void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
+    join_present();
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main mouse erase enter\r\n");
+#endif
+    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
+#ifdef EFPATCH_RENDER_TIMING
+    tracef("[RTT] main mouse erase exit\r\n");
+#endif
+}
+
+// [PRESENT-FENCE] + timing, merged in one hook (a second row on the same
+// address was always refused as pre-hooked by this one). NO trace brackets:
+// Poll fires from many engine loops (game, menus, comm poll), far too hot
+// for per-call lines.
+void __fastcall RT_MousePoll(TMousePointer* mouse, void*) {
+    join_present();
+    const std::uint64_t start = qpcNow();
+    reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
+#ifdef EFPATCH_RENDER_TIMING
+    rendertiming_cm_add(rendertiming::kBucketMousePoll, qpcNow() - start, 1);
+#endif
+}
+
+// --- installer ---
+bool installHooks() {
+    if (!g_msPerCount) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        g_msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
+    }
+    struct HookRow {
+        std::uintptr_t target;
+        std::size_t stolen;
+        void** trampoline_out;
+        void* hook;
+    };
+    const HookRow rows[] = {
+        // handle_paint (WM_PAINT handler): sub esp,14h(3) push ebx ebp esi edi(4)
+        //                 mov edi,ds:timeGetTime(6) mov esi,ecx(2)
+        { kGameWmPaint, 15, &g_tr_wmPaint, reinterpret_cast<void*>(&RT_WmPaint) },
+        // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
+        { kDrawSystemPaint, 8, &g_tr_drawSystemPaint, reinterpret_cast<void*>(&RT_DrawSystemPaint) },
+        // draw: push ecx ebx ebp esi(4) mov esi,ecx(2) push edi(1)
+        //       - dMode rides the stack (ret 4 convention, see the wrapper)
+        { kMousePtrDraw, 7, &g_tr_mousePtrDraw, reinterpret_cast<void*>(&RT_MousePtrDraw) },
+        // erase: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+134h](6)
+        //        - stolen MUST be >= 5: the entry patch itself is a 5-byte jmp
+        { kMousePtrErase, 10, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
+        // poll: push ecx ebx esi edi(4) mov esi,ecx(2) mov [esp+0Ch],0(8)
+        //       - the merged fence+timing row (a second row on this address
+        //       was always refused as pre-hooked by this one)
+        { kMousePoll, 14, &g_tr_mousePoll, reinterpret_cast<void*>(&RT_MousePoll) },
+    };
+    constexpr int kHookEntryCount = sizeof(rows) / sizeof(rows[0]);
+
+    int installed = 0;
+    for (const HookRow& r : rows) {
+        *r.trampoline_out = hooktramp_install(r.target, r.hook, r.stolen);
+        if (*r.trampoline_out) ++installed;
+    }
+    char line[160]{};
+    std::snprintf(line, sizeof(line),
+                  "[PA] present-async hooks installed: %d/%d\r\n",
+                  installed, kHookEntryCount);
+    presentasync_log(line);
+    return installed == kHookEntryCount;
+}
+
+} // namespace
+
+// --- public API ---
+
+void presentasync_log_open(HMODULE module) {
+    const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
+    if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
+    char* name = g_logPath + length;
+    while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
+    lstrcpyA(name, "gb-render-timing.log");
+    g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
+}
+
+void presentasync_log(const char* message) {
+    OutputDebugStringA(message);
+    if (g_logFile) {
+        DWORD written = 0;
+        WriteFile(g_logFile, message, static_cast<DWORD>(std::strlen(message)),
+                  &written, nullptr);
+    }
+}
+
+void presentasync_init(HMODULE module) {
+    presentasync_log_open(module);
+    char env[16] = {};
+    size_t len = 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_PRESENT_ASYNC") && len > 0
+        && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
+        ensure_present_thread();
+        g_presentAsync = true;
+    }
+    if (installHooks())
+        presentasync_log("[PA] present async ready - fence at WM_PAINT entry, "
+                         "cursor blits joined\r\n");
+    if (g_presentAsync)
+        presentasync_log("[PA] present async: on (game-screen present kicked to "
+                         "the dedicated thread; fence at WM_PAINT entry; cursor "
+                         "blits joined)\r\n");
+}
+
+void presentasync_set_present_async(bool on) {
+    if (on) ensure_present_thread();
+    join_present();          // drain before the flip (either direction)
+    g_presentAsync = on;
+    char line[128]{};
+    std::snprintf(line, sizeof(line),
+                  "[PA] present async: %s (game-screen full-surface present runs on "
+                  "the dedicated thread; fence at WM_PAINT entry; cursor blits "
+                  "joined)\r\n", on ? "on" : "off");
+    presentasync_log(line);
+}
+
+bool presentasync_present_async() { return g_presentAsync; }
+
+int presentasync_write_stats(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    return std::snprintf(out, static_cast<size_t>(cap),
+                         "present: async %s, queued %ld, in-flight %ld, last blit %.3f ms, "
+                         "fence giveups %llu",
+                         present_gate() ? "on" : "off",
+                         static_cast<long>(g_presentQueued),
+                         static_cast<long>(g_presentInFlight),
+                         g_presentLastUs * 0.001,
+                         static_cast<unsigned long long>(g_fenceGiveups));
+}
+
+int presentasync_write_fence_line(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    return std::snprintf(out, static_cast<size_t>(cap),
+                         "async %s, blit last %.3f ms, queued %ld, in-flight %ld, "
+                         "giveups %llu",
+                         present_gate() ? "on" : "off",
+                         g_presentLastUs * 0.001,
+                         static_cast<long>(g_presentQueued),
+                         static_cast<long>(g_presentInFlight),
+                         static_cast<unsigned long long>(g_fenceGiveups));
+}
+
+#ifdef EFPATCH_RENDER_TIMING
+void presentasync_set_present_auto(int windows_per_phase) {
+    g_presentAutoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
+    g_presentAutoCount = 0;
+    if (g_presentAutoWindows >= 2)
+        g_presentAutoOn = true;   // rotation starts ON
+    char line[128]{};
+    std::snprintf(line, sizeof(line), "[PA] present auto: %s (%d windows/phase)\r\n",
+                  g_presentAutoWindows >= 2 ? "armed" : "off", g_presentAutoWindows);
+    presentasync_log(line);
+}
+
+int presentasync_present_auto_windows() { return g_presentAutoWindows; }
+
+const char* presentasync_auto_tick() { return auto_tick(); }
+
+void presentasync_set_trace(bool on) {
+    g_trace = on;
+    char line[96]{};
+    std::snprintf(line, sizeof(line), "[PA] rttrace: %s\r\n", on ? "on" : "off");
+    presentasync_log(line);
+}
+#endif

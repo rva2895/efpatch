@@ -7,7 +7,13 @@
 #define EFPATCH_ENABLE_DEBUG_COMMANDS
 //#define EFPATCH_ENABLE_VERBOSE_STATS
 //#define EFPATCH_ENABLE_TIMING
-#define EFPATCH_ENABLE_DETERMINISTIC_RANDOM
+//#define EFPATCH_ENABLE_DETERMINISTIC_RANDOM
+
+// [RENDER-TIMING] the frame/stage measurement layer (rendertiming module:
+// QPC buckets, per-second report, the deadlock-hunt trace). Comment out for
+// production builds - the async present feature (presentasync.cpp) and the
+// MT enhancements (P1/compose/clipmask/bandpool) stay.
+#define EFPATCH_RENDER_TIMING
 
 #if defined(_DEBUG) && defined(EFPATCH_MEMORY_DEBUG)
 #define _CRTDBG_MAP_ALLOC

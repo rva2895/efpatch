@@ -6,6 +6,7 @@
 #include "compose.h"
 #include "clipmask.h"
 #include "rendertiming.h"
+#include "presentasync.h"
 #include "bandpool.h"
 //#include "functionlist.h"
 
@@ -909,7 +910,7 @@ bool check_chat_command(const char* str)
     }
     else if (strstr(str, "/present") == str)
     {
-        // [PRESENT-ASYNC] the game-screen present: /present [on|off|stats]
+        // [PRESENT-ASYNC] the game-screen present feature (presentasync module)
         char arg[16] = {};
         const char* sp = str + strlen("/present");
         while (*sp == ' ') ++sp;
@@ -917,27 +918,28 @@ bool check_chat_command(const char* str)
         arg[sizeof(arg) - 1] = '\0';
         if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
         {
-            rendertiming_set_present_async(true);
+            presentasync_set_present_async(true);
             chat("present async: on (game-screen present kicked to the dedicated "
-                 "thread; fence at WM_PAINT entry; cursor blits deferred while queued)");
+                 "thread; fence at WM_PAINT entry; cursor blits joined)");
         }
         else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
         {
-            rendertiming_set_present_async(false);
+            presentasync_set_present_async(false);
             chat("present async: off (inline DDraw Blt, engine-timing behavior)");
         }
+#ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
             // /present auto [windows-per-phase] - [PRESENT-AUTO]: flips ONLY
             // the async-present gate on/off every N rendertiming windows;
-            // rendertiming stamps "[RT]   present phase: on|off" per window
+            // presentasync stamps "[RT]   present phase: on|off" per window
             // and p1_phase_report.ps1 -Group present aggregates the A/B.
             // Keep /p1 auto, /compose auto, /cm auto and the pool sweep OFF
             // while running it.
             const char* num = arg + strlen("auto");
             while (*num == ' ') ++num;
             const int k = atoi(num);
-            rendertiming_set_present_auto(k);
+            presentasync_set_present_auto(k);
             if (k >= 2)
                 chat("present auto: rotating async present ON/OFF every %d report "
                      "windows. Keep /p1 auto + ab, /compose auto, /cm auto OFF; "
@@ -946,18 +948,51 @@ bool check_chat_command(const char* str)
             else
                 chat("present auto: off (manual /present on|off)");
         }
+#endif
         else if (!_stricmp(arg, "stats"))
         {
             char buf[192];
-            rendertiming_write_present_stats(buf, sizeof(buf));
+            presentasync_write_stats(buf, sizeof(buf));
             chat("%s", buf);
         }
         else
         {
-            chat("usage: /present on|off|auto N|stats");
+            chat("usage: /present on|off|stats");
         }
         return true;
     }
+#ifdef EFPATCH_RENDER_TIMING
+    else if (strstr(str, "/rttrace") == str)
+    {
+        // [RT-TRACE] deadlock-hunt brackets runtime switch: /rttrace on arms
+        // the "[RTT] enter/exit" lines around every blocking call of the
+        // present machinery (fence wait, worker blit, inline present, mouse
+        // draw/erase, WM_PAINT handler wall) - when the game hangs, the log
+        // tail names the call that never returned. Default off: the brackets
+        // cost ~6 lines/frame while armed.
+        char arg[16] = {};
+        const char* sp = str + strlen("/rttrace");
+        while (*sp == ' ') ++sp;
+        strncpy(arg, sp, sizeof(arg) - 1);
+        arg[sizeof(arg) - 1] = '\0';
+        if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
+        {
+            presentasync_set_trace(true);
+            chat("rttrace: on - [RTT] brackets armed (fence/wrk blit/wm paint/"
+                 "inline/mouse); watch the log tail when it hangs");
+        }
+        else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
+        {
+            presentasync_set_trace(false);
+            chat("rttrace: off");
+        }
+        else
+        {
+            chat("usage: /rttrace on|off");
+        }
+        return true;
+    }
+#endif
     else if (strstr(str, "/p1") == str)
     {
         // [P1] stage-8 band replay: /p1 [on|off|ab|ab0|ab1|ab2|stats]
