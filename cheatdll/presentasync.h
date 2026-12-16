@@ -33,6 +33,7 @@ int  presentasync_write_stats(char* out, int cap);       // "present: async ..."
 int  presentasync_write_fence_line(char* out, int cap);  // report row inner text
 void presentasync_log_open(HMODULE module);              // open gb-render-timing.log
 void presentasync_log(const char* message);              // ODS + one append WriteFile
+void presentasync_log_ex(const char* message, std::size_t length); // length-explicit write
 
 #ifdef EFPATCH_RENDER_TIMING
 void presentasync_set_present_auto(int windows_per_phase);  // [PRESENT-AUTO] A/B rotation

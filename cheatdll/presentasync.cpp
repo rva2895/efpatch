@@ -42,6 +42,29 @@ constexpr std::uintptr_t kMousePoll = 0x0049FBE0;        // TMousePointer::Poll 
 char g_logPath[MAX_PATH]{};
 HANDLE g_logFile = nullptr;
 
+// Serial log writer: every log call ENQUEUES a length-framed message into a
+// byte ring; one writer thread drains the ring and issues the WriteFile
+// calls. Producers (main/render thread, present worker, chat handler) never
+// touch the file and never block on disk I/O; the single consumer
+// serializes all writes by construction, so lines cannot interleave or tear.
+// FIFO order matches enqueue order, which keeps the deadlock-tail property:
+// a hung main thread doesn't stall the writer, so the log tail still names
+// the call that never returned. Overflow (ring full - disk slower than
+// production) DROPS the request and counts it: logging must never stall the
+// frame.
+constexpr std::size_t kRingSize = 256 * 1024;    // pending bytes cap
+constexpr std::size_t kMaxMessage = 16384 + 8;   // the report batch block is the largest request
+CRITICAL_SECTION g_qCs;                          // guards the ring + counters
+HANDLE g_qEvent = nullptr;                       // auto-reset: bytes pending
+HANDLE g_logThread = nullptr;
+char g_ring[kRingSize];
+std::size_t g_ringHead = 0;                      // writer read position
+std::size_t g_ringTail = 0;                      // producer write position
+std::size_t g_ringUsed = 0;                      // bytes pending
+char g_stage[kMaxMessage];                       // dequeue staging buffer
+std::uint64_t g_ringDropped = 0;                 // dropped requests (ring full)
+std::uint64_t g_dropReported = 0;
+
 // --- deadlock-hunt trace: compiled out of production; runtime-switched
 // (/rttrace) when the timing instrumentation is compiled in ---
 #ifdef EFPATCH_RENDER_TIMING
@@ -372,7 +395,78 @@ bool installHooks() {
 
 // --- public API ---
 
+// --- writer thread: drains the ring serially, one WriteFile per queued
+// message. Independent of the game threads - a hung main thread doesn't
+// stall the drain, so the log tail stays usable for deadlock diagnosis.
+static unsigned __stdcall log_writer_thread(void*) {
+    for (;;) {
+        WaitForSingleObject(g_qEvent, INFINITE);
+        for (;;) {
+            std::size_t len = 0;
+            EnterCriticalSection(&g_qCs);
+            if (g_ringUsed) {
+                std::uint32_t msgLen = 0;
+                for (std::size_t i = 0; i < 4; ++i)
+                    reinterpret_cast<char*>(&msgLen)[i] = g_ring[(g_ringHead + i) % kRingSize];
+                for (std::size_t i = 0; i < msgLen; ++i)
+                    g_stage[i] = g_ring[(g_ringHead + 4 + i) % kRingSize];
+                g_ringHead = (g_ringHead + 4 + msgLen) % kRingSize;
+                g_ringUsed -= 4 + msgLen;
+                len = msgLen;
+            }
+            LeaveCriticalSection(&g_qCs);
+            if (!len) break;
+            DWORD written = 0;
+            WriteFile(g_logFile, g_stage, static_cast<DWORD>(len), &written, nullptr);
+            if (g_ringUsed == 0) break;
+        }
+        if (g_ringDropped != g_dropReported) {
+            g_dropReported = g_ringDropped;
+            char line[128]{};
+            std::snprintf(line, sizeof(line),
+                          "[PA] log queue overflow: %llu requests dropped "
+                          "(disk slower than production)\r\n",
+                          static_cast<unsigned long long>(g_ringDropped));
+            DWORD written = 0;
+            WriteFile(g_logFile, line, static_cast<DWORD>(std::strlen(line)),
+                      &written, nullptr);
+        }
+    }
+}
+
+// Producer side: ODS stays real-time on the calling thread; the file write
+// becomes a queued request. Never blocks on disk I/O; overflow drops.
+void log_enqueue(const char* message, std::size_t length) {
+    OutputDebugStringA(message);
+    if (!g_logThread) {   // writer never started: synchronous fallback
+        if (g_logFile) {
+            DWORD written = 0;
+            WriteFile(g_logFile, message, static_cast<DWORD>(length), &written, nullptr);
+        }
+        return;
+    }
+    const std::size_t need = length + 4;
+    bool queued = false;
+    EnterCriticalSection(&g_qCs);
+    if (length <= kMaxMessage && g_ringUsed + need <= kRingSize) {
+        const std::uint32_t l32 = static_cast<std::uint32_t>(length);
+        for (std::size_t i = 0; i < 4; ++i)
+            g_ring[(g_ringTail + i) % kRingSize] = reinterpret_cast<const char*>(&l32)[i];
+        for (std::size_t i = 0; i < length; ++i)
+            g_ring[(g_ringTail + 4 + i) % kRingSize] = message[i];
+        g_ringTail = (g_ringTail + need) % kRingSize;
+        g_ringUsed += need;
+        queued = true;
+    } else {
+        ++g_ringDropped;
+    }
+    LeaveCriticalSection(&g_qCs);
+    if (queued) SetEvent(g_qEvent);
+}
+
 void presentasync_log_open(HMODULE module) {
+    InitializeCriticalSectionAndSpinCount(&g_qCs, 400);
+    g_qEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
     const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
     if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
     char* name = g_logPath + length;
@@ -381,15 +475,17 @@ void presentasync_log_open(HMODULE module) {
     g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
+    unsigned tid = 0;
+    g_logThread = reinterpret_cast<HANDLE>(_beginthreadex(
+        nullptr, 0, log_writer_thread, nullptr, 0, &tid));
 }
 
 void presentasync_log(const char* message) {
-    OutputDebugStringA(message);
-    if (g_logFile) {
-        DWORD written = 0;
-        WriteFile(g_logFile, message, static_cast<DWORD>(std::strlen(message)),
-                  &written, nullptr);
-    }
+    log_enqueue(message, std::strlen(message));
+}
+
+void presentasync_log_ex(const char* message, std::size_t length) {
+    log_enqueue(message, length);
 }
 
 void presentasync_init(HMODULE module) {

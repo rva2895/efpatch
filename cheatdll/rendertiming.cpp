@@ -433,24 +433,32 @@ std::uint64_t g_lastLogBytes = 0;
 void Log(const char* message) {
     const std::size_t length = std::strlen(message);
     if (g_logBatchArmed) {
-        if (length > sizeof(g_logBatch) - g_logBatchLen) {
+        // +1 reserves the terminator byte: the batch is always
+        // null-terminated (OutputDebugStringA on the flush block relies on
+        // it), but the flush write NEVER uses strlen - it passes
+        // g_logBatchLen explicitly (an unterminated strlen ran past the
+        // report into stale bytes from previous windows and re-emitted them
+        // - the interleaved/duplicated lifetime lines in the session log).
+        if (length + 1 > sizeof(g_logBatch) - g_logBatchLen) {
             presentasync_log(message);   // overflow: degrade, never truncate
             return;
         }
         std::memcpy(g_logBatch + g_logBatchLen, message, length);
         g_logBatchLen += length;
+        g_logBatch[g_logBatchLen] = '\0';
         return;
     }
     presentasync_log(message);
 }
 
 #ifdef EFPATCH_RENDER_TIMING
-// [REPORT-IO] end of the armed region: one write for the whole report.
+// [REPORT-IO] end of the armed region: ONE queued request for the whole
+// report block - explicit length, never strlen.
 void LogFlush() {
     if (!g_logBatchArmed) return;
     g_logBatchArmed = false;         // strays after this point write directly
     if (g_logBatchLen) {
-        presentasync_log(g_logBatch);
+        presentasync_log_ex(g_logBatch, g_logBatchLen);
         g_logBatchLen = 0;
     }
 }
