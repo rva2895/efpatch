@@ -232,7 +232,12 @@ static unsigned __stdcall present_thread(void*) {
         const std::uint64_t start = qpcNow();
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
             g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
-        g_presentLastUs = static_cast<LONG>((qpcNow() - start) / 1000);
+        // counts -> MICROSECONDS: counts * (1e6 / QPC freq). The old
+        // "/ 1000" assumed 1 ns counts; QPC runs at 10 MHz on this machine
+        // (100 ns/count), so the reported blit wall was 100x too small -
+        // "blit last 0.03 ms" was really ~3 ms (the fence-join waits match).
+        g_presentLastUs = static_cast<LONG>(
+            static_cast<double>(qpcNow() - start) * g_msPerCount * 1000.0);
 #ifdef EFPATCH_RENDER_TIMING
         tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
 #endif
