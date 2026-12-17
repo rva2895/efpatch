@@ -50,6 +50,28 @@ int this_thread_slot()
     return t_slot;
 }
 
+// one shared copy of the zoom-present grab loop (the worker and caller used
+// to carry verbatim copies that once diverged — the band-0 / 13.12 zoom
+// regression — so they must not exist separately): atomically grab the next
+// band until exhausted. Indices run bands-1 .. 0, then one decrement returns
+// 0 -> b = -1 ends the loop.
+static void grab_bands(const Job& j)
+{
+    for (;;) {
+        const LONG b = InterlockedDecrement(&g_pool.next_band) - 1;
+        if (b < 0) break;
+        j.band_fn(j.user, static_cast<int>(b));
+    }
+}
+
+// join barrier: one decrement per participant; the last one releases the
+// caller's wait (the caller skips its own wait when it is last — run_parallel)
+static void join_decrement()
+{
+    if (InterlockedDecrement(&g_pool.remaining) == 0)
+        SetEvent(g_pool.done_event);
+}
+
 static unsigned int __stdcall worker_thread(void* arg)
 {
     t_slot = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
@@ -57,13 +79,8 @@ static unsigned int __stdcall worker_thread(void* arg)
         if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0)
             return 0;
         InterlockedIncrement(&g_pool.wakes_last);   // [POOL-AUTO] observability
-        for (;;) {
-            const LONG b = InterlockedDecrement(&g_pool.next_band) - 1;
-            if (b < 0) break;
-            g_pool.job.band_fn(g_pool.job.user, static_cast<int>(b));
-        }
-        if (InterlockedDecrement(&g_pool.remaining) == 0)
-            SetEvent(g_pool.done_event);
+        grab_bands(g_pool.job);
+        join_decrement();
     }
 }
 
@@ -137,14 +154,21 @@ const char* sweep_window_tick()
     // population (the w6 dip candidate). Random keeps every flip a fresh
     // sample and decorrelates the counts from any periodic external work.
     static char stamp[8];
+    const int hi = g_pool.count;
     if (g_sweepWindows <= 0) {
+        snprintf(stamp, sizeof(stamp), "w%d", g_pool.active);
+        return stamp;
+    }
+    if (hi < 2) {
+        // pool fell below the sweep floor (thread spawn shortfall): stamp
+        // reality and hold the rotation instead of picking a rung above the
+        // parked worker count (that used to mis-release counts)
         snprintf(stamp, sizeof(stamp), "w%d", g_pool.active);
         return stamp;
     }
     snprintf(stamp, sizeof(stamp), "w%d", g_sweepN);
     if (++g_sweepCount >= g_sweepWindows) {
         g_sweepCount = 0;
-        const int hi = g_pool.count < kMaxWorkers ? g_pool.count : kMaxWorkers;
         int next;
         do {
             next = 2 + (hi > 2 ? rand() % (hi - 1) : 0);
@@ -169,18 +193,21 @@ void run_parallel(const Job& job)
     // — the zoom original's nextBand = bands + 1; setting it to bands here
     // silently dropped band 0 / cut rows (the 13.12 zoom regression)
     g_pool.next_band = job.bands + 1;
-    g_pool.remaining = job.bands;      // one decrement per participant
+    // the join barrier counts PARTICIPANTS — the released workers plus the
+    // caller — not bands. The two coincide only because every consumer
+    // happens to pass worker_count()+1; seeding it from bands stalled the
+    // join forever on any skew (bands exceeding workers, gate changed
+    // mid-frame, spawn shortfall). min() guards against active > count;
+    // with this, any band count >= 1 is legal — the atomic grab distributes
+    // the surplus.
+    const int released = g_pool.active < g_pool.count ? g_pool.active : g_pool.count;
+    g_pool.remaining = released + 1;
     g_pool.wakes_last = 0;
-    g_pool.released_last = g_pool.active;
+    g_pool.released_last = released;
     ResetEvent(g_pool.done_event);
-    ReleaseSemaphore(g_pool.kick_sem, g_pool.active, NULL);   // [POOL-AUTO] the active gate
-    for (;;) {
-        const LONG b = InterlockedDecrement(&g_pool.next_band) - 1;
-        if (b < 0) break;
-        job.band_fn(job.user, static_cast<int>(b));
-    }
-    if (InterlockedDecrement(&g_pool.remaining) == 0)
-        SetEvent(g_pool.done_event);
+    ReleaseSemaphore(g_pool.kick_sem, released, NULL);   // [POOL-AUTO] the active gate
+    grab_bands(job);
+    join_decrement();
     WaitForSingleObject(g_pool.done_event, INFINITE);
 }
 
