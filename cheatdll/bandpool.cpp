@@ -41,6 +41,9 @@ Pool g_pool;
 int  g_sweepWindows = 0;
 int  g_sweepCount = 0;
 int  g_sweepN = 2;
+// per-session sweep PRNG (xorshift32): rand()/srand() would reseed the CRT's
+// process-wide state under /MD and is not thread-safe
+static unsigned long g_sweepRng = 0;
 
 // Pool-worker slot identity (see this_thread_slot in bandpool.h).
 thread_local int t_slot = -1;
@@ -76,8 +79,13 @@ static unsigned int __stdcall worker_thread(void* arg)
 {
     t_slot = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
     for (;;) {
-        if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0)
-            return 0;
+        if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0) {
+            // a valid handle's infinite wait does not fail; retry slowly
+            // rather than exit — a silently vanished worker strands released
+            // semaphore counts and skews the join
+            Sleep(1000);
+            continue;
+        }
         InterlockedIncrement(&g_pool.wakes_last);   // [POOL-AUTO] observability
         grab_bands(g_pool.job);
         join_decrement();
@@ -89,10 +97,20 @@ int ensure_workers(int target)
     if (target < 1) target = 1;
     if (target > kMaxWorkers) target = kMaxWorkers;
     if (!g_pool.started) {
+        // all-or-nothing: this used to set started before validating, so a
+        // partial Create failure leaked the surviving handle and locked out
+        // every retry; later calls then spawned workers against the NULL
+        // semaphore, which died instantly on WAIT_FAILED
+        HANDLE sem = CreateSemaphore(NULL, 0, kMaxWorkers, NULL);
+        HANDLE ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+        if (!sem || !ev) {
+            if (sem) CloseHandle(sem);
+            if (ev) CloseHandle(ev);
+            return 0;
+        }
+        g_pool.kick_sem = sem;
+        g_pool.done_event = ev;
         g_pool.started = true;
-        g_pool.kick_sem = CreateSemaphore(NULL, 0, kMaxWorkers, NULL);
-        g_pool.done_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-        if (!g_pool.kick_sem || !g_pool.done_event) return 0;
     }
     // grow an already-started pool on demand ([POOL-AUTO] sweeps need the
     // full 2..8 range even if the startup target was lower)
@@ -138,7 +156,6 @@ void set_sweep(int windows_per_count)
         ensure_workers(kMaxWorkers);       // force-grow so every rung exists
         if (g_sweepN > g_pool.count) g_sweepN = g_pool.count;
         g_pool.active = g_sweepN;          // the FIRST window runs at 2
-        srand(static_cast<unsigned>(GetTickCount()));   // per-session sequence
     }
 }
 
@@ -171,7 +188,11 @@ const char* sweep_window_tick()
         g_sweepCount = 0;
         int next;
         do {
-            next = 2 + (hi > 2 ? rand() % (hi - 1) : 0);
+            if (g_sweepRng == 0) g_sweepRng = GetTickCount() | 1u;   // per-session sequence
+            g_sweepRng ^= g_sweepRng << 13;
+            g_sweepRng ^= g_sweepRng >> 17;
+            g_sweepRng ^= g_sweepRng << 5;
+            next = 2 + static_cast<int>(g_sweepRng % static_cast<unsigned long>(hi - 1));
         } while (next == g_sweepN && hi > 2);
         g_sweepN = next;
         g_pool.active = g_sweepN;          // the NEXT window runs at the new count
