@@ -33,7 +33,8 @@ struct Job {
 
 // Pool-worker identity for the instrumented paths. Returns the calling
 // thread's worker slot (0..count-1) inside a pool worker thread, -1 on the
-// main thread and every foreign thread. Timing accumulators keyed by this
+// main thread and every foreign thread. Backed by a classic TlsAlloc index
+// (thread_local is unusable on XP). Timing accumulators keyed by this
 // slot (rendertiming buckets, slpblit path timing) stay race-free when band
 // workers execute instrumented code: each worker writes its own row, and the
 // consumer merges the rows at report time (all workers are parked between
@@ -48,6 +49,9 @@ int worker_count();
 
 // Fork-join: kicks the parked workers, the calling thread grabs bands too,
 // joins, returns. Single-threaded fallback when the pool never started.
+// Any band count >= 1 is legal: bands may exceed the participant count (the
+// atomic grab distributes the surplus) — the join barrier is participant-
+// counted. Config APIs (set_sweep, set_active_workers) are game-thread-only.
 void run_parallel(const Job& job);
 
 // [POOL-AUTO] active-worker gate + sweep. worker_count() returns the ACTIVE
@@ -62,8 +66,9 @@ int woken_last();                        // workers actually woken by the last j
                                          // (== released_last when the gate is
                                          // honored; > released = semaphore
                                          // residual counts)
-void set_sweep(int windows_per_count);   // 0 = off; N >= 2 arms the 2..8 rotation
+void set_sweep(int windows_per_count);   // 0 = off; N >= 2 arms random picks from [2..count]
 int sweep_windows_per_phase();
-const char* sweep_window_tick();         // stamp of the COMPLETED window, then advances 2..8
+const char* sweep_window_tick();         // stamp of the COMPLETED window, then picks the
+                                         // next count at random
 
 } // namespace bandpool

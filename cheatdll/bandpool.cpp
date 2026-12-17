@@ -38,10 +38,11 @@ struct Pool {
 
 Pool g_pool;
 
-// [POOL-AUTO] sweep state: flips the active worker count 2..8 every N
-// rendertiming windows (see bandpool.h). While armed, the rotating count
-// overrides the manual gate; the pool is force-grown to kMaxWorkers at arm
-// time so the whole range is covered even if the startup target was lower.
+// [POOL-AUTO] sweep state: flips the active worker count to a random pick
+// from [2..count] every N rendertiming windows (see bandpool.h). While armed,
+// the rotating count overrides the manual gate; the pool is force-grown to
+// kMaxWorkers at arm time so the whole range is covered even if the startup
+// target was lower.
 int  g_sweepWindows = 0;
 int  g_sweepCount = 0;
 int  g_sweepN = 2;
@@ -49,12 +50,34 @@ int  g_sweepN = 2;
 // process-wide state under /MD and is not thread-safe
 static unsigned long g_sweepRng = 0;
 
-// Pool-worker slot identity (see this_thread_slot in bandpool.h).
-thread_local int t_slot = -1;
+// Pool-worker slot identity (see this_thread_slot in bandpool.h). A classic
+// TlsAlloc index instead of thread_local: native TLS (__declspec(thread)) is
+// unreliable for load-late injected DLLs on XP. The DLL is never unloaded, so
+// the index lives for the process lifetime and is never freed.
+static DWORD g_slotTls = TLS_OUT_OF_INDEXES;
+
+// race-safe single allocation: this_thread_slot may be hit from any thread
+static DWORD slot_tls_index()
+{
+    if (g_slotTls != TLS_OUT_OF_INDEXES) return g_slotTls;
+    const DWORD idx = TlsAlloc();
+    if (idx == TLS_OUT_OF_INDEXES) return TLS_OUT_OF_INDEXES;
+    const DWORD existing = static_cast<DWORD>(InterlockedCompareExchange(
+        reinterpret_cast<volatile LONG*>(&g_slotTls), static_cast<LONG>(idx),
+        static_cast<LONG>(TLS_OUT_OF_INDEXES)));
+    if (existing != TLS_OUT_OF_INDEXES) {
+        TlsFree(idx);                  // lost the race; keep the winner
+        return existing;
+    }
+    return idx;
+}
 
 int this_thread_slot()
 {
-    return t_slot;
+    if (g_slotTls == TLS_OUT_OF_INDEXES) return -1;
+    // stored as slot+1 so NULL (never-set) stays unambiguous; reads as -1 on
+    // the main thread and every foreign thread
+    return static_cast<int>(reinterpret_cast<intptr_t>(TlsGetValue(g_slotTls))) - 1;
 }
 
 // one shared copy of the zoom-present grab loop (the worker and caller used
@@ -81,7 +104,10 @@ static void join_decrement()
 
 static unsigned int __stdcall worker_thread(void* arg)
 {
-    t_slot = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
+    const int slot = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
+    const DWORD tls = slot_tls_index();
+    if (tls != TLS_OUT_OF_INDEXES)
+        TlsSetValue(tls, reinterpret_cast<LPVOID>(static_cast<intptr_t>(slot) + 1));
     for (;;) {
         if (WaitForSingleObject(g_pool.kick_sem, INFINITE) != WAIT_OBJECT_0) {
             // a valid handle's infinite wait does not fail; retry slowly
@@ -121,7 +147,7 @@ int ensure_workers(int target)
         g_pool.started = true;
     }
     // grow an already-started pool on demand ([POOL-AUTO] sweeps need the
-    // full 2..8 range even if the startup target was lower)
+    // full 2..kMaxWorkers range even if the startup target was lower)
     while (g_pool.count < target && g_pool.count < kMaxWorkers) {
         HANDLE h = reinterpret_cast<HANDLE>(_beginthreadex(
             NULL, 0, worker_thread,
@@ -130,8 +156,7 @@ int ensure_workers(int target)
         if (!h) break;
         g_pool.handles[g_pool.count++] = h;
     }
-    if (g_pool.active > g_pool.count) g_pool.active = g_pool.count;
-    if (g_pool.active == 0) g_pool.active = g_pool.count;
+    if (g_pool.active <= 0 || g_pool.active > g_pool.count) g_pool.active = g_pool.count;
     return g_pool.count;
 }
 
@@ -172,9 +197,9 @@ int sweep_windows_per_phase() { return g_sweepWindows; }
 const char* sweep_window_tick()
 {
     // stamp the COMPLETED window with the count it ran under, then pick the
-    // NEXT count AT RANDOM from [2..max] and apply it to the gate. Random
+    // NEXT count AT RANDOM from [2..count] and apply it to the gate. Random
     // order (instead of +1 cycling) rules out aliasing: on 16-LP systems the
-    // sequential 2..8 cycle is ~30 s, exactly the period of common
+    // sequential 2..N cycle is ~30 s, exactly the period of common
     // background activity, which phase-locks onto one rung and biases its
     // population (the w6 dip candidate). Random keeps every flip a fresh
     // sample and decorrelates the counts from any periodic external work.
@@ -216,6 +241,13 @@ void run_parallel(const Job& job)
             job.band_fn(job.user, b);
         return;
     }
+    // nested fork-join would corrupt the single job slot — run inline instead
+    static volatile LONG g_inJob = 0;
+    if (InterlockedCompareExchange(&g_inJob, 1, 0) != 0) {
+        for (int b = 0; b < job.bands; ++b)
+            job.band_fn(job.user, b);
+        return;
+    }
     g_pool.job = job;
     // counts down THROUGH the terminating empty grab (band indices run
     // bands-1 .. 0, then one decrement returns 0 -> b = -1 ends the loop)
@@ -244,6 +276,7 @@ void run_parallel(const Job& job)
     // when a job starts.
     if (InterlockedDecrement(&g_pool.remaining) != 0)
         WaitForSingleObject(g_pool.done_event, INFINITE);
+    g_inJob = 0;
 }
 
 } // namespace bandpool
