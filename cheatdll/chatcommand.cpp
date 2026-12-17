@@ -978,8 +978,8 @@ bool check_chat_command(const char* str)
         if (!_stricmp(arg, "on") || !_stricmp(arg, "1"))
         {
             presentasync_set_trace(true);
-            chat("rttrace: on - [RTT] brackets armed (fence/wrk blit/wm paint/"
-                 "inline/mouse); watch the log tail when it hangs");
+            chat("rttrace: on - [RTT] brackets armed (wrk blit/wm paint/inline/"
+                 "mouse draw+erase); watch the log tail when it hangs");
         }
         else if (!_stricmp(arg, "off") || !_stricmp(arg, "0"))
         {

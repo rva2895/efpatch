@@ -162,11 +162,6 @@ bool present_idle() {
 void join_present(const char* what) {
     if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
     const std::uint64_t start = qpcNow();
-#ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main fence wait enter queued=%ld inflight=%ld\r\n",
-           static_cast<long>(g_presentQueued),
-           static_cast<long>(g_presentInFlight));
-#endif
     const std::uint64_t deadline =
         start + static_cast<std::uint64_t>(kFenceGiveupMs / g_msPerCount);
     bool gave_up = false;
@@ -217,7 +212,6 @@ void join_present(const char* what) {
         presentasync_log(line);
     }
 #ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main fence wait exit %.2f ms (%s)\r\n", waited_ms, what);
     rendertiming_cm_add(rendertiming::kBucketPresentFence,
                         static_cast<std::uint64_t>(waited_ms / g_msPerCount), 1);
 #endif
