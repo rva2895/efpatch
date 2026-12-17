@@ -154,7 +154,12 @@ bool present_idle() {
 // nudges coalesce into the blit it is about to run) and in-flight at
 // completion, so draining the loop guarantees every pending blit has
 // completed before the writer proceeds.
-void join_present() {
+//
+// Every join that actually WAITS logs one line with its wall (the idle
+// early-return is silent - most joins find nothing pending). The what tag
+// names the call site, so the wait distribution per join point is readable
+// straight from the log.
+void join_present(const char* what) {
     if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
     const std::uint64_t start = qpcNow();
 #ifdef EFPATCH_RENDER_TIMING
@@ -172,6 +177,7 @@ void join_present() {
             static_cast<DWORD>(1.0 + (deadline - now) * g_msPerCount);
         WaitForSingleObject(g_presentDone, remain_ms);
     }
+    const double waited_ms = (qpcNow() - start) * g_msPerCount;
     if (gave_up) {
         InterlockedExchange(&g_presentQueued, 0);   // disown: the worker's blit
                                                     // completes (or errors) on
@@ -182,10 +188,10 @@ void join_present() {
             ++g_fenceGiveupLogs;
             char line[192]{};
             std::snprintf(line, sizeof(line),
-                          "[RT] present fence GAVE UP after %.1f ms - worker blit "
+                          "[RT] present fence GAVE UP after %.1f ms (%s) - worker blit "
                           "stalled (occlusion/mode change/driver); blit disowned, "
                           "lifetime giveups %llu\r\n",
-                          (qpcNow() - start) * g_msPerCount,
+                          waited_ms, what,
                           static_cast<unsigned long long>(g_fenceGiveups));
             presentasync_log(line);
         }
@@ -202,9 +208,18 @@ void join_present() {
         }
     } else {
         g_fenceGiveupStreak = 0;
+        char line[128]{};
+        std::snprintf(line, sizeof(line),
+                      "[PA] fence join %s: waited %.3f ms (queued %ld, inflight %ld)\r\n",
+                      what, waited_ms,
+                      static_cast<long>(g_presentQueued),
+                      static_cast<long>(g_presentInFlight));
+        presentasync_log(line);
     }
 #ifdef EFPATCH_RENDER_TIMING
-    rendertiming_cm_add(rendertiming::kBucketPresentFence, qpcNow() - start, 1);
+    tracef("[RTT] main fence wait exit %.2f ms (%s)\r\n", waited_ms, what);
+    rendertiming_cm_add(rendertiming::kBucketPresentFence,
+                        static_cast<std::uint64_t>(waited_ms / g_msPerCount), 1);
 #endif
 }
 
@@ -269,7 +284,7 @@ const char* auto_tick() {
 // The fence runs at ENTRY, before anything in the handler writes a surface.
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
-    join_present();
+    join_present("wm paint");
     const std::uint64_t start = qpcNow();
 #ifdef EFPATCH_RENDER_TIMING
     tracef("[RTT] main wm paint enter\r\n");
@@ -320,7 +335,7 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
 // MUST mirror that stack contract: fastcall with dMode on the stack
 // (ret 4) and the trampoline called WITH dMode.
 void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*, int dMode) {
-    join_present();
+    join_present("mouse draw");
 #ifdef EFPATCH_RENDER_TIMING
     tracef("[RTT] main mouse draw enter\r\n");
 #endif
@@ -330,7 +345,7 @@ void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*, int dMode) {
 #endif
 }
 void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
-    join_present();
+    join_present("mouse erase");
 #ifdef EFPATCH_RENDER_TIMING
     tracef("[RTT] main mouse erase enter\r\n");
 #endif
@@ -532,7 +547,7 @@ void presentasync_init(HMODULE module) {
 
 void presentasync_set_present_async(bool on) {
     if (on) ensure_present_thread();
-    join_present();          // drain before the flip (either direction)
+    join_present("present toggle");          // drain before the flip (either direction)
     g_presentAsync = on;
     char line[128]{};
     std::snprintf(line, sizeof(line),
