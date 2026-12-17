@@ -21,15 +21,19 @@ struct Pool {
     int active = 0;              // [POOL-AUTO] gate: workers released per job
                                  // (= worker_count(); <= count). Set to count
                                  // by ensure_workers when unmanaged.
-    volatile LONG wakes_last = 0; // [POOL-AUTO] workers actually woken by the
+    __declspec(align(64)) volatile LONG wakes_last = 0; // [POOL-AUTO] workers actually woken by the
                                   // last job (observability: released vs woken)
     int released_last = 0;       // counts released for the last job
     bool started = false;
     // the current job (published by run_parallel; frame consumers are
     // sequential within a frame, so one current job is safe)
     Job job = {};
-    volatile LONG next_band = 0; // atomic band grab, counts down from bands
-    volatile LONG remaining = 0; // join barrier: one decrement per participant
+    // hot lines: every participant hits next_band on every band grab and
+    // remaining on every join decrement (and wakes_last at kick) — each owns
+    // a full cache line so none of them false-share each other or the
+    // per-frame job write above
+    __declspec(align(64)) volatile LONG next_band = 0; // atomic band grab, counts down from bands
+    __declspec(align(64)) volatile LONG remaining = 0; // join barrier: one decrement per participant
 };
 
 Pool g_pool;
@@ -87,7 +91,11 @@ static unsigned int __stdcall worker_thread(void* arg)
             continue;
         }
         InterlockedIncrement(&g_pool.wakes_last);   // [POOL-AUTO] observability
-        grab_bands(g_pool.job);
+        // snapshot the job: band_fn could legally scribble globals, so reading
+        // g_pool.job inside the loop would re-load it (off the contended
+        // lines) after every band
+        const Job j = g_pool.job;
+        grab_bands(j);
         join_decrement();
     }
 }
@@ -225,11 +233,17 @@ void run_parallel(const Job& job)
     g_pool.remaining = released + 1;
     g_pool.wakes_last = 0;
     g_pool.released_last = released;
-    ResetEvent(g_pool.done_event);
     ReleaseSemaphore(g_pool.kick_sem, released, NULL);   // [POOL-AUTO] the active gate
     grab_bands(job);
-    join_decrement();
-    WaitForSingleObject(g_pool.done_event, INFINITE);
+    // the caller's join, split from the worker's (join_decrement): when the
+    // caller is not last, some participant saw remaining == 0 and set the
+    // auto-reset event — wait and consume it; when the caller IS last, nobody
+    // waits, so skip the SetEvent + Wait syscall pair entirely. No ResetEvent
+    // at publish: exactly one participant sees remaining == 0 per job and
+    // every Set is consumed by exactly one wait, so the event is always clear
+    // when a job starts.
+    if (InterlockedDecrement(&g_pool.remaining) != 0)
+        WaitForSingleObject(g_pool.done_event, INFINITE);
 }
 
 } // namespace bandpool
