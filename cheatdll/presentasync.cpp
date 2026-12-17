@@ -137,9 +137,16 @@ constexpr double kFenceGiveupMs = 100.0;
 std::uint64_t g_fenceGiveups = 0;    // lifetime events
 int g_fenceGiveupStreak = 0;         // consecutive (reset by a clean drain)
 int g_fenceGiveupLogs = 0;           // bounded log lines
+std::uint64_t g_pollSkips = 0;       // cursor redraws skipped while a present was busy
 
 bool present_gate() {
     return g_presentAutoWindows > 0 ? g_presentAutoOn : g_presentAsync;
+}
+
+// Idle = nothing queued and no blit in flight (async off counts as idle:
+// presents run inline on the calling thread and cannot race anything).
+bool present_idle() {
+    return !g_presentQueued && !(g_presentInFlight && present_gate());
 }
 
 // Fence: called at RT_WmPaint entry (and by the cursor wrappers before
@@ -333,12 +340,29 @@ void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
 #endif
 }
 
-// [PRESENT-FENCE] + timing, merged in one hook (a second row on the same
-// address was always refused as pre-hooked by this one). NO trace brackets:
-// Poll fires from many engine loops (game, menus, comm poll), far too hot
-// for per-call lines.
+// [POLL-SKIP] when a present is queued or in flight, the cursor redraw is
+// SKIPPED, not fenced: fencing here stalled the game update behind the
+// in-flight blit (~1-2 ms of worker wake latency per mouse event). But Poll
+// is NOT skipped wholesale - its top branch calls
+// TCommunications_Handler::pollReceieve (network receive, throttled 50 ms),
+// which is game-critical and must run every time. The wrapper therefore
+// runs the trampoline with custom_draw temporarily cleared: the engine's
+// own gate (active && custom_draw && GameMode && GameEnabled && throttle &&
+// update_mouse_position) then skips ONLY the primary-surface redraw
+// (restore Blt, save Blt reading the primary, cursor). Skipping the redraw
+// leaves Poll's save/restore bookkeeping untouched (self-consistent per
+// call) and the cursor updates at the next idle poll or handler-tail draw
+// (<= 1 frame lag). Skipped polls are not timed into B_MousePoll (their
+// cost is the comm poll alone, not a cursor redraw); counted instead.
 void __fastcall RT_MousePoll(TMousePointer* mouse, void*) {
-    join_present();
+    if (!present_idle()) {
+        const int saved = mouse->custom_draw;
+        mouse->custom_draw = 0;              // comm poll only - no cursor redraw
+        reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
+        mouse->custom_draw = saved;
+        ++g_pollSkips;
+        return;
+    }
     const std::uint64_t start = qpcNow();
     reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
 #ifdef EFPATCH_RENDER_TIMING
@@ -524,24 +548,26 @@ int presentasync_write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
                          "present: async %s, queued %ld, in-flight %ld, last blit %.3f ms, "
-                         "fence giveups %llu",
+                         "fence giveups %llu, poll skips %llu",
                          present_gate() ? "on" : "off",
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
                          g_presentLastUs * 0.001,
-                         static_cast<unsigned long long>(g_fenceGiveups));
+                         static_cast<unsigned long long>(g_fenceGiveups),
+                         static_cast<unsigned long long>(g_pollSkips));
 }
 
 int presentasync_write_fence_line(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
                          "async %s, blit last %.3f ms, queued %ld, in-flight %ld, "
-                         "giveups %llu",
+                         "giveups %llu, poll skips %llu",
                          present_gate() ? "on" : "off",
                          g_presentLastUs * 0.001,
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
-                         static_cast<unsigned long long>(g_fenceGiveups));
+                         static_cast<unsigned long long>(g_fenceGiveups),
+                         static_cast<unsigned long long>(g_pollSkips));
 }
 
 #ifdef EFPATCH_RENDER_TIMING
