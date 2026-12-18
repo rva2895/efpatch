@@ -33,9 +33,8 @@ namespace {
 // address deltas, re-checked at install time by the shared decoder) ---
 constexpr std::uintptr_t kGameWmPaint = 0x00429830;      // RGE_Base_Game::handle_paint - the WM_PAINT handler wall
 constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;  // TDrawSystem::Paint - the present (DDraw Blt backbuffer -> primary, DDBLT_WAIT)
-constexpr std::uintptr_t kMousePtrDraw = 0x0049F630;     // TMousePointer::draw - cursor Blt + render_area lock (mode 1)
-constexpr std::uintptr_t kMousePtrErase = 0x0049F930;    // TMousePointer::erase
-constexpr std::uintptr_t kMousePoll = 0x0049FBE0;        // TMousePointer::Poll - movement redraw ON THE PRIMARY (restore Blt, save Blt reading the primary, cursor BltFast/shape_draw)
+// The TMousePointer hooks (draw/erase/Poll/dtor/setup/Restore) live in
+// mousepointer.cpp - the owned cursor implementation.
 
 // --- log (the module owns the file; rendertiming's report and this
 // feature's state lines both write through presentasync_log) ---
@@ -94,16 +93,10 @@ std::uint64_t qpcNow() {
 // so every original is reached through a trampoline entry pointer) ---
 using Fn_WmPaint = int (__thiscall*)(RGE_Base_Game*, HWND, unsigned, unsigned, int);
 using Fn_DrawSystemPaint = void (__thiscall*)(TDrawSystem*, tagRECT*);
-using Fn_MousePtr = void (__thiscall*)(TMousePointer*);              // erase/poll: no stack args
-using Fn_MousePtrDraw = void (__thiscall*)(TMousePointer*, int);     // draw: dMode on the stack
-using Fn_MousePoll = void (__thiscall*)(TMousePointer*);
 
 // trampoline entries, filled by installHooks in table order
 void* g_tr_wmPaint;
 void* g_tr_drawSystemPaint;
-void* g_tr_mousePtrDraw;
-void* g_tr_mousePtrErase;
-void* g_tr_mousePoll;
 
 // --- feature state ---
 HANDLE g_presentKick = nullptr;      // auto-reset: one blit per signal
@@ -137,16 +130,12 @@ constexpr double kFenceGiveupMs = 100.0;
 std::uint64_t g_fenceGiveups = 0;    // lifetime events
 int g_fenceGiveupStreak = 0;         // consecutive (reset by a clean drain)
 int g_fenceGiveupLogs = 0;           // bounded log lines
-std::uint64_t g_pollSkips = 0;       // cursor redraws skipped while a present was busy
+volatile std::uint64_t g_nudgeQpc = 0;  // the last present request timestamp (the wake measurement)
+volatile LONG g_wakeLastUs = 0;         // the last nudge->claim wall (us; an upper bound - it
+                                        // includes any cursor-pass work running at the wake)
 
 bool present_gate() {
     return g_presentAutoWindows > 0 ? g_presentAutoOn : g_presentAsync;
-}
-
-// Idle = nothing queued and no blit in flight (async off counts as idle:
-// presents run inline on the calling thread and cannot race anything).
-bool present_idle() {
-    return !g_presentQueued && !(g_presentInFlight && present_gate());
 }
 
 // Fence: called at RT_WmPaint entry (and by the cursor wrappers before
@@ -219,32 +208,49 @@ void join_present(const char* what) {
 
 static unsigned __stdcall present_thread(void*) {
     for (;;) {
-        if (WaitForSingleObject(g_presentKick, INFINITE) != WAIT_OBJECT_0)
-            return 0;
-        // claim: everything pending at this moment coalesces into this blit.
-        // in-flight raised BEFORE queued drops so the fence's
-        // (queued || in-flight) condition never shows a gap.
-        InterlockedExchange(&g_presentInFlight, 1);
-        InterlockedExchange(&g_presentQueued, 0);
+        // Wait for a present request or the next cursor-overlay deadline (the
+        // engine's own 34 ms poll cadence, now on the worker - the cursor
+        // stays responsive independent of the frame rate).
+        const DWORD timeout = mousepointer_wait_timeout();
+        const DWORD w = WaitForSingleObject(g_presentKick, timeout);
+
+        bool blitRan = false;
+        if (w == WAIT_OBJECT_0) {
+            // claim: everything pending at this moment coalesces into this blit.
+            // in-flight raised BEFORE queued drops so the fence's
+            // (queued || in-flight) condition never shows a gap.
+            InterlockedExchange(&g_presentInFlight, 1);
+            InterlockedExchange(&g_presentQueued, 0);
+            // the wake measurement: the nudge -> the claim (an upper bound: it
+            // includes any cursor-pass work running at the wake)
+            g_wakeLastUs = static_cast<LONG>(
+                static_cast<double>(qpcNow() - g_nudgeQpc) * g_msPerCount * 1000.0);
 #ifdef EFPATCH_RENDER_TIMING
-        tracef("[RTT] wrk blit enter\r\n");
+            tracef("[RTT] wrk blit enter\r\n");
 #endif
-        const std::uint64_t start = qpcNow();
-        reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
-            g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
-        // counts -> MICROSECONDS: counts * (1e6 / QPC freq). The old
-        // "/ 1000" assumed 1 ns counts; QPC runs at 10 MHz on this machine
-        // (100 ns/count), so the reported blit wall was 100x too small -
-        // "blit last 0.03 ms" was really ~3 ms (the fence-join waits match).
-        g_presentLastUs = static_cast<LONG>(
-            static_cast<double>(qpcNow() - start) * g_msPerCount * 1000.0);
+            const std::uint64_t start = qpcNow();
+            reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
+                g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
+            // counts -> MICROSECONDS: counts * (1e6 / QPC freq). The old
+            // "/ 1000" assumed 1 ns counts; QPC runs at 10 MHz on this machine
+            // (100 ns/count), so the reported blit wall was 100x too small -
+            // "blit last 0.03 ms" was really ~3 ms (the fence-join waits match).
+            g_presentLastUs = static_cast<LONG>(
+                static_cast<double>(qpcNow() - start) * g_msPerCount * 1000.0);
 #ifdef EFPATCH_RENDER_TIMING
-        tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
+            tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
 #endif
-        // idle BEFORE the final signal: a fence waking on done must observe
-        // the idle pair (queued == 0, in-flight == 0) or keep waiting
-        InterlockedExchange(&g_presentInFlight, 0);
-        SetEvent(g_presentDone);
+            // idle BEFORE the final signal: a fence waking on done must observe
+            // the idle pair (queued == 0, in-flight == 0) or keep waiting
+            InterlockedExchange(&g_presentInFlight, 0);
+            SetEvent(g_presentDone);
+            blitRan = true;
+        }
+
+        // The cursor pass: after a blit (the overlay was wiped/replaced) or at
+        // the periodic deadline (mouse movement - the engine's own 34 ms poll
+        // throttle, now on the worker).
+        mousepointer_tick(blitRan);
     }
 }
 
@@ -298,7 +304,9 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 }
 
 // [PRESENT-ASYNC] every call to TDrawSystem::Paint is a NUDGE when async is
-// on; with async off the vanilla inline blit runs (and is timed).
+// on; with async off the vanilla inline blit runs (and is timed). The cursor
+// visual is the worker's overlay (mousepointer.cpp) - independent of this
+// call.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (!present_gate()) {
         const std::uint64_t start = qpcNow();
@@ -321,68 +329,15 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (rect) { g_presentRectVal = *rect; g_presentRectNull = false; }
     else      { g_presentRectNull = true; }
     g_presentSystem = system;
+    g_nudgeQpc = qpcNow();
     InterlockedExchange(&g_presentQueued, 1);
     SetEvent(g_presentKick);
 }
 
-// [PRESENT-FENCE] the cursor wrappers join the in-flight blit before their
-// own Blts (draw/erase write the render-surface side; the merged Poll hook
-// below fences the primary-surface redraw path).
-
-// [ABI] TMousePointer::draw takes dMode as a STACK argument (thiscall,
-// callee-clean ret 4; the handler calls draw(mouse, 0|1)). The wrapper
-// MUST mirror that stack contract: fastcall with dMode on the stack
-// (ret 4) and the trampoline called WITH dMode.
-void __fastcall RT_MousePtrDraw(TMousePointer* mp, void*, int dMode) {
-    join_present("mouse draw");
-#ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main mouse draw enter\r\n");
-#endif
-    reinterpret_cast<Fn_MousePtrDraw>(g_tr_mousePtrDraw)(mp, dMode);
-#ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main mouse draw exit\r\n");
-#endif
-}
-void __fastcall RT_MousePtrErase(TMousePointer* mp, void*) {
-    join_present("mouse erase");
-#ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main mouse erase enter\r\n");
-#endif
-    reinterpret_cast<Fn_MousePtr>(g_tr_mousePtrErase)(mp);
-#ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main mouse erase exit\r\n");
-#endif
-}
-
-// [POLL-SKIP] when a present is queued or in flight, the cursor redraw is
-// SKIPPED, not fenced: fencing here stalled the game update behind the
-// in-flight blit (~1-2 ms of worker wake latency per mouse event). But Poll
-// is NOT skipped wholesale - its top branch calls
-// TCommunications_Handler::pollReceieve (network receive, throttled 50 ms),
-// which is game-critical and must run every time. The wrapper therefore
-// runs the trampoline with custom_draw temporarily cleared: the engine's
-// own gate (active && custom_draw && GameMode && GameEnabled && throttle &&
-// update_mouse_position) then skips ONLY the primary-surface redraw
-// (restore Blt, save Blt reading the primary, cursor). Skipping the redraw
-// leaves Poll's save/restore bookkeeping untouched (self-consistent per
-// call) and the cursor updates at the next idle poll or handler-tail draw
-// (<= 1 frame lag). Skipped polls are not timed into B_MousePoll (their
-// cost is the comm poll alone, not a cursor redraw); counted instead.
-void __fastcall RT_MousePoll(TMousePointer* mouse, void*) {
-    if (!present_idle()) {
-        const int saved = mouse->custom_draw;
-        mouse->custom_draw = 0;              // comm poll only - no cursor redraw
-        reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
-        mouse->custom_draw = saved;
-        ++g_pollSkips;
-        return;
-    }
-    const std::uint64_t start = qpcNow();
-    reinterpret_cast<Fn_MousePoll>(g_tr_mousePoll)(mouse);
-#ifdef EFPATCH_RENDER_TIMING
-    rendertiming_cm_add(rendertiming::kBucketMousePoll, qpcNow() - start, 1);
-#endif
-}
+// [CURSOR-OVERLAY] the cursor visual (draw/erase/Poll's redraw) moved to
+// mousepointer.cpp - the owned worker-side implementation. The trio wrappers
+// that used to fence and redraw here are gone; mousepointer's hooks capture
+// the mouse object and its Poll hook replicates the comm-poll.
 
 // --- installer ---
 bool installHooks() {
@@ -403,16 +358,6 @@ bool installHooks() {
         { kGameWmPaint, 15, &g_tr_wmPaint, reinterpret_cast<void*>(&RT_WmPaint) },
         // TDrawSystem::Paint: sub esp,20h(3) push ebp(1) push esi(1) mov esi,ecx(2) push edi(1)
         { kDrawSystemPaint, 8, &g_tr_drawSystemPaint, reinterpret_cast<void*>(&RT_DrawSystemPaint) },
-        // draw: push ecx ebx ebp esi(4) mov esi,ecx(2) push edi(1)
-        //       - dMode rides the stack (ret 4 convention, see the wrapper)
-        { kMousePtrDraw, 7, &g_tr_mousePtrDraw, reinterpret_cast<void*>(&RT_MousePtrDraw) },
-        // erase: push esi(1) mov esi,ecx(2) push edi(1) mov eax,[esi+134h](6)
-        //        - stolen MUST be >= 5: the entry patch itself is a 5-byte jmp
-        { kMousePtrErase, 10, &g_tr_mousePtrErase, reinterpret_cast<void*>(&RT_MousePtrErase) },
-        // poll: push ecx ebx esi edi(4) mov esi,ecx(2) mov [esp+0Ch],0(8)
-        //       - the merged fence+timing row (a second row on this address
-        //       was always refused as pre-hooked by this one)
-        { kMousePoll, 14, &g_tr_mousePoll, reinterpret_cast<void*>(&RT_MousePoll) },
     };
     constexpr int kHookEntryCount = sizeof(rows) / sizeof(rows[0]);
 
@@ -421,9 +366,12 @@ bool installHooks() {
         *r.trampoline_out = hooktramp_install(r.target, r.hook, r.stolen);
         if (*r.trampoline_out) ++installed;
     }
+    // The cursor overlay hooks (draw/erase/Poll/dtor/setup/Restore) install
+    // through mousepointer's own module.
+    mousepointer_install_hooks();
     char line[160]{};
     std::snprintf(line, sizeof(line),
-                  "[PA] present-async hooks installed: %d/%d\r\n",
+                  "[PA] present-async hooks installed: %d/%d (+ mousepointer)\r\n",
                   installed, kHookEntryCount);
     presentasync_log(line);
     return installed == kHookEntryCount;
@@ -562,26 +510,26 @@ int presentasync_write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
                          "present: async %s, queued %ld, in-flight %ld, last blit %.3f ms, "
-                         "fence giveups %llu, poll skips %llu",
+                         "blit wake %.3f ms, fence giveups %llu",
                          present_gate() ? "on" : "off",
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
                          g_presentLastUs * 0.001,
-                         static_cast<unsigned long long>(g_fenceGiveups),
-                         static_cast<unsigned long long>(g_pollSkips));
+                         g_wakeLastUs * 0.001,
+                         static_cast<unsigned long long>(g_fenceGiveups));
 }
 
 int presentasync_write_fence_line(char* out, int cap) {
     if (!out || cap <= 0) return 0;
     return std::snprintf(out, static_cast<size_t>(cap),
-                         "async %s, blit last %.3f ms, queued %ld, in-flight %ld, "
-                         "giveups %llu, poll skips %llu",
+                         "async %s, blit last %.3f ms, wake %.3f ms, queued %ld, in-flight %ld, "
+                         "giveups %llu",
                          present_gate() ? "on" : "off",
                          g_presentLastUs * 0.001,
+                         g_wakeLastUs * 0.001,
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
-                         static_cast<unsigned long long>(g_fenceGiveups),
-                         static_cast<unsigned long long>(g_pollSkips));
+                         static_cast<unsigned long long>(g_fenceGiveups));
 }
 
 #ifdef EFPATCH_RENDER_TIMING
