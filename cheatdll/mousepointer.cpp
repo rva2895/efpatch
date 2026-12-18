@@ -72,7 +72,9 @@ static bool g_ovAlive = false;     // the overlay pixels are on the primary
 static RECT g_ovRect = {};         // where the cursor was last drawn
 static RECT g_ovSaveRect = {};     // the saved-background rect in save_area
 static std::uint64_t g_nextTick = 0;        // the next periodic refresh (QPC)
-constexpr double kCursorRedrawMs = 0x22;    // 34 ms - the engine's own poll throttle
+constexpr unsigned kCursorRedrawMs = 12;    // the MP mouse-lag patch's draw throttle
+                                            // (miscbugfix: draw+56, 34 ms -> 12 ms) - the
+                                            // overlay's movement cadence matches it
 
 // --- the lifecycle suspend handshake (see the hooks below) ---
 volatile LONG g_reconfig = 0;
@@ -106,6 +108,11 @@ void overlay_draw(TMousePointer* mp) {
                                 DDBLT_WAIT, 0);
     mp->save_area->DrawSurface->Blt(&mp->new_save_rect, mp->PrimarySurface,
                                     &mp->mouse_rect, DDBLT_WAIT, 0);
+    // The palette fix (setPaletteHooks, EF): the cursor's transparent palette
+    // index is 252, not 0 - mirror the patched draw/Poll, which re-assert the
+    // surface color key before every BltFast.
+    TDrawArea__SetTrans(mp->cursors[mp->next_facet], 1,
+                        cd.gameVersion == VER_EF ? 252 : 0);
     mp->PrimarySurface->BltFast(mp->mouse_rect.left, mp->mouse_rect.top,
                                 mp->cursors[mp->next_facet]->DrawSurface, &mp->cursor_rect,
                                 DDBLTFAST_SRCCOLORKEY | DDBLTFAST_WAIT);
