@@ -41,3 +41,35 @@ int  presentasync_present_auto_windows();
 const char* presentasync_auto_tick();                       // per-window stamp + flip (rendertiming tick)
 void presentasync_set_trace(bool on);                       // /rttrace runtime switch
 #endif
+
+extern CRITICAL_SECTION g_ddraw_cs;
+
+void init_ddraw_sync();
+
+enum class DDrawLockMode {
+    Blocking, // Uses EnterCriticalSection
+    Try       // Uses TryEnterCriticalSection
+};
+
+struct DDrawLockGuard {
+    bool locked;
+
+    explicit DDrawLockGuard(DDrawLockMode mode = DDrawLockMode::Blocking) {
+        if (mode == DDrawLockMode::Try) {
+            locked = (TryEnterCriticalSection(&g_ddraw_cs) != FALSE);
+        }
+        else {
+            EnterCriticalSection(&g_ddraw_cs);
+            locked = true;
+        }
+    }
+
+    ~DDrawLockGuard() {
+        if (locked) {
+            LeaveCriticalSection(&g_ddraw_cs);
+        }
+    }
+
+    DDrawLockGuard(const DDrawLockGuard&) = delete;
+    DDrawLockGuard& operator=(const DDrawLockGuard&) = delete;
+};

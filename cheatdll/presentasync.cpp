@@ -28,6 +28,8 @@
 #include "rendertiming.h"
 #endif
 
+CRITICAL_SECTION g_ddraw_cs;
+
 namespace {
 
 // --- addresses (listing-verified; stolen byte counts from the listing's
@@ -209,21 +211,18 @@ void join_present(const char* what) {
 
 static unsigned __stdcall present_thread(void*) {
     for (;;) {
-        // Wait for a present request or the next cursor-overlay deadline (the
-        // engine's own 34 ms poll cadence, now on the worker - the cursor
-        // stays responsive independent of the frame rate).
-        const DWORD timeout = mousepointer_wait_timeout();
-        const DWORD w = WaitForSingleObject(g_presentKick, timeout);
+        // Present-only worker: the cursor is baked into the frame by main
+        // (mousepointer's owned draw pass in the handler, engine slots) BEFORE
+        // the nudge - the blit carries it. Nothing cursor-related runs here.
+        const DWORD w = WaitForSingleObject(g_presentKick, INFINITE);
 
-        bool blitRan = false;
         if (w == WAIT_OBJECT_0) {
             // claim: everything pending at this moment coalesces into this blit.
             // in-flight raised BEFORE queued drops so the fence's
             // (queued || in-flight) condition never shows a gap.
             InterlockedExchange(&g_presentInFlight, 1);
             InterlockedExchange(&g_presentQueued, 0);
-            // the wake measurement: the nudge -> the claim (an upper bound: it
-            // includes any cursor-pass work running at the wake)
+            // the wake measurement: the nudge -> the claim
             g_wakeLastUs = static_cast<LONG>(
                 static_cast<double>(qpcNow() - g_nudgeQpc) * g_msPerCount * 1000.0);
 #ifdef EFPATCH_RENDER_TIMING
@@ -245,13 +244,7 @@ static unsigned __stdcall present_thread(void*) {
             // the idle pair (queued == 0, in-flight == 0) or keep waiting
             InterlockedExchange(&g_presentInFlight, 0);
             SetEvent(g_presentDone);
-            blitRan = true;
         }
-
-        // The cursor pass: after a blit (the overlay was wiped/replaced) or at
-        // the periodic deadline (mouse movement - the engine's own 34 ms poll
-        // throttle, now on the worker).
-        mousepointer_tick(blitRan);
     }
 }
 
@@ -306,8 +299,8 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 
 // [PRESENT-ASYNC] every call to TDrawSystem::Paint is a NUDGE when async is
 // on; with async off the vanilla inline blit runs (and is timed). The cursor
-// visual is the worker's overlay (mousepointer.cpp) - independent of this
-// call.
+// is baked INTO THE FRAME by main (mousepointer.cpp's owned draw pass at the
+// handler tail, engine slot) BEFORE the nudge - the blit carries it.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (!present_gate()) {
         const std::uint64_t start = qpcNow();
@@ -335,10 +328,11 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     SetEvent(g_presentKick);
 }
 
-// [CURSOR-OVERLAY] the cursor visual (draw/erase/Poll's redraw) moved to
-// mousepointer.cpp - the owned worker-side implementation. The trio wrappers
-// that used to fence and redraw here are gone; mousepointer's hooks capture
-// the mouse object and its Poll hook replicates the comm-poll.
+// [CURSOR-OWNED] TMousePointer is owned and replaced by mousepointer.cpp:
+// every method runs that module's implementations, in the ENGINE'S SLOTS on
+// main (erase at handler start, draw at handler tail + on mouse moves in
+// menus, Poll's primary cycle on mouse moves in-game). The present worker is
+// present-only - the baked cursor rides the blit.
 
 // --- installer ---
 bool installHooks() {
@@ -475,8 +469,63 @@ void presentasync_log_ex(const char* message, std::size_t length) {
     log_enqueue(message, length);
 }
 
+void init_ddraw_sync() {
+    InitializeCriticalSectionAndSpinCount(&g_ddraw_cs, 4000);
+}
+
+HDC __fastcall TDrawArea__GetDc_new(TDrawArea* this_, void*, char* caller_name)
+{
+    HDC result; // eax
+
+    if (this_->DrawSystem && this_->DrawSystem->DrawType == 1)
+        return this_->DrawDc;
+    if (!this_->DrawSurface)
+        return 0;
+    result = this_->DrawDc;
+    if (!result)
+    {
+        if (this_->Bits)
+        {
+            result = 0;
+        }
+        else
+        {
+            EnterCriticalSection(&g_ddraw_cs);
+            this_->DrawSurface->GetDC(&this_->DrawDc);
+            result = this_->DrawDc;
+            if (!result)
+            {
+                LeaveCriticalSection(&g_ddraw_cs);
+            }
+        }
+    }
+    return result;
+}
+
+void __fastcall TDrawArea__ReleaseDc_new(TDrawArea* this_, void*, char* caller_name)
+{
+    if (!this_->DrawSystem || this_->DrawSystem->DrawType != 1)
+    {
+        if (this_->DrawSurface)
+        {
+            if (this_->DrawDc)
+            {
+                this_->DrawSurface->ReleaseDC(this_->DrawDc);
+                this_->DrawDc = 0;
+                LeaveCriticalSection(&g_ddraw_cs);
+            }
+        }
+    }
+}
+
 void presentasync_init(HMODULE module) {
     presentasync_log_open(module);
+
+    init_ddraw_sync();
+
+    setHook((void*)0x00472B60, TDrawArea__GetDc_new);
+    setHook((void*)0x00472BB0, TDrawArea__ReleaseDc_new);
+
     char env[16] = {};
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_PRESENT_ASYNC") && len > 0

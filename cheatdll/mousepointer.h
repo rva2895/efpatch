@@ -1,41 +1,40 @@
 #pragma once
 
-// [CURSOR-OVERLAY] the owned thread-safe cursor implementation, replacing
-// the engine's TMousePointer surface paths entirely.
+// [CURSOR-OWNED] TMousePointer is a thread-safe rewrite: EVERY method of the
+// class is hooked and replaced with owned code (mousepointer.cpp) — not a
+// single byte of any original method executes. The engine object survives as
+// the state container the rest of the game reads (active/custom_draw/
+// GameMode/GameEnabled/facets/game_window); all behavior lives in the owned
+// implementations.
 //
-// The engine drew the cursor on two surfaces with two mechanisms: draw()
-// wrote it INTO THE BACKBUFFER at the handler tail (in-frame), and Poll()
-// redrew it ON THE PRIMARY between frames (throttled 34 ms, movement-gated -
-// the engine's own "keep the interface responsive at low FPS" mechanism).
-// Both raced the async present's blit on the worker, and the old design
-// fenced them: the main thread stalled ~2-3 ms (the blit's true duration,
-// measured after the unit fix) behind every cursor write.
+// SCHEDULING (the engine's in-frame path + OUR polling):
+// - draw: MAIN, engine slots — the handler tail (dMode=1, throttle = the MP
+//   patch's 12 ms) and menu mouse moves (dMode=0, movement-gated). The cursor
+//   is baked INTO THE FRAME before the nudge, so the present blit carries it
+//   atomically (one primary write per frame — no cursorless intermediate for
+//   the DWM).
+// - OUR POLLING: the present worker's 12 ms movement-deadline tick runs the
+//   owned Poll cycle (restore/save/draw on the primary, game-mode,
+//   movement-gated). This SUPERSEDES the engine's Poll cursor-redraw branch:
+//   the Poll hook on main replicates ONLY the comm-poll (network receive,
+//   50 ms throttle). The tick try-locks the ddraw sync (skips when main holds
+//   a DC) and takes the cursor lock, so its writes land between main's.
+// - Main-side lifecycle writers (setup/Restore/Shutdown/destructor/
+//   LoadCursors/off/on/setters) hold g_cursorCs.
 //
-// This module moves ALL cursor surface work onto the present worker:
-// - main's draw/erase hooks return immediately (the engine's surface paths
-//   are dead; the TMousePointer bookkeeping goes dormant - its own guards
-//   (drawn=0) make the engine's erase a no-op anyway);
-// - the worker renders the cursor as an overlay ON THE PRIMARY after each
-//   present blit and on a 34 ms movement cadence, using the exact ddraw
-//   sequence of the engine's Poll mode-0 path (save background -> BltFast
-//   sprite with the color key -> restore on movement) - pure ddraw, safe on
-//   the worker (the mode-1 shape_draw path uses the render-thread-owned
-//   span lists and the engine blitter, and cannot move);
-// - the TMousePointer::Poll comm-poll branch (network receive, throttled
-//   50 ms) is replicated in the Poll hook on main - game-critical, runs
-//   every time;
-// - the sprite surfaces (cursors[]/Cursor_Shape) are created by setup and
-//   destroyed by the destructor on main: the suspend handshake in those
-//   hooks keeps the worker's overlay out of the create/destroy windows
-//   (a ddraw call on a freed surface would be a use-after-free crash);
-// - the TMousePointer state setters (set_facet/set_game_facet/set_game_mode/
-//   set_game_enable) run via their trampolines untouched - the overlay reads
-//   the selected sprite per pass (single ints, benign races: worst case a
-//   1-frame-old sprite).
+// PATCHED CONSTANTS carried into the owned bodies (palette.cpp setPaletteHooks):
+// the cursor transparent index is 252 on EF — the LoadCursors Clear/FillRect
+// fills (0x49F08F/0x49F0C0) AND the draw/Poll SetTrans color key asserts
+// (0x49F824/0x49FE02) all use it; the draw throttle is the MP patch's 12 ms
+// (draw+56, 34->12).
 //
-// Main-thread cursor surface work: zero. Fence joins in the cursor path:
-// zero. The only main-side wait left is the WM_PAINT entry fence.
+// DEVIATIONS (deliberate): (1) cursors[] are rasterized in BOTH mouse modes
+// (the owned draw/poll use mode-0 mechanics exclusively — mode-1's
+// Lock+shape_draw stays main-only since its dispatch snapshots the live ASM
+// globals, which two concurrent callers could tear; the shape_draw call is
+// owned-blitter-backed and the pixels are identical); (2) Poll's redraw
+// branch is superseded by our polling rather than run in the hook.
 
-void mousepointer_install_hooks();           // the TMousePointer hooks (draw/erase/Poll/dtor/setup/Restore)
-DWORD mousepointer_wait_timeout();           // the present loop's wait timeout (ms; INFINITE = presents only)
-void mousepointer_tick(bool blitRan);        // the worker's cursor pass (forced = after a present blit)
+void mousepointer_install_hooks();      // hooks+replaces every TMousePointer method (owned bodies; no trampoline calls)
+DWORD mousepointer_wait_timeout();      // the present loop's wait timeout (our 12 ms poll deadline; INFINITE = presents only)
+void mousepointer_poll_tick();          // OUR polling: the owned Poll cycle on the worker (movement-gated, 12 ms)

@@ -34,6 +34,7 @@ std::size_t DecodePrologue(const std::uint8_t* bytes, std::size_t max_len) {
         if (op >= 0x50 && op <= 0x57) len = 0;                       // push r32
         else if (op == 0x6A) len = 1;                                // push imm8
         else if (op == 0x68) len = 4;                                // push imm32
+        else if (op == 0x3D) len = 4;                                // cmp eax, imm32
         else if (op == 0xA1 || op == 0xA3) len = 4;                  // mov eax/moffs
         else if (op >= 0xB8 && op <= 0xBF) len = 4;                  // mov r32, imm32
         else if (op == 0x81 || op == 0x83 || op == 0xC7

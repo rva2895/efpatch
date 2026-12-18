@@ -2542,6 +2542,98 @@ instrumentation round inside handle_idle (pump segment vs pacing vs
 draw_window overhead); until then there is no evidence of a
 parallelizable system in the residual.
 
+**CURSOR REDESIGNED — THE ENGINE'S OWN PATH, RECREATED ON THE PRESENTING
+THREAD (2026-12-18):** the worker overlay ON THE PRIMARY is GONE — both
+reported bugs were inherent to it. (1) FLICKER: the present blit wiped the
+overlay every frame (the cursor is not in the backbuffer — draw/erase are
+hooked dead), then the worker repainted 1-4 ms later; the DWM composes
+asynchronously, so the cursorless intermediate was sampled at will — a
+guaranteed blink at the present rate, unfixable by scheduling. (2) FREEZES
+on mouse actions: the overlay wrote the primary 3-4 blits per pass at the
+12 ms cadence, concurrent with main's own synchronous primary work on
+mouse actions (handle_mouse_move re-enters handle_idle IN THE WINDOW PROC;
+TPanel::paint / TEasy_Panel::set_focus / TMousePointer::off are
+synchronous Paint callers) — the zero-fence-give-up hang class recorded
+2026-12-16 ("outside join_present"), with a near-certain collision window.
+RECREATED per review, then RE-PLACED after the scroll-imprint repro: the
+engine's own two cursor mechanisms run VERBATIM (gates, order, fields,
+error paths, the clipper dances, the menu-mode InvalidateRects) IN THE
+ENGINE'S SLOTS ON MAIN — draw(dMode=1) at the handler tail (save
+render-surface region -> BltFast the cursor INTO THE FRAME; the present
+blit carries it atomically — one primary write per frame), draw(dMode=0)
+on menu mouse moves (the movement-gated redraw — KILLED by the first
+placement, restored), and Poll's primary cycle on game-mode mouse moves
+(restore/save/draw ON THE PRIMARY), throttled by the ENGINE's own 34 ms
+(0x22 — the MP patch never touched Poll's compare; the first placement
+wrongly reused the patched 12 there). The present worker is
+PRESENT-ONLY. TWO ROOT CAUSES found by comparison against the engine +
+the palette patch set: (1) PLACEMENT — the first placement ran
+erase/save/draw at the present CLAIM on the worker and on a 12 ms
+deadline; the WM_PAINT fence gates handler ENTRY only, so those passes
+RACED THE LOOP-BODY WORLD RENDER; while scrolling (content shifts every
+frame) the race corrupted the save/restore state machine — stale patches
+stamped mid-render, saves capturing polluted content, save_area then
+re-stamping ghosts including CURSOR ART — the terrain imprints; the
+engine never had this because every cursor write was ordered with the
+render on one thread. (2) TRANSPARENCY — the setPaletteHooks cursor
+fixes are FOUR byte patches: 0x49F08F (LoadCursors Clear color),
+0x49F0C0 (LoadCursors FillRect color), 0x49F824 (draw SetTrans color),
+0x49FE02 (Poll SetTrans color) — ALL FOUR write 252 (the EF transparent
+index); the first owned LoadCursors transcribed the vanilla decompile's
+0 for the fills (the .lst shows pre-patch bytes — the patch is applied
+at runtime), so the sprite backgrounds were index 0 under a 252 color
+key: nothing transparent, the full 64x64 rect blitted opaque, and the
+opaque cursor rect entered save_area and propagated through the restore
+cycle — the same imprint, seen as transparency loss. The owned
+LoadCursors now fills with cursor_trans_color() (252 EF / 0 1x) at both
+sites; the owned draw/poll re-assert the key before every BltFast as the
+patched engine did. LESSON RECORDED: when porting a patched binary's
+function, diff the port against palette.cpp's writeByte/writeDword set
+for that address range — the .lst/.c ground truth is PRE-PATCH.
+HOOK COVERAGE (the design constraint, FINAL: total owned replacement —
+not a single byte of any original TMousePointer method executes, at any
+circumstance; the trampolines hooktramp builds are never called): all 23
+methods are hooked and replaced with owned reimplementations ported from
+the decompiles — ctor 0x49E900, destructor 0x49EAC0, Shutdown_Mouse
+0x49EB00, Restore_Mouse 0x49EB60, setup 0x49EBE0, set_game_mode 0x49EDE0,
+get_game_enable 0x49EDF0, in_game_mode 0x49EE00, set_game_window
+0x49EE20, LoadCursors 0x49EE50, delete_surfaces 0x49F130,
+create_surfaces 0x49F1B0, update_mouse_position 0x49F320 (owned — the
+presenter passes call the owned port, not the original), draw 0x49F630,
+erase 0x49F930, set_facet 0x49F9F0, set_game_facet 0x49FA50, off
+0x49FAC0 (owned body: real erase + Paint — under the previous trampoline
+design its erase was a dead hook), on 0x49FB30, center 0x49FB70, Poll
+0x49FBE0 (owned: comm-poll; the cursor cycle is the presenter's), GetDDBltError 0x49FF00 (the full 19-entry DDERR translation table), set_game_enable 0x4C4B80. The engine object survives as the STATE CONTAINER
+the rest of the game reads (active/custom_draw/GameMode/GameEnabled/
+facets/game_window); all behavior is the module's. Engine classes are
+SERVICES called from owned bodies exactly as the engine used them
+(TShape load/rasterize, TDrawArea create/lock/fill, TDrawSystem::Paint —
+itself hooked: nudge/inline, TCommunications_Handler::pollReceieve,
+operator_new/delete_internal, the MouseSystem global @.data:006ACCF0).
+Writers hold g_cursorCs (a CRITICAL_SECTION — worker jobs hold it across
+their surface work, main-side writes land between jobs; reentrant, so
+off -> erase/Paint nests safely; the previous session's g_ovInFlight
+"handshake" was a declared-never-set dead variable — the hand-rolled
+spin is GONE). The trampoline-passthrough intermediate design (call the
+original bodies under a lock) was REJECTED per review: a trampoline call
+is a jump to original code, and the task is a thread-safe TMousePointer,
+not a mutex-wrapped original. INSTALL BUG FIXED EN ROUTE: the destructor
+hook had NEVER installed (the "installed: 5/6" log line — "prologue does
+not decode into 12 bytes": the prologue's jz short at offset 12 was split
+mid-instruction; stolen 12 -> 14): g_dead was never set, so game shutdown
+freed the cursor surfaces under a possibly in-flight worker job.
+DEVIATIONS (two, deliberate, documented): (1) cursors[] are rasterized in
+BOTH mouse modes (mode-0 mechanics everywhere — shape_draw is the
+single-thread-only ASM blitter; pixels identical); (2) main's draw/erase
+call sites are no-ops — the cursor pass belongs to the presenting
+thread, and the menu-mode InvalidateRect duties of the original bodies
+run in the presenter pass. RE-VERIFY: flicker gone in menus AND game
+(the cursor rides the present); the cursor tracks the mouse between
+frames at low fps (the 12 ms Poll cycle); no freezes on mouse actions;
+clean game exit (the log line must read installed: 23/23). If a freeze
+class survives, the [RTT] brackets + a traced repro name the stuck call —
+that is the next lever, not another primary overlay.
+
 ## Appendix - key addresses
 
 | Symbol | Address |

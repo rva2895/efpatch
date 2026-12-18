@@ -1520,7 +1520,7 @@ int (__thiscall* const TDrawArea__Init)(TDrawArea *this_, TDrawSystem *draw_syst
 unsigned __int8 (__thiscall* const TDrawArea__CheckSurface)(TDrawArea *this_) = (unsigned __int8 (__thiscall* const)(TDrawArea *this_))0x00472920;
 int (__thiscall* const TDrawArea__Lock)(TDrawArea *this_, const char *callerName, int) = (int (__thiscall* const)(TDrawArea *this_, const char *callerName, int))0x00472A70;
 int (__thiscall* const TDrawArea__Unlock)(TDrawArea *this_, const char *callerName) = (int (__thiscall* const)(TDrawArea *this_, const char *callerName))0x00472B20;
-void* (__thiscall* const TDrawArea__GetDc)(TDrawArea *this_, char *caller_name) = (void* (__thiscall* const)(TDrawArea *this_, char *caller_name))0x00472B60;
+HDC (__thiscall* const TDrawArea__GetDc)(TDrawArea *this_, char *caller_name) = (HDC (__thiscall* const)(TDrawArea *this_, char *caller_name))0x00472B60;
 void (__thiscall* const TDrawArea__ReleaseDc)(TDrawArea *this_, char *caller_name) = (void (__thiscall* const)(TDrawArea *this_, char *caller_name))0x00472BB0;
 void (__thiscall* const TDrawArea__SetSize)(TDrawArea *this_, int wid_in, int hgt_in, int ExtendSurface) = (void (__thiscall* const)(TDrawArea *this_, int wid_in, int hgt_in, int ExtendSurface))0x00472BE0;
 void (__thiscall* const TDrawArea__Clear)(TDrawArea *this_, tagRECT *rect, int color) = (void (__thiscall* const)(TDrawArea *this_, tagRECT *rect, int color))0x00472EB0;
