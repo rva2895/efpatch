@@ -409,6 +409,7 @@
     <ClInclude Include="rendertiming.h" />
     <ClInclude Include="presentasync.h" />
     <ClInclude Include="hooktramp.h" />
+    <ClInclude Include="mousepointer.h" />
     <ClInclude Include="bandpool.h" />
     <ClInclude Include="slpblit.h" />
     <ClInclude Include="spritereplay.h" />
@@ -628,6 +629,7 @@
     <ClCompile Include="rendertiming.cpp" />
     <ClCompile Include="presentasync.cpp" />
     <ClCompile Include="hooktramp.cpp" />
+    <ClCompile Include="mousepointer.cpp" />
     <ClCompile Include="bandpool.cpp" />
     <ClCompile Include="slpblit.cpp" />
     <ClCompile Include="spritereplay.cpp" />

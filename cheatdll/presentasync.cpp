@@ -23,6 +23,7 @@
 
 #include "presentasync.h"
 #include "hooktramp.h"
+#include "mousepointer.h"
 #ifdef EFPATCH_RENDER_TIMING
 #include "rendertiming.h"
 #endif

@@ -36,9 +36,19 @@
 #include <mmsystem.h>
 
 #include "mousepointer.h"
+#include "presentasync.h"
 #include "hooktramp.h"
 
 namespace {
+
+// --- QPC (the overlay deadlines need a ms-per-count; initialized by
+// mousepointer_install_hooks before the worker loop starts) ---
+double g_msPerCount = 0.0;
+std::uint64_t qpcNow() {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart);
+}
 
 // --- addresses (listing-verified prologues; the runtime decoder re-checks) ---
 constexpr std::uintptr_t kMPDraw = 0x0049F630;     // TMousePointer::draw(this, dMode) - the in-frame cursor (render surface)
@@ -98,7 +108,7 @@ void overlay_draw(TMousePointer* mp) {
                                     &mp->mouse_rect, DDBLT_WAIT, 0);
     mp->PrimarySurface->BltFast(mp->mouse_rect.left, mp->mouse_rect.top,
                                 mp->cursors[mp->next_facet]->DrawSurface, &mp->cursor_rect,
-                                DDBLTFAST_SRCCOLORKEY | DDBLTFAST_WAIT, 0);
+                                DDBLTFAST_SRCCOLORKEY | DDBLTFAST_WAIT);
     g_ovRect = mp->mouse_rect;
     g_ovSaveRect = mp->new_save_rect;
     g_ovAlive = true;
@@ -172,7 +182,7 @@ void __fastcall MP_Restore(TMousePointer* mp, void*, TDrawArea* render_area_in) 
 // destructor(this): the art/surface teardown. The dead flag is set first so
 // the worker's overlay never touches the dying object; the handshake drains
 // the in-flight job before the engine destructor proceeds.
-void __fastcall MP_Dtor(TMousePointer* mp, void*) {
+void __fastcall MP_DTor(TMousePointer* mp, void*) {
     cursor_reconfig_begin();
     g_dead = 1;
     reinterpret_cast<Fn_MPDTor>(g_tr_mpDTor)(mp);
@@ -184,6 +194,11 @@ void __fastcall MP_Dtor(TMousePointer* mp, void*) {
 // --- public API ---
 
 void mousepointer_install_hooks() {
+    if (!g_msPerCount) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        g_msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
+    }
     struct HookRow {
         std::uintptr_t target;
         std::size_t stolen;
