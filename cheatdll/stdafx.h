@@ -15,6 +15,18 @@
 // MT enhancements (P1/compose/clipmask/bandpool) stay.
 #define EFPATCH_RENDER_TIMING
 
+// [RENDER-VERIFY] the A/B frame verification layer - the ground-truth gates
+// that diff our reimplementations against the engine: slpblit's BLIT_MODE_AB
+// (asm-vs-ctx) and BLIT_MODE_REFAB (ref-vs-opt) harnesses + [P1-VERIFY]
+// per-draw band-replay check, the spritereplay frame A/B diff + [GDI-VERIFY]
+// / [SPEC-VERIFY], [COMPOSE-VERIFY] and [CM-VERIFY], plus the chat/env
+// switches that arm them (ab/refab/verify/gdiv/sver). Comment out for
+// production builds - the features (MT replay, compose, clipmask, async
+// present) and the measurement layer stay. The ctx blitter's REF
+// implementation stays in BOTH configurations: it is a selectable impl
+// (EFPATCH_SLPBLIT_IMPL=ref), not only a verification reference.
+#define EFPATCH_RENDER_VERIFY
+
 #if defined(_DEBUG) && defined(EFPATCH_MEMORY_DEBUG)
 #define _CRTDBG_MAP_ALLOC
 #endif

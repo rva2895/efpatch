@@ -663,6 +663,7 @@ bool check_chat_command(const char* str)
             slpblit::set_mode(slpblit::BLIT_MODE_CTX);
             chat("SLP blitter: ctx (C++), impl %s", slpblit::get_impl() ? "opt" : "ref");
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (!_stricmp(arg, "ab") || !_stricmp(arg, "2"))
         {
             slpblit::set_mode(slpblit::BLIT_MODE_AB);
@@ -673,6 +674,7 @@ bool check_chat_command(const char* str)
             slpblit::set_mode(slpblit::BLIT_MODE_REFAB);
             chat("SLP blitter: REFAB verify (ref vs opt, watches gb-slpblit.log)");
         }
+#endif
         else if (!_stricmp(arg, "asm") || !_stricmp(arg, "0"))
         {
             slpblit::set_mode(slpblit::BLIT_MODE_ASM);
@@ -703,11 +705,13 @@ bool check_chat_command(const char* str)
                 if (c == '\0') break;
             }
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (!_stricmp(arg, "verify"))
         {
             slpblit::arm_verify();
             chat("SLP verify armed: next 400 draws journaled, replayed per-band vs sequential (gb-slpblit.log)");
         }
+#endif
         else if (!_stricmp(arg, "guard"))
         {
             slpblit::set_bounds_guard(!slpblit::bounds_guard());
@@ -720,6 +724,7 @@ bool check_chat_command(const char* str)
                  mode_names[slpblit::get_mode() & 3],
                  slpblit::get_impl() ? "opt" : "ref",
                  slpblit::bounds_guard() ? "on" : "off");
+#ifdef EFPATCH_RENDER_VERIFY
             chat("ab %llu calls %llu mism, refab %llu calls %llu mism",
                  (unsigned long long)slpblit::ab_calls(),
                  (unsigned long long)slpblit::ab_mismatches(),
@@ -728,6 +733,7 @@ bool check_chat_command(const char* str)
             chat("last ab mismatch: %d,%d",
                  (int)slpblit::ab_last_mismatch_row(),
                  (int)slpblit::ab_last_mismatch_col());
+#endif
             chat("usage: /slpblit asm|ctx|ab|refab|guard|impl ref|impl opt|stats");
         }
         return true;
@@ -795,6 +801,7 @@ bool check_chat_command(const char* str)
             compose::set_mt(false);
             chat("compose MT: off (vanilla PtrSpanCopy even in P1 MT frames)");
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (strstr(arg, "verify") == arg)
         {
             // explicit on|off preferred - a bare toggle is easy to get
@@ -814,6 +821,7 @@ bool check_chat_command(const char* str)
                  "full-row diff, watches gb-compose.log; OFF for perf runs)",
                  compose::verify_armed() ? "armed" : "off");
         }
+#endif
 #ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
@@ -864,6 +872,7 @@ bool check_chat_command(const char* str)
             clipmask::set_mt(false);
             chat("clipmask MT: off (serial transcription — the region still runs through the detour)");
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (strstr(arg, "verify") == arg)
         {
             const char* v = arg + strlen("verify");
@@ -880,6 +889,7 @@ bool check_chat_command(const char* str)
                  "mask A/B, watches gb-clipmask.log; OFF for perf runs)",
                  clipmask::verify_armed() ? "armed" : "off");
         }
+#endif
 #ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
@@ -1016,6 +1026,7 @@ bool check_chat_command(const char* str)
             spritereplay::set_enabled(false);
             chat("P1 stage8 replay: off (vanilla sequential dispatch)");
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (!_stricmp(arg, "ab"))
         {
             spritereplay::set_ab_mode(spritereplay::ab_mode() ? 0 : 1);
@@ -1045,6 +1056,7 @@ bool check_chat_command(const char* str)
                  "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
                  spritereplay::gdi_verify_armed() ? "armed" : "off");
         }
+#endif
 #ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
@@ -1070,6 +1082,7 @@ bool check_chat_command(const char* str)
                  "(auto mode overrides it in the MTF phase)",
                  spritereplay::fast() ? "on" : "off");
         }
+#ifdef EFPATCH_RENDER_VERIFY
         else if (!_stricmp(arg, "sver"))
         {
             spritereplay::arm_spec_verify(!spritereplay::spec_verify_armed());
@@ -1077,6 +1090,7 @@ bool check_chat_command(const char* str)
                  "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
                  spritereplay::spec_verify_armed() ? "armed" : "off");
         }
+#endif
         else if (!_stricmp(arg, "stats"))
         {
             static char stats[1024];

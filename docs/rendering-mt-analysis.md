@@ -2299,6 +2299,10 @@ The worker executes blits sequentially, reading the backbuffer at
 execution time - so nudges arriving while queued are coalesced
 content-correctly (the pending blit captures whatever the backbuffer
 holds at execution, including any writes after the coalesced nudge).
+[CORRECTED 2026-12-19: "content-correct" is stronger than modeled - see
+the TEARING MODEL CORRECTED entry below: ddraw Lock/Blt exclusion
+serializes every blit against frame writes; presents are complete
+frames, substitution not tearing.]
 FENCE: RT_WmPaint entry drains queued before the handler writes the
 surface (covers world render + panels + minimap + mouse draw); the
 mouse trio JOINS at its own wrappers before the cursor Blts (no skip,
@@ -2631,8 +2635,63 @@ run in the presenter pass. RE-VERIFY: flicker gone in menus AND game
 (the cursor rides the present); the cursor tracks the mouse between
 frames at low fps (the 12 ms Poll cycle); no freezes on mouse actions;
 clean game exit (the log line must read installed: 23/23). If a freeze
-class survives, the [RTT] brackets + a traced repro name the stuck call —
+class survives, the [RTT] brackets + a traced repro name the stuck call -
 that is the next lever, not another primary overlay.
+CORRECTIONS (2026-12-19, after the committed build + review rounds): the
+schedule above went through three review rounds - FINAL COMMITTED STATE:
+the owned draw/erase bodies run in the engine's slots ON MAIN (handler
+tail + menu mouse moves; handler start), MP_Poll is comm-poll only, and
+OUR polling (the owned Poll cycle on the primary, 12 ms cadence,
+movement-gated, superseding the engine's Poll redraw) runs on the WORKER
+(wired: present_thread waits on mousepointer_wait_timeout and calls
+mousepointer_poll_tick on WAIT_TIMEOUT - it was dead code once, never
+wired). mousepointer_wait_timeout was rewritten to integer counts math
+(unsigned wraparound at the deadline produced garbage DWORD waits; no
+float milliseconds). The fill bug is FIXED: LoadCursors Clear/FillRect
+use the patched transparent index 252 (0x49F08F/0x49F0C0) matching the
+draw/Poll key asserts - the original "constant flicker" diagnosis was
+opaque-rect ghosting from that mismatch. shape_draw is OWNED-BLITTER-
+BACKED (the slpblit dispatch wires its internal entry into
+CtxDraw_Sprite) - the "single-thread-only ASM blitter" deviation note
+was stale; the call stays main-only to avoid tearing the dispatch's
+ASM-globals snapshot. Hook install is 23/23 with byte-verified stolen
+counts (decoder whitelist gained 3D cmp eax,imm32); MP_Draw's owned call
+is presently commented out (review experiment) - the parameter is kept
+for the ret-4 ABI.
+
+**TEARING MODEL CORRECTED — THE TORN-FRAME WINDOW DOES NOT EXIST
+(2026-12-19):** the "accepted torn-frame window" (a worker blit reading
+the backbuffer while main concurrently writes it, capturing mixed
+frame-N/N+1 content) was an inherited, never-verified model assumption
+from the nudge-always design; the audit disproves it. Backbuffer writes
+are ALL ddraw-mediated: the world render holds TDrawArea::Lock (exclusive
+ddraw Lock, Bits cached) for the frame and writes through the locked
+Bits; panels draw through TDrawArea Locks or through TDrawArea::GetDc
+(the hooked, g_ddraw_cs-covered GDI path); the mouse surface paths are
+owned hooks. DrawType 2 is proven two ways (the custom cursor is alive,
+so setup's DrawType==1 gate passed; cursor transparency works, and
+SetTrans only issues SetColorKey on DrawType 2). Therefore ddraw's
+exclusive Lock vs the worker's Blt(DDBLT_WAIT) on the same surface
+MUTUALLY EXCLUDE: the blit either wins the race and copies the complete
+nudged frame, or loses and blocks until the render's Unlock, then copies
+the complete newer frame. Substitution (latency — a delayed blit presents
+a newer complete frame), NOT torn pixels. The measured record
+corroborates: frame-draw unchanged ON/OFF (2.414 vs 2.571 ms — main's
+render never stalls on the blit), the ~3 ms blit wall (which includes
+the Lock-wait), and the 1.242 ms average fence stall — all impossible
+under a real unsynchronized write/read race. The one interop case ddraw
+does NOT serialize (GetDC+GDI writes vs a concurrent blit) is covered by
+g_ddraw_cs on both sides: the worker's present job holds DDrawLockGuard
+(Blocking) and the TDrawArea::GetDc/ReleaseDc hooks hold it on main;
+instrumentation shipped (per-present stats: waits/last/avg/max/>1ms,
+bounded >1 ms log lines). The worker poll tick's primary writes never
+touch the backbuffer. Guarantee condition recorded for future write
+paths: any code that writes the backbuffer MUST go through a ddraw Lock
+or the hooked GetDc — the audit found no bypass (the P1 band workers run
+inside the render's held Lock and join before Unlock). The fence's
+handler-entry drain remains necessary for its original purpose (main's
+own handler-phase writes ordering against pending jobs); what dies is
+the tearing claim.
 
 ## Appendix - key addresses
 

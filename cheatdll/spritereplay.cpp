@@ -87,7 +87,9 @@ namespace {
                               // is mt_ready(): ctx blitter + pool >= 2 workers
                               // (cores >= 4) - below that the vanilla path
                               // runs and the workers stay parked.
+#ifdef EFPATCH_RENDER_VERIFY
     int  g_abMode = 0;        // /p1 ab N (env EFPATCH_P1_AB): 0 off, 1 same-impl, 2 cross-impl
+#endif
     // [P1-FAST] ON by default (2026-12-14, after the 0.5x volume
     // measurement): production P1 MT = the COMPACT spec snapshot. Measured:
     // −3.3% frame at ~12K spec draws, −5.3% (−0.89 ms) at ~57K draws
@@ -506,6 +508,8 @@ namespace {
     // the ring-header fields, the node->arg derivation and the colour-setter
     // transcription — everything the ring journal path adds over the plain
     // spec draw. Run on /p1 OFF frames (the engine path must execute).
+    // (EFPATCH_RENDER_VERIFY layer — compiles out of production builds.)
+#ifdef EFPATCH_RENDER_VERIFY
     constexpr int kSverCap = 300;
     bool g_sverArmed = false;
     int g_sverCount = 0;
@@ -766,7 +770,6 @@ namespace {
 
         // window summary (~500 ms of frames). QPC deltas are counts; the
         // threshold in counts = 500 ms * counts-per-ms = 500 / ms-per-count.
-#ifdef EFPATCH_RENDER_TIMING
         if (!g_ab.windowStart) g_ab.windowStart = qpc_now();
         const std::uint64_t now = qpc_now();
         const std::uint64_t window_counts = 500 * qpc_freq() / 1000;
@@ -788,8 +791,8 @@ namespace {
             g_ab.raceFrames = 0;
             g_ab.windowStart = now;
         }
-#endif
     }
+#endif   // EFPATCH_RENDER_VERIFY - the frame A/B + GDI/SPEC verify compile out
 
 } // namespace
 
@@ -808,8 +811,10 @@ bool mt_ready() {
 
 void set_enabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
+#ifdef EFPATCH_RENDER_VERIFY
 void set_ab_mode(int mode) { g_abMode = mode < 0 ? 0 : (mode > 2 ? 0 : mode); }
 int ab_mode() { return g_abMode; }
+#endif
 void set_fast(bool on) { g_fastPath = on; }
 bool fast() { return g_fastPath; }
 
@@ -856,6 +861,7 @@ const char* auto_window_tick() {
     return stamp;
 }
 #endif   // EFPATCH_RENDER_TIMING - the A/B timing rotation compiles out
+#ifdef EFPATCH_RENDER_VERIFY
 void arm_gdi_verify(bool on) { g_gdivArmed = on; }
 bool gdi_verify_armed() { return g_gdivArmed; }
 
@@ -866,6 +872,13 @@ bool gdi_verify_armed() { return g_gdivArmed; }
 // (gb-p1replay.log, capped at 300 draws per arm).
 void arm_spec_verify(bool on) { g_sverArmed = on; }
 bool spec_verify_armed() { return g_sverArmed; }
+#endif   // EFPATCH_RENDER_VERIFY
+
+// The verify begin/end pairs are defined in BOTH configurations (no-op
+// bridges when EFPATCH_RENDER_VERIFY is off, like rendertiming_cm_add) so
+// rendertiming's stage-8 wrappers keep their single code path; an unarmed
+// run and a compiled-out layer behave identically (begin = false).
+#ifdef EFPATCH_RENDER_VERIFY
 bool spec_verify_begin(DClipInfo_Node* node, const void* slp, int x, int y, int width, int height,
                        int data_offset, int outline_offset, int fog) {
     if (!g_sverArmed || g_sverCount >= kSverCap) return false;
@@ -945,6 +958,12 @@ void spec_verify_end(DClipInfo_Node* node, const void* slp, int x, int y, int wi
         g_sverArmed = false;
     }
 }
+#else
+bool spec_verify_begin(DClipInfo_Node*, const void*, int, int, int, int,
+                       int, int, int) { return false; }
+void spec_verify_end(DClipInfo_Node*, const void*, int, int, int, int,
+                     int, int, int) {}
+#endif   // EFPATCH_RENDER_VERIFY
 
 // ---------------------------------------------------------------------------
 // Journal hooks (called from rendertiming's stage-8 wrappers, render thread).
@@ -1098,10 +1117,12 @@ bool stage8_end() {
 
     // [A/B] base state: the rows before the band replay (terrain + compose +
     // any pre-capture inline spec/GDI — the scratch replays sprites+spec only)
+#ifdef EFPATCH_RENDER_VERIFY
     if (g_abMode) {
         ab_ensure(rows, width, stride);
         ab_copy_rows(g_ab.base, e0->ctx);
     }
+#endif
 
 #ifdef EFPATCH_RENDER_TIMING
     const std::uint64_t t0 = qpc_now();
@@ -1117,10 +1138,12 @@ bool stage8_end() {
     // [A/B] banded state: the rows after the band replay (sprites + spec +
     // GDI all painted in-chain; the scratch replays the same three kinds).
     // The GDI main-list no longer exists.
+#ifdef EFPATCH_RENDER_VERIFY
     if (g_abMode) {
         ab_copy_rows(g_ab.banded, e0->ctx);
         ab_copy_rows(g_ab.banded2, e0->ctx);
     }
+#endif
 
     // No main-list remains: sprites, spec draws AND GDI nodes (the selection
     // rings/footprints — the RGE_Static_Object::*frame* capture functions add
@@ -1136,8 +1159,10 @@ bool stage8_end() {
     g_mainCycles += t2 - t1;
 #endif
 
+#ifdef EFPATCH_RENDER_VERIFY
     if (g_abMode)
         ab_diff(entries, count);
+#endif
 
     g_journal.clear();
     return true;
@@ -1165,6 +1190,7 @@ void frame_reset() {
 // VANILLA engine draw; gdi_verify_end restores the frame and diffs the
 // transcription against it. Returns false when not armed / nothing to check.
 
+#ifdef EFPATCH_RENDER_VERIFY
 bool gdi_verify_begin(DClipInfo_Node* node) {
     if (!g_gdivArmed || g_gdivCount >= kGdivCap) return false;
     int y0 = 0, y1 = 0;
@@ -1234,10 +1260,27 @@ void gdi_verify_end(DClipInfo_Node* node) {
         g_gdivArmed = false;
     }
 }
+#else
+bool gdi_verify_begin(DClipInfo_Node*) { return false; }
+void gdi_verify_end(DClipInfo_Node*) {}
+#endif   // EFPATCH_RENDER_VERIFY
 
 int write_stats(char* out, int cap) {
-#ifdef EFPATCH_RENDER_TIMING
+#if !defined(EFPATCH_RENDER_TIMING) && !defined(EFPATCH_RENDER_VERIFY)
+    (void)out; (void)cap;
+    return 0;
+#else
     if (!out || cap <= 0) return 0;
+    int off = std::snprintf(out, static_cast<size_t>(cap),
+                            "P1 stage8: %s, pool %d worker(s), fast %d",
+                            g_enabled ? "armed" : "off",
+                            bandpool::worker_count(), g_fastPath ? 1 : 0);
+#ifdef EFPATCH_RENDER_VERIFY
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", AB %d", g_abMode);
+#endif
+#ifdef EFPATCH_RENDER_TIMING
     double msPerCount = 1000.0 / static_cast<double>(qpc_freq());
     const double bandMs = g_framesJoined
         ? static_cast<double>(g_bandCycles) * msPerCount / static_cast<double>(g_framesJoined)
@@ -1248,24 +1291,24 @@ int write_stats(char* out, int cap) {
     std::uint64_t skips = 0;
     for (int i = 0; i < bandpool::kMaxWorkers + 1; ++i)
         skips += g_bandSkips[i];   // the last joined frame's per-band counts
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "P1 stage8: %s, pool %d worker(s), AB %d, fast %d, auto %d win/phase | "
-                         "frames %llu, sprites %llu, spec %llu, gdi %llu, skips/last-frame %llu | "
-                         "band %.3f ms, main-list %.3f ms (avg/frame)\n",
-                         g_enabled ? "armed" : "off",
-                         bandpool::worker_count(), g_abMode, g_fastPath ? 1 : 0, g_autoWindows,
-                         static_cast<unsigned long long>(g_framesJoined),
-                         static_cast<unsigned long long>(g_spritesJournaled),
-                         static_cast<unsigned long long>(g_specJournaled),
-                         static_cast<unsigned long long>(g_gdiJournaled),
-                         skips,
-                         bandMs, mainMs);
-#else
-    if (!out || cap <= 0) return 0;
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "P1 stage8: %s, pool %d worker(s), AB %d, fast %d\n",
-                         g_enabled ? "armed" : "off",
-                         bandpool::worker_count(), g_abMode, g_fastPath ? 1 : 0);
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", auto %d win/phase | "
+                             "frames %llu, sprites %llu, spec %llu, gdi %llu, skips/last-frame %llu | "
+                             "band %.3f ms, main-list %.3f ms (avg/frame)",
+                             g_autoWindows,
+                             static_cast<unsigned long long>(g_framesJoined),
+                             static_cast<unsigned long long>(g_spritesJournaled),
+                             static_cast<unsigned long long>(g_specJournaled),
+                             static_cast<unsigned long long>(g_gdiJournaled),
+                             skips,
+                             bandMs, mainMs);
+#endif   // EFPATCH_RENDER_TIMING
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off), "\n");
+    if (off < 0) off = 0;
+    if (off > cap - 1) off = cap - 1;
+    return off;
 #endif
 }
 
@@ -1279,6 +1322,9 @@ void initializeSpritereplay(HMODULE module) {
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_MT") && len > 0)
         g_enabled = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
+    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_FAST") && len > 0)
+        g_fastPath = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
+#ifdef EFPATCH_RENDER_VERIFY
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AB") && len > 0) {
         const int v = atoi(env);
         g_abMode = (v >= 1 && v <= 2) ? v : 0;
@@ -1287,8 +1333,7 @@ void initializeSpritereplay(HMODULE module) {
         g_gdivArmed = _stricmp(env, "1") == 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_SVER") && len > 0)
         g_sverArmed = _stricmp(env, "1") == 0;
-    if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_FAST") && len > 0)
-        g_fastPath = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
+#endif
 #ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AUTO") && len > 0) {
         const int v = atoi(env);
@@ -1297,9 +1342,15 @@ void initializeSpritereplay(HMODULE module) {
 #endif
 
     char line[160];
+#ifdef EFPATCH_RENDER_VERIFY
     std::snprintf(line, sizeof(line),
                   "[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers), "
                   "ab %d\r\n", g_enabled ? 1 : 0, g_abMode);
+#else
+    std::snprintf(line, sizeof(line),
+                  "[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers)\r\n",
+                  g_enabled ? 1 : 0);
+#endif
     Log(line);
 }
 

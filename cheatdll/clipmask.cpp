@@ -202,11 +202,13 @@ namespace {
     bool g_autoMtOn = true;              // rotation starts ON
     int  g_autoCount = 0;
 
+#ifdef EFPATCH_RENDER_VERIFY
     bool g_verifyArmed = false;
     int  g_verifyCount = 0;
     constexpr int kVerifyCap = 60;       // frames per arm
     std::uint64_t g_verifyFrames = 0;
     std::uint64_t g_verifyDiffFrames = 0;
+#endif
 
     // Lifetime counters (stats + sanity).
     std::uint64_t g_regions = 0;         // detour entries (own-path regions)
@@ -219,7 +221,9 @@ namespace {
                                          // expected; Interlocked from band
                                          // workers — plain ++ would tear on
                                          // a 32-bit process)
+#ifdef EFPATCH_RENDER_VERIFY
     std::uint64_t g_vanillaFrames = 0;   // [CM-VERIFY] vanilla region runs
+#endif
 
     bool mt_path_wanted() {
         return clipmask::mt_active();
@@ -840,7 +844,9 @@ namespace {
     // Node_Type bytes. Restore = vanilla ResetAll + re-add in ascending
     // order (reproduces the identical canonical set, head/tail/leftmost/
     // rightmost/span_count and chain layout — see the file header for why).
+    // (EFPATCH_RENDER_VERIFY layer — compiles out of production builds.)
 
+#ifdef EFPATCH_RENDER_VERIFY
     struct CmSnap {
         int rows = 0;
         std::vector<int> off;                                        // rows+1, in ints (pairs)
@@ -1020,6 +1026,7 @@ namespace {
             g_verifyArmed = false;
         }
     }
+#endif   // EFPATCH_RENDER_VERIFY
 
     // -----------------------------------------------------------------------
     // The dispatcher (thunk entry): pick serial vs MT, run the [CM-VERIFY]
@@ -1032,6 +1039,7 @@ namespace {
             && view->futur_objs->YLine_Size >= 96
             && view->Master_Clip_Mask->Num_Lines > 0;
 
+#ifdef EFPATCH_RENDER_VERIFY
         if (g_verifyArmed && g_verifyCount < kVerifyCap && !g_verifyInFlight
             && view->Master_Clip_Mask && view->prior_objs) {
             // 1. S0 -> own run (the production path) -> S_own -> unwind to S0
@@ -1064,6 +1072,7 @@ namespace {
             g_tailTargetAbs = reinterpret_cast<void*>(kHeadAddr);
             return;   // thunk tail: restore esi/edi, jmp 0x0060EFF3 (vanilla)
         }
+#endif   // EFPATCH_RENDER_VERIFY
 
         if (mt) region_mt(view);
         else { region_serial(view); ++g_serialRegions; }
@@ -1080,9 +1089,11 @@ extern "C" void __cdecl cm_region_impl(RGE_View* view) {
     region_dispatch(view);
 }
 
+#ifdef EFPATCH_RENDER_VERIFY
 extern "C" void __cdecl cm_verify_tail_entry(RGE_View* view) {
     verify_tail(view);
 }
+#endif
 
 __declspec(naked) static void cm_thunk() {
     _asm {
@@ -1095,6 +1106,7 @@ __declspec(naked) static void cm_thunk() {
     }
 }
 
+#ifdef EFPATCH_RENDER_VERIFY
 __declspec(naked) static void cm_tail_thunk() {
     _asm {
         push    ebp
@@ -1105,6 +1117,7 @@ __declspec(naked) static void cm_tail_thunk() {
         jmp     eax
     }
 }
+#endif   // EFPATCH_RENDER_VERIFY
 
 namespace clipmask {
 
@@ -1116,6 +1129,7 @@ bool mt_active() {
 void set_mt(bool on) { g_mtOn = on; }
 bool mt_enabled() { return g_mtOn; }
 
+#ifdef EFPATCH_RENDER_VERIFY
 bool verify_armed() { return g_verifyArmed; }
 
 void arm_verify(bool on) {
@@ -1128,6 +1142,7 @@ void arm_verify(bool on) {
                   on ? "armed" : "disarmed", kVerifyCap);
     Log(line);
 }
+#endif   // EFPATCH_RENDER_VERIFY
 
 #ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase) {
@@ -1157,27 +1172,46 @@ const char* auto_window_tick() {
 
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "clipmask: detour %s, mt %s (gate %s), auto %d win/phase, "
-                         "verify %s (%d/%d, diffs %llu/%llu); regions %llu "
-                         "(serial %llu, mt %llu), items %llu shape / %llu gdi, "
-                         "spanrows %llu, line-clamps %llu, vanilla %llu",
-                         g_detourLive ? "live" : "OFF",
-                         (g_autoWindows > 0 ? g_autoMtOn : g_mtOn) ? "on" : "off",
-                         spritereplay::mt_ready() ? "ready" : "not-ready",
-                         g_autoWindows,
-                         g_verifyArmed ? "armed" : "off",
-                         g_verifyCount, kVerifyCap,
-                         static_cast<unsigned long long>(g_verifyDiffFrames),
-                         static_cast<unsigned long long>(g_verifyFrames),
-                         static_cast<unsigned long long>(g_regions),
-                         static_cast<unsigned long long>(g_serialRegions),
-                         static_cast<unsigned long long>(g_mtRegions),
-                         static_cast<unsigned long long>(g_shapeItems),
-                         static_cast<unsigned long long>(g_gdiItems),
-                         static_cast<unsigned long long>(g_spanRows),
-                         static_cast<unsigned long long>(g_lineClamps),
-                         static_cast<unsigned long long>(g_vanillaFrames));
+    int off = std::snprintf(out, static_cast<size_t>(cap),
+                            "clipmask: detour %s, mt %s (gate %s)",
+                            g_detourLive ? "live" : "OFF",
+                            (g_autoWindows > 0 ? g_autoMtOn : g_mtOn) ? "on" : "off",
+                            spritereplay::mt_ready() ? "ready" : "not-ready");
+#ifdef EFPATCH_RENDER_TIMING
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", auto %d win/phase", g_autoWindows);
+#endif
+#ifdef EFPATCH_RENDER_VERIFY
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", verify %s (%d/%d, diffs %llu/%llu)",
+                             g_verifyArmed ? "armed" : "off",
+                             g_verifyCount, kVerifyCap,
+                             static_cast<unsigned long long>(g_verifyDiffFrames),
+                             static_cast<unsigned long long>(g_verifyFrames));
+#endif
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             "; regions %llu "
+                             "(serial %llu, mt %llu), items %llu shape / %llu gdi, "
+                             "spanrows %llu, line-clamps %llu",
+                             static_cast<unsigned long long>(g_regions),
+                             static_cast<unsigned long long>(g_serialRegions),
+                             static_cast<unsigned long long>(g_mtRegions),
+                             static_cast<unsigned long long>(g_shapeItems),
+                             static_cast<unsigned long long>(g_gdiItems),
+                             static_cast<unsigned long long>(g_spanRows),
+                             static_cast<unsigned long long>(g_lineClamps));
+#ifdef EFPATCH_RENDER_VERIFY
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", vanilla %llu",
+                             static_cast<unsigned long long>(g_vanillaFrames));
+#endif
+    if (off < 0) off = 0;
+    if (off > cap - 1) off = cap - 1;
+    return off;
 }
 
 void initializeClipmask(HMODULE module) {
@@ -1193,11 +1227,13 @@ void initializeClipmask(HMODULE module) {
     }
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_MT") && len > 0)
         g_mtOn = !(_stricmp(env, "0") == 0 || _stricmp(env, "off") == 0);
+#ifdef EFPATCH_RENDER_VERIFY
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_VERIFY") && len > 0
         && _stricmp(env, "1") == 0) {
         g_verifyArmed = true;
         g_verifyCount = 0;
     }
+#endif
 #ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_AUTO") && len > 0) {
         const int v = atoi(env);
@@ -1226,11 +1262,18 @@ void initializeClipmask(HMODULE module) {
     g_detourLive = true;
 
     char line[192];
+#ifdef EFPATCH_RENDER_VERIFY
     std::snprintf(line, sizeof(line),
                   "[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
                   "(serial transcription live, MT %s, verify %s; "
                   "[CM-VERIFY] runs the vanilla region in place per frame)\r\n",
                   g_mtOn ? "on" : "off", g_verifyArmed ? "armed" : "off");
+#else
+    std::snprintf(line, sizeof(line),
+                  "[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
+                  "(serial transcription live, MT %s; verification compiled out)\r\n",
+                  g_mtOn ? "on" : "off");
+#endif
     Log(line);
 }
 

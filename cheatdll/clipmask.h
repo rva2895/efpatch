@@ -86,8 +86,10 @@ void set_mt(bool on);        // kill switch (EFPATCH_CLIPMASK_MT / chat /clipmas
 bool mt_enabled();
 
 // [CM-VERIFY] mask A/B (vanilla in place vs own run).
+#ifdef EFPATCH_RENDER_VERIFY
 bool verify_armed();
 void arm_verify(bool on);
+#endif
 
 // [CM-AUTO] MT on/off rotation, one stamp per rendertiming window.
 #ifdef EFPATCH_RENDER_TIMING

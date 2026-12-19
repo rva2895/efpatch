@@ -185,13 +185,16 @@ int get_impl();
 // [P1-VERIFY] arms the band-replay verifier: the next kVerifyWindow draw
 // calls are journaled, then replayed per-band vs sequential and compared
 // (results in gb-slpblit.log). /slpblit verify.
+#ifdef EFPATCH_RENDER_VERIFY
 void arm_verify();
+#endif
 
 // Graceful bounds guard (BlitContext::bounds_guard). Default 0 = bit-faithful.
 void set_bounds_guard(int on);
 int bounds_guard();
 
 // A/B counters (read by the periodic report / chat status).
+#ifdef EFPATCH_RENDER_VERIFY
 uint64_t ab_calls();
 uint64_t ab_mismatches();
 uint64_t ab_last_mismatch_row();
@@ -200,6 +203,7 @@ uint64_t ab_last_mismatch_col();
 // refab counters (reference-vs-optimized verification).
 uint64_t refab_calls();
 uint64_t refab_mismatches();
+#endif
 
 // Multi-line stats report into the caller buffer: per-path timing
 // (calls / total ms / max ms, QPC-based), the pixel-mix counters, and the

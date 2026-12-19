@@ -140,11 +140,11 @@ int g_presentAutoCount = 0;
 // main thread (mirrors the engine's own mouse_blit_sync GetBltStatus spin,
 // capped at 100 ms in the WM_PAINT handler).
 constexpr std::uint64_t kFenceGiveupMs = 100;
-std::uint64_t g_fenceGiveups = 0;    // lifetime events
+std::uint64_t g_fenceGiveups = 0;    // lifetime events (read by /present stats)
 int g_fenceGiveupStreak = 0;         // consecutive (reset by a clean drain)
-int g_fenceGiveupLogs = 0;           // bounded log lines
-volatile std::uint64_t g_nudgeQpc = 0;  // the last present request timestamp (the wake measurement)
 #ifdef EFPATCH_RENDER_TIMING
+int g_fenceGiveupLogs = 0;           // bounded GAVE-UP log lines (report rate limiter)
+volatile std::uint64_t g_nudgeQpc = 0;  // the last present request timestamp (the wake measurement)
 volatile LONG g_wakeLastUs = 0;         // the last nudge->claim wall (us; an upper bound - it
                                         // includes any cursor-pass work running at the wake)
 #endif
@@ -159,15 +159,20 @@ bool present_gate() {
 // completion, so draining the loop guarantees every pending blit has
 // completed before the writer proceeds.
 //
-// Every join that actually WAITS logs one line with its wall (the idle
-// early-return is silent - most joins find nothing pending). The what tag
-// names the call site, so the wait distribution per join point is readable
-// straight from the log.
+// The join's wait wall is TIMING INSTRUMENTATION (EFPATCH_RENDER_TIMING):
+// with the measurement layer out the fence runs silently - the bounded
+// wait, the give-up disown and the 3-strike AUTO-DISABLE event line stay
+// (functional safety), the per-join "waited X ms" reports do not.
 void join_present(const char* what) {
     if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
+#ifdef EFPATCH_RENDER_TIMING
     const std::uint64_t start = qpc_now();
     const std::uint64_t deadline =
         start + kFenceGiveupMs * qpc_freq() / 1000;
+#else
+    const std::uint64_t deadline =
+        qpc_now() + kFenceGiveupMs * qpc_freq() / 1000;
+#endif
     bool gave_up = false;
     while (g_presentQueued || (g_presentInFlight && present_gate())) {
         const std::uint64_t now = qpc_now();
@@ -176,14 +181,17 @@ void join_present(const char* what) {
             static_cast<DWORD>((deadline - now) * 1000 / qpc_freq() + 1);
         WaitForSingleObject(g_presentDone, remain_ms);
     }
+#ifdef EFPATCH_RENDER_TIMING
     const std::uint64_t waited_counts = qpc_now() - start;
     const std::uint64_t waited_us = waited_counts * 1000000 / qpc_freq();
+#endif
     if (gave_up) {
         InterlockedExchange(&g_presentQueued, 0);   // disown: the worker's blit
                                                     // completes (or errors) on
                                                     // its own; nobody waits on it
         ++g_fenceGiveups;
         ++g_fenceGiveupStreak;
+#ifdef EFPATCH_RENDER_TIMING
         if (g_fenceGiveupLogs < 8) {
             ++g_fenceGiveupLogs;
             char line[192]{};
@@ -195,6 +203,7 @@ void join_present(const char* what) {
                           static_cast<unsigned long long>(g_fenceGiveups));
             presentasync_log(line);
         }
+#endif
         if (g_fenceGiveupStreak >= 3 && g_presentAsync
             && g_presentAutoWindows == 0) {
             g_presentAsync = false;   // A/B rotations keep running clean; manual
@@ -208,6 +217,7 @@ void join_present(const char* what) {
         }
     } else {
         g_fenceGiveupStreak = 0;
+#ifdef EFPATCH_RENDER_TIMING
         char line[128]{};
         std::snprintf(line, sizeof(line),
                       "[PA] fence join %s: waited %.3f ms (queued %ld, inflight %ld)\r\n",
@@ -215,11 +225,10 @@ void join_present(const char* what) {
                       static_cast<long>(g_presentQueued),
                       static_cast<long>(g_presentInFlight));
         presentasync_log(line);
-    }
-#ifdef EFPATCH_RENDER_TIMING
-    rendertiming_cm_add(rendertiming::kBucketPresentFence,
-                        waited_counts, 1);
+        rendertiming_cm_add(rendertiming::kBucketPresentFence,
+                            waited_counts, 1);
 #endif
+    }
 }
 
 static unsigned __stdcall present_thread(void*) {
@@ -275,8 +284,8 @@ static unsigned __stdcall present_thread(void*) {
 #endif
 #ifdef EFPATCH_RENDER_TIMING
                 tracef("[RTT] wrk blit enter\r\n");
-#endif
                 const std::uint64_t start = qpc_now();
+#endif
                 reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
                     g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
                 // counts -> MICROSECONDS: (counts * 1000000) / qpc_freq() - the
@@ -341,8 +350,8 @@ const char* auto_tick() {
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
     join_present("wm paint");
-    const std::uint64_t start = qpc_now();
 #ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t start = qpc_now();
     tracef("[RTT] main wm paint enter\r\n");
 #endif
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
@@ -361,8 +370,8 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 // handler tail, engine slot) BEFORE the nudge - the blit carries it.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (!present_gate()) {
-        const std::uint64_t start = qpc_now();
 #ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t start = qpc_now();
         tracef("[RTT] main present inline enter\r\n");
 #endif
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
@@ -381,7 +390,9 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (rect) { g_presentRectVal = *rect; g_presentRectNull = false; }
     else      { g_presentRectNull = true; }
     g_presentSystem = system;
+#ifdef EFPATCH_RENDER_TIMING
     g_nudgeQpc = qpc_now();
+#endif
     InterlockedExchange(&g_presentQueued, 1);
     SetEvent(g_presentKick);
 }

@@ -227,17 +227,24 @@ int g_impl = 1;   // opt (the shipped default)
 // Graceful bounds guard (see "original memory-safety bugs" in the header).
 int g_bounds_guard = 0;
 
-uint64_t g_abCalls = 0;
-uint64_t g_abMismatches = 0;
-int g_abLastRow = -1;
-int g_abLastCol = -1;
-int g_abDumps = 0;            // cap on before/asm/ctx tile dumps
-uint64_t g_drawCalls = 0;     // periodic report ticker (render thread)
+#ifdef EFPATCH_RENDER_TIMING
+// Periodic-report tickers (render thread): draw-call counts per report
+// window. TIMING INSTRUMENTATION - gates out with the measurement layer
+// (MaybePeriodicReport and its draw-count rows below).
+uint64_t g_drawCalls = 0;
 uint64_t g_specCalls = 0;
 // worker-side counters of the same tickers (rendertiming-style per-slot rows;
 // merged by the report on the render thread)
 uint64_t g_slotDrawCalls[bandpool::kMaxWorkers] = {};
 uint64_t g_slotSpecCalls[bandpool::kMaxWorkers] = {};
+#endif
+
+#ifdef EFPATCH_RENDER_VERIFY
+uint64_t g_abCalls = 0;
+uint64_t g_abMismatches = 0;
+int g_abLastRow = -1;
+int g_abLastCol = -1;
+int g_abDumps = 0;            // cap on before/asm/ctx tile dumps
 
 uint64_t g_refabCalls = 0;
 uint64_t g_refabMismatches = 0;
@@ -271,6 +278,7 @@ int g_verifyCount = 0;
 int g_verifyFullDiffs = 0, g_verifyBandDiffs = 0, g_verifyBandChecked = 0;
 int g_verifyDrawsDone = 0;
 VerifyEntry g_vEntry;
+#endif   // EFPATCH_RENDER_VERIFY - the verification subsystem compiles out
 
 // ---------------------------------------------------------------------------
 // Timing (QPC — the same source as rendertiming.cpp; raw rdtsc is not
@@ -1985,6 +1993,7 @@ int CtxSpecialDraw_Sprite(const BlitContext& c, const void* slp, const int x, co
 
 namespace {
 
+#ifdef EFPATCH_RENDER_VERIFY
 struct BackupBox {
     int r0;
     int r1;          // inclusive surface rows
@@ -2500,9 +2509,16 @@ static void VerifyPendingDraw()
     for (int r = e.y; r < e.y + e.slice_rows; ++r)
         memcpy(rows[r], &e.post[(size_t)(r - e.y) * xw], xw);
 }
+#endif   // EFPATCH_RENDER_VERIFY
 
+#ifdef EFPATCH_RENDER_TIMING
+// Periodic count report (every 64K draw calls, render thread). TIMING
+// INSTRUMENTATION - the whole mechanism (tickers, windows, output) gates
+// out with the measurement layer; the A/B/refab rows inside additionally
+// require EFPATCH_RENDER_VERIFY.
 void MaybePeriodicReport() {
     if ((g_drawCalls & 0xFFFF) != 0) return;    char line[160];
+#ifdef EFPATCH_RENDER_VERIFY
     if (g_mode == BLIT_MODE_AB) {
         snprintf(line, sizeof(line),
                  "[SLP] A/B: %llu calls, %llu mismatches (last %d,%d)\r\n",
@@ -2515,7 +2531,9 @@ void MaybePeriodicReport() {
                  static_cast<unsigned long long>(g_refabCalls),
                  static_cast<unsigned long long>(g_refabMismatches),
                  g_refabLastRow, g_refabLastCol, g_impl ? "opt" : "ref");
-    } else {
+    } else
+#endif   // EFPATCH_RENDER_VERIFY
+    {
         uint64_t draws = g_drawCalls, specs = g_specCalls;
         for (int s = 0; s < bandpool::kMaxWorkers; ++s) {
             draws += g_slotDrawCalls[s];
@@ -2528,20 +2546,27 @@ void MaybePeriodicReport() {
     }
     Log(line);
 }
+#endif   // EFPATCH_RENDER_TIMING - the periodic count report is timing instrumentation
 
 } // namespace
 
 int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
                                 int data_offset, int outline_offset, int fog) {
+    // The periodic-report tickers + the count report are timing
+    // instrumentation (EFPATCH_RENDER_TIMING) - gated with the counters
+    // they feed.
+#ifdef EFPATCH_RENDER_TIMING
     {
         const int slot = bandpool::this_thread_slot();
         if (slot >= 0) ++g_slotDrawCalls[slot];
         else { ++g_drawCalls; MaybePeriodicReport(); }
     }
+#endif
     // [P1-VERIFY] per-draw band-replay verification: pre-snapshot, run the
     // vanilla path, then verify the ctx full-draw replay AND per-band clipped
     // replays against the vanilla result. The frame stays vanilla; the band
     // replay never spills outside the draw's own rows.
+#ifdef EFPATCH_RENDER_VERIFY
     if (g_verifyArmed && g_verifyCount < kVerifyDraws) {
         BlitContext vc;
         SnapshotGlobals(vc);
@@ -2580,6 +2605,7 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
             return r;
         }
     }
+#endif   // EFPATCH_RENDER_VERIFY
     switch (g_mode) {
     case BLIT_MODE_CTX: {
 #ifdef EFPATCH_RENDER_TIMING
@@ -2597,12 +2623,14 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
 #endif
         return r;
     }
+#ifdef EFPATCH_RENDER_VERIFY
     case BLIT_MODE_REFAB:
         return RefABDraw(CtxDraw_SpriteRef, CtxDraw_SpriteOpt, slp, x, y, width, height,
                          data_offset, outline_offset, fog, "draw", false);
     case BLIT_MODE_AB:
         return ABDraw(asmdraw_sprite, &CtxDraw_Sprite, slp, x, y, width, height,
                       data_offset, outline_offset, fog, "draw", false);
+#endif
     default: {
 #ifdef EFPATCH_RENDER_TIMING
         const std::uint64_t t0 = qpc_now();
@@ -2621,11 +2649,13 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
 
 int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int height,
                                        int data_offset, int outline_offset, int fog) {
+#ifdef EFPATCH_RENDER_TIMING
     {
         const int slot = bandpool::this_thread_slot();
         if (slot >= 0) ++g_slotSpecCalls[slot];
         else ++g_specCalls;
     }
+#endif
     switch (g_mode) {
     case BLIT_MODE_CTX: {
 #ifdef EFPATCH_RENDER_TIMING
@@ -2643,12 +2673,14 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
 #endif
         return r;
     }
+#ifdef EFPATCH_RENDER_VERIFY
     case BLIT_MODE_REFAB:
         return RefABDraw(CtxSpecialDraw_SpriteRef, CtxSpecialDraw_SpriteOpt, slp, x, y, width,
                          height, data_offset, outline_offset, fog, "spec", true);
     case BLIT_MODE_AB:
         return ABDraw(asmspecial_draw_sprite, &CtxSpecialDraw_Sprite, slp, x, y, width,
                       height, data_offset, outline_offset, fog, "spec", true);
+#endif
     default: {
 #ifdef EFPATCH_RENDER_TIMING
         const std::uint64_t t0 = qpc_now();
@@ -2670,22 +2702,26 @@ void set_mode(const int mode) { g_mode = static_cast<BlitMode>(mode); }
 int get_mode() { return static_cast<int>(g_mode); }
 void set_impl(const int impl) { g_impl = impl ? 1 : 0; }
 int get_impl() { return g_impl; }
+#ifdef EFPATCH_RENDER_VERIFY
 void arm_verify() { g_verifyArmed = true; g_verifyCount = 0; }
+#endif
 void set_bounds_guard(const int on) { g_bounds_guard = on ? 1 : 0; }
 int bounds_guard() { return g_bounds_guard; }
+#ifdef EFPATCH_RENDER_VERIFY
 uint64_t ab_calls() { return g_abCalls; }
 uint64_t ab_mismatches() { return g_abMismatches; }
 uint64_t ab_last_mismatch_row() { return static_cast<uint64_t>(g_abLastRow); }
 uint64_t ab_last_mismatch_col() { return static_cast<uint64_t>(g_abLastCol); }
 uint64_t refab_calls() { return g_refabCalls; }
 uint64_t refab_mismatches() { return g_refabMismatches; }
+#endif
 
 int write_stats(char* out, int cap) {
-#ifdef EFPATCH_RENDER_TIMING
+#if !defined(EFPATCH_RENDER_TIMING) && !defined(EFPATCH_RENDER_VERIFY)
+    (void)out; (void)cap;
+    return 0;
+#else
     if (!out || cap <= 0) return 0;
-    // merge the pool-worker timing rows first (chat commands run on the render
-    // thread between frames — every worker is parked behind the join barrier)
-    merge_slot_time();
     int off = 0;
     auto app = [&](const char* fmt, ...) {
         if (off >= cap - 1) return;
@@ -2695,6 +2731,10 @@ int write_stats(char* out, int cap) {
         va_end(ap);
         if (off < 0 || off > cap - 1) off = cap - 1;
     };
+#ifdef EFPATCH_RENDER_TIMING
+    // merge the pool-worker timing rows first (chat commands run on the render
+    // thread between frames — every worker is parked behind the join barrier)
+    merge_slot_time();
 
     static const char* const slot_names[T_SLOTS] = {
         "asm (vanilla)", "ctx ref (prod)", "ctx opt (prod)",
@@ -2728,17 +2768,24 @@ int write_stats(char* out, int cap) {
         app("refab opt/ref (64=1.00x): med %.2f p90 %.2f p99 %.2f max %.2f\n",
             pct(0.50) / 64.0, pct(0.90) / 64.0, pct(0.99) / 64.0,
             sorted.back() / 64.0);
+#ifdef EFPATCH_RENDER_VERIFY
         app("samples %llu | refab %llu calls %llu mism\n", static_cast<unsigned long long>(samples),
             static_cast<unsigned long long>(g_refabCalls),
             static_cast<unsigned long long>(g_refabMismatches));
-        app("ab: %llu calls, %llu mismatches\n",
-            static_cast<unsigned long long>(g_abCalls),
-            static_cast<unsigned long long>(g_abMismatches));
-    }
-    return off;
 #else
-    (void)out; (void)cap;
-    return 0;
+        app("samples %llu\n", static_cast<unsigned long long>(samples));
+#endif
+    }
+#endif   // EFPATCH_RENDER_TIMING
+#ifdef EFPATCH_RENDER_VERIFY
+    app("ab: %llu calls, %llu mismatches\n",
+        static_cast<unsigned long long>(g_abCalls),
+        static_cast<unsigned long long>(g_abMismatches));
+    app("refab: %llu calls, %llu mismatches\n",
+        static_cast<unsigned long long>(g_refabCalls),
+        static_cast<unsigned long long>(g_refabMismatches));
+#endif   // EFPATCH_RENDER_VERIFY
+    return off;
 #endif
 }
 
@@ -2753,8 +2800,10 @@ void initializeSlpBlit(HMODULE module) {
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_SLPBLIT") && len > 0) {
         if (!_stricmp(env, "ctx")) g_mode = BLIT_MODE_CTX;
+#ifdef EFPATCH_RENDER_VERIFY
         else if (!_stricmp(env, "ab")) g_mode = BLIT_MODE_AB;
         else if (!_stricmp(env, "refab")) g_mode = BLIT_MODE_REFAB;
+#endif
         else if (!_stricmp(env, "asm")) g_mode = BLIT_MODE_ASM;
     }
 

@@ -868,6 +868,9 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
     // [COMPOSE-VERIFY] ground truth (the only gate that compares against the
     // engine): snapshot -> VANILLA compose -> unwind -> own banded copy ->
     // full-row diff (gb-compose.log). Armed explicitly; off otherwise.
+    // (EFPATCH_RENDER_VERIFY layer; verify_begin/end are no-ops when the
+    // verification layer is compiled out - production takes the MT-routing
+    // chain below unchanged.)
     if (compose::verify_begin(area, dest, dest_x, dest_y, src_rect, span_ptrs, g_masterMask)) {
         reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
         compose::verify_end(area, dest, dest_x, dest_y, src_rect, span_ptrs, g_masterMask);
@@ -947,14 +950,18 @@ void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawA
 #endif
         return;
     }
-#ifdef EFPATCH_RENDER_TIMING
+#ifdef EFPATCH_RENDER_VERIFY
     const bool verify = spritereplay::gdi_verify_begin(node);
+#endif
+#ifdef EFPATCH_RENDER_TIMING
     const std::uint64_t start = qpc_now();
 #endif
     RGE_View__Draw_GDI_Object(view, node, area);
-#ifdef EFPATCH_RENDER_TIMING
+#ifdef EFPATCH_RENDER_VERIFY
     if (verify)
         spritereplay::gdi_verify_end(node);
+#endif
+#ifdef EFPATCH_RENDER_TIMING
     bucket_add(B_Stage8Gdi, qpc_now() - start);
 #endif
 }

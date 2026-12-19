@@ -105,23 +105,19 @@ bool run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
 
 // [COMPOSE-VERIFY] — begin returns true when the caller must run the
 // VANILLA PtrSpanCopy and then call verify_end with the same arguments.
-bool verify_armed();
-void arm_verify(bool on);
+// verify_begin/verify_end are defined in BOTH configurations (no-ops when
+// EFPATCH_RENDER_VERIFY is off, like rendertiming_cm_add) so the rendertiming
+// call site stays a single code path; the arming API below compiles out.
 bool verify_begin(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
                   tagRECT* src_rect, unsigned __int8** span_ptrs,
                   const TSpan_List_Manager* mask_mgr);
 void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
                 tagRECT* src_rect, unsigned __int8** span_ptrs,
                 const TSpan_List_Manager* mask_mgr);
-
-// [COMPOSE-VERIFY] — begin returns true when the caller must run the
-// VANILLA PtrSpanCopy and then call verify_end with the same arguments.
+#ifdef EFPATCH_RENDER_VERIFY
 bool verify_armed();
 void arm_verify(bool on);
-bool verify_begin(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-                  tagRECT* src_rect, unsigned __int8** span_ptrs);
-void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
-                tagRECT* src_rect, unsigned __int8** span_ptrs);
+#endif
 
 // One-line status for chat /compose stats.
 int write_stats(char* out, int cap);

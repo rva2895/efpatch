@@ -261,7 +261,9 @@ namespace {
     // run the VANILLA compose (caller), save the result, unwind, run the OWN
     // banded copy, full-row diff. Full rows, not just masked spans — an
     // unmasked write (the "only copy what the mask says" hazard) shows up.
+    // (EFPATCH_RENDER_VERIFY layer — compiles out of production builds.)
 
+#ifdef EFPATCH_RENDER_VERIFY
     constexpr int kVerifyCap = 120;          // composes per arm
     bool g_verifyArmed = false;              // EFPATCH_COMPOSE_VERIFY=1 / /compose verify
     int g_verifyCount = 0;
@@ -280,6 +282,7 @@ namespace {
         g_vPre.assign(n, 0);
         g_vPost.assign(n, 0);
     }
+#endif   // EFPATCH_RENDER_VERIFY
 
 } // namespace
 
@@ -310,6 +313,7 @@ bool run(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
     return true;
 }
 
+#ifdef EFPATCH_RENDER_VERIFY
 bool verify_armed() { return g_verifyArmed; }
 void arm_verify(bool on) { g_verifyArmed = on; }
 
@@ -394,22 +398,46 @@ void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
         g_verifyArmed = false;
     }
 }
+#else
+// [COMPOSE-VERIFY] compiled out (EFPATCH_RENDER_VERIFY undefined): no-op
+// bridges so the rendertiming call site keeps its single code path — the
+// chain falls through to MT routing / vanilla exactly as an unarmed run does.
+bool verify_begin(TDrawArea*, TDrawArea*, int, int, tagRECT*, unsigned __int8**,
+                  const TSpan_List_Manager*) {
+    return false;
+}
+void verify_end(TDrawArea*, TDrawArea*, int, int, tagRECT*, unsigned __int8**,
+                const TSpan_List_Manager*) {}
+#endif   // EFPATCH_RENDER_VERIFY
 
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "compose: mt %s (gate %s), auto %d win/phase, verify %s, "
-                         "armed %d/%d, diff frames %llu/%llu, px %llu, "
-                         "region-clamped frames %llu",
-                         (g_autoWindows > 0 ? g_autoCompOn : g_mtOn) ? "on" : "off",
-                         spritereplay::mt_ready() ? "ready" : "not-ready",
-                         g_autoWindows,
-                         g_verifyArmed ? "armed" : "off",
-                         g_verifyCount, kVerifyCap,
-                         static_cast<unsigned long long>(g_verifyDiffFrames),
-                         static_cast<unsigned long long>(g_verifyFrames),
-                         static_cast<unsigned long long>(g_verifyMismatches),
-                         static_cast<unsigned long long>(g_clampFrames));
+    int off = std::snprintf(out, static_cast<size_t>(cap),
+                            "compose: mt %s (gate %s)",
+                            (g_autoWindows > 0 ? g_autoCompOn : g_mtOn) ? "on" : "off",
+                            spritereplay::mt_ready() ? "ready" : "not-ready");
+#ifdef EFPATCH_RENDER_TIMING
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", auto %d win/phase", g_autoWindows);
+#endif
+#ifdef EFPATCH_RENDER_VERIFY
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", verify %s, armed %d/%d, diff frames %llu/%llu, px %llu",
+                             g_verifyArmed ? "armed" : "off",
+                             g_verifyCount, kVerifyCap,
+                             static_cast<unsigned long long>(g_verifyDiffFrames),
+                             static_cast<unsigned long long>(g_verifyFrames),
+                             static_cast<unsigned long long>(g_verifyMismatches));
+#endif
+    if (off > 0 && off < cap)
+        off += std::snprintf(out + off, static_cast<size_t>(cap - off),
+                             ", region-clamped frames %llu",
+                             static_cast<unsigned long long>(g_clampFrames));
+    if (off < 0) off = 0;
+    if (off > cap - 1) off = cap - 1;
+    return off;
 }
 
 // [COMPOSE-AUTO] called by rendertiming at each report-window rollover.
@@ -450,8 +478,10 @@ void initializeCompose(HMODULE module) {
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_MT") && len > 0)
         g_mtOn = !(_stricmp(env, "0") == 0 || _stricmp(env, "off") == 0);
+#ifdef EFPATCH_RENDER_VERIFY
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_VERIFY") && len > 0)
         g_verifyArmed = _stricmp(env, "1") == 0;
+#endif
 #ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_AUTO") && len > 0) {
         const int v = atoi(env);
@@ -460,10 +490,17 @@ void initializeCompose(HMODULE module) {
 #endif
 
     char line[160];
+#ifdef EFPATCH_RENDER_VERIFY
     std::snprintf(line, sizeof(line),
                   "[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
                   "auto %d win/phase, verify %d\r\n",
                   g_mtOn ? "on" : "off", g_autoWindows, g_verifyArmed ? 1 : 0);
+#else
+    std::snprintf(line, sizeof(line),
+                  "[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
+                  "auto %d win/phase\r\n",
+                  g_mtOn ? "on" : "off", g_autoWindows);
+#endif
     Log(line);
 }
 
