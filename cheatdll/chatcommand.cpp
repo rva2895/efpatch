@@ -1223,7 +1223,7 @@ bool check_chat_command(const char* str)
         chat("Render OFF");
         unsigned char instr = 0xC3;
         SIZE_T w;
-        WriteProcessMemory(GetCurrentProcess(), (void*)0x00651BC0, &instr, 1, &w);
+        writeByte(0x00651BC0, instr);
         return true;
     }
     else if (!strcmp(str, "/render-on"))
@@ -1231,7 +1231,7 @@ bool check_chat_command(const char* str)
         chat("Render ON");
         unsigned char instr = 0x55;
         SIZE_T w;
-        WriteProcessMemory(GetCurrentProcess(), (void*)0x00651BC0, &instr, 1, &w);
+        writeByte(0x00651BC0, instr);
         return true;
     }
     else if (strstr(str, "/fog-color"))

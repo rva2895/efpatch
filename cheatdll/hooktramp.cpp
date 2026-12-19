@@ -119,13 +119,10 @@ void* hooktramp_install(std::uintptr_t target, void* hook, std::size_t stolen) {
         // Fixed hint inside the exe's low 2 GB region keeps every rel32
         // jump encodable (the process is 32-bit); a hint also keeps the
         // block away from the module load area.
-        g_scratch = static_cast<std::uint8_t*>(VirtualAlloc(
-            reinterpret_cast<void*>(0x22000000), 0x10000,
-            MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        g_scratch = static_cast<std::uint8_t*>(allocExecutable(
+            reinterpret_cast<void*>(0x22000000), 0x10000));
         if (!g_scratch)
-            g_scratch = static_cast<std::uint8_t*>(VirtualAlloc(
-                nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE,
-                PAGE_EXECUTE_READWRITE));
+            g_scratch = static_cast<std::uint8_t*>(allocExecutable(nullptr, 0x10000));
         if (!g_scratch) {
             log("[RT] VirtualAlloc for trampolines failed, hooks disabled");
             return nullptr;
@@ -173,14 +170,8 @@ void* hooktramp_install(std::uintptr_t target, void* hook, std::size_t stolen) {
     code[stolen] = 0xE9;
     std::memcpy(code + stolen + 1, &backRel, 4);
     // entry -> hook, remainder of the stolen range NOPed
-    const std::uint8_t patch[5] = {
-        0xE9,
-        static_cast<std::uint8_t>(hookRel),
-        static_cast<std::uint8_t>(hookRel >> 8),
-        static_cast<std::uint8_t>(hookRel >> 16),
-        static_cast<std::uint8_t>(hookRel >> 24),
-    };
-    WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(target), patch, 5, NULL);
+    // (setHook writes the same 5-byte E9 rel32 the check above verified)
+    setHook(reinterpret_cast<void*>(target), hook);
     if (stolen > 5)
         writeNops(static_cast<DWORD>(target + 5), stolen - 5);
     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(target), stolen);

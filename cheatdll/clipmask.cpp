@@ -150,11 +150,11 @@ namespace {
     void* g_tailTargetAbs = nullptr;         // the head thunk's indirect-jmp slot
 
     bool write_bytes(std::uintptr_t addr, const void* bytes, size_t n) {
-        if (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr),
-                                bytes, n, nullptr))
-            return false;
+        writeData(static_cast<DWORD>(addr), bytes, n);
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(addr), n);
-        return true;
+        // verify the patch actually landed - the head/tail re-arm logic
+        // disarms itself when a write fails, so the result must be real
+        return memcmp(reinterpret_cast<const void*>(addr), bytes, n) == 0;
     }
 
     bool patch_jmp(std::uintptr_t addr, const void* target) {

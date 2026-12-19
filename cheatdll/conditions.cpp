@@ -870,11 +870,7 @@ void* unitContainter_countUnits_garrisoned;
 
 void reloc(void* src, void* dst)
 {
-#ifndef TARGET_VOOBLY
-    *(unsigned long*)src = (unsigned long)dst - ((unsigned long)src + 4);
-#else
     writeDword((DWORD)src, (DWORD)dst - ((DWORD)src + 4));
-#endif
 }
 
 __declspec(naked) void unitContainter_countUnits_wrapper()
@@ -990,14 +986,10 @@ void make_counter_functions()
     setHook((char*)unitContainter_countUnits_ungarrisoned + 0x0A3, (char*)unitContainter_countUnits_ungarrisoned + 0x134);
     setHook((char*)unitContainter_countUnits_garrisoned + 0x0D1, (char*)unitContainter_countUnits_garrisoned + 0x134);
 
-#ifndef TARGET_VOOBLY
-    VirtualProtect((void*)0x005F207E, 0x10, PAGE_READWRITE, &r);
     reloc((void*)0x005F207E, &unitContainter_countUnits_wrapper);
-    VirtualProtect((void*)0x005F207E, 0x10, PAGE_EXECUTE_READ, &r);
 
+#ifndef TARGET_VOOBLY
     VirtualProtect(unitContainter_countUnits_ungarrisoned, 0x1000, PAGE_EXECUTE_READ, &r);
-#else
-    reloc((void*)0x005F207E, &unitContainter_countUnits_wrapper);
 #endif
 }
 

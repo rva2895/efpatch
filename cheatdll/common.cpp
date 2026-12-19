@@ -129,6 +129,11 @@ void __cdecl setHookCall(void* addr, void* newAddr)
 #endif
 }
 
+void* __cdecl allocExecutable(void* preferred, size_t size)
+{
+    return VirtualAlloc(preferred, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+}
+
 size_t strlcpy(char* dst, const char* src, size_t siz)
 {
     char*       d = dst;
