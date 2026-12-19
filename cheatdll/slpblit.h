@@ -213,6 +213,6 @@ int write_stats(char* out, int cap);
 
 // Hook installation + log setup. Call once from setHooksCC, after
 // initializeRenderTiming (no shared hook targets, order not load-bearing).
-void initializeSlpBlit(HMODULE module);
+void initializeSlpBlit();
 
 } // namespace slpblit

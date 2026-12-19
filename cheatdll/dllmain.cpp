@@ -387,13 +387,13 @@ void setHooksCC()
     setUTF8Hooks();
 
     //initializeD3D11Renderer(GetModuleHandleW(DLL_NAME));
-    initializeGameplayZoom(GetModuleHandleW(DLL_NAME));
-    presentasync_init(GetModuleHandleW(DLL_NAME));
-    initializeRenderTiming(GetModuleHandleW(DLL_NAME));
-    slpblit::initializeSlpBlit(GetModuleHandleW(DLL_NAME));
-    spritereplay::initializeSpritereplay(GetModuleHandleW(DLL_NAME));
-    compose::initializeCompose(GetModuleHandleW(DLL_NAME));
-    clipmask::initializeClipmask(GetModuleHandleW(DLL_NAME));
+    initializeGameplayZoom();
+    presentasync_init();
+    initializeRenderTiming();
+    slpblit::initializeSlpBlit();
+    spritereplay::initializeSpritereplay();
+    compose::initializeCompose();
+    clipmask::initializeClipmask();
 
     log("setHooksCC() complete");
 }
@@ -801,6 +801,7 @@ BOOL __stdcall DllMain(HMODULE hModule,
     case DLL_THREAD_DETACH:
         break;
     case DLL_PROCESS_DETACH:
+        modlog_close_all();   // flush + stop the shared module-log writer (bounded wait)
         break;
     default:
         break;

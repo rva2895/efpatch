@@ -45,26 +45,12 @@ namespace {
 
     // Log (same pattern as rendertiming.cpp / spritereplay.cpp) -> gb-compose.log
 
-    char g_logPath[MAX_PATH] = {};
-
-    void Log(const char* message) {
-        OutputDebugStringA(message);
-        if (!g_logPath[0]) return;
-        HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return;
-        DWORD written = 0;
-        WriteFile(file, message, static_cast<DWORD>(strlen(message)), &written, nullptr);
-        CloseHandle(file);
-    }
-
-    void SetLogPath(HMODULE module) {
-        const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-        if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-        char* name = g_logPath + length;
-        while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-        lstrcpyA(name, "gb-compose.log");
-    }
+    // [COMPOSE-VERIFY]/[COMPOSE-AUTO] + clamp diagnostics -> gb-compose.log
+    // (shared module-log channel); the init line routes to log() instead.
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    ModLogChannel g_composeLog{ "gb-compose.log", 
+                                INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
     // ---------------------------------------------------------------------------
     // Config.
@@ -204,13 +190,10 @@ namespace {
             ++g_clampFrames;
             if (g_clampLogCount < 12) {
                 ++g_clampLogCount;
-                char line[192];
-                std::snprintf(line, sizeof(line),
-                              "[COMPOSE] region clamp: rect rows %d -> %d "
-                              "(src_y0 %d, mask lines [%d..%d] of %d)\r\n",
-                              rows, span_rows > 0 ? span_rows : 0,
-                              src_rect->top, min_line, max_line, count);
-                Log(line);
+                log("[COMPOSE] region clamp: rect rows %d -> %d "
+                    "(src_y0 %d, mask lines [%d..%d] of %d)",
+                    rows, span_rows > 0 ? span_rows : 0,
+                    src_rect->top, min_line, max_line, count);
             }
         }
 
@@ -376,25 +359,25 @@ void verify_end(TDrawArea* src, TDrawArea* dest, int dest_x, int dest_y,
     g_verifyMismatches += diffs;
     if (diffs) {
         ++g_verifyDiffFrames;
-        char line[192];
-        std::snprintf(line, sizeof(line),
+
+        modlog(g_composeLog, 
                       "[COMPOSE-VERIFY] DIFF: %llu px this frame, first (row %d, col %d) "
-                      "eng %02X own %02X (rows=%d w=%d)\r\n",
+                      "eng %02X own %02X (rows=%d w=%d)",
                       static_cast<unsigned long long>(diffs),
                       first_row, first_col, first_eng, first_mine,
                       j.rows, g_vWidth);
-        Log(line);
+
     }
     if (g_verifyCount >= kVerifyCap) {
-        char line[192];
-        std::snprintf(line, sizeof(line),
+
+        modlog(g_composeLog, 
                       "[COMPOSE-VERIFY] done: %d composes, %llu/%llu frames with diffs, "
-                      "%llu px total\r\n",
+                      "%llu px total",
                       g_verifyCount,
                       static_cast<unsigned long long>(g_verifyDiffFrames),
                       static_cast<unsigned long long>(g_verifyFrames),
                       static_cast<unsigned long long>(g_verifyMismatches));
-        Log(line);
+
         g_verifyArmed = false;
     }
 }
@@ -462,17 +445,19 @@ const char* auto_window_tick() {
     if (++g_autoCount >= g_autoWindows) {
         g_autoCount = 0;
         g_autoCompOn = !g_autoCompOn;
-        char line[96];
-        std::snprintf(line, sizeof(line), "[COMPOSE-AUTO] -> %s\r\n",
+
+        modlog(g_composeLog, "[COMPOSE-AUTO] -> %s",
                       g_autoCompOn ? "on" : "off");
-        Log(line);
+
     }
     return stamp;
 }
 #endif
 
-void initializeCompose(HMODULE module) {
-    SetLogPath(module);
+void initializeCompose() {
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    modlog_open(g_composeLog);
+#endif
 
     char env[16] = {};
     size_t len = 0;
@@ -489,19 +474,15 @@ void initializeCompose(HMODULE module) {
     }
 #endif
 
-    char line[160];
 #ifdef EFPATCH_RENDER_VERIFY
-    std::snprintf(line, sizeof(line),
-                  "[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
-                  "auto %d win/phase, verify %d\r\n",
-                  g_mtOn ? "on" : "off", g_autoWindows, g_verifyArmed ? 1 : 0);
+    log("[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
+        "auto %d win/phase, verify %d",
+        g_mtOn ? "on" : "off", g_autoWindows, g_verifyArmed ? 1 : 0);
 #else
-    std::snprintf(line, sizeof(line),
-                  "[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
-                  "auto %d win/phase\r\n",
-                  g_mtOn ? "on" : "off", g_autoWindows);
+    log("[COMPOSE] ready: mt %s (gate: P1 MT ready + kill switch), "
+        "auto %d win/phase",
+        g_mtOn ? "on" : "off", g_autoWindows);
 #endif
-    Log(line);
 }
 
 } // namespace compose

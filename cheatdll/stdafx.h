@@ -53,6 +53,7 @@
 #include "iuserpatch.h"
 #endif
 #include "log.h"
+#include "modulelog.h"
 #include "registry.h"
 #include "utf8.h"
 

@@ -1,6 +1,6 @@
 #pragma once
 
-void initializeGameplayZoom(HMODULE module);
+void initializeGameplayZoom();
 
 // Maps a client-space point through the active zoom crop to unscaled world space.
 // Returns false when zoom is inactive or the point lies outside the game view.

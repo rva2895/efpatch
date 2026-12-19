@@ -15,7 +15,7 @@
 // hooks this module also hosts (frame_reset, compose span-walk routing,
 // Merge_n_Align mask bounds, stage-8 journaling) stay unconditional.
 
-void initializeRenderTiming(HMODULE module);
+void initializeRenderTiming();
 
 // Accumulates into the rendertiming buckets (no-op when the measurement
 // layer is compiled out). The bridges other modules report through:

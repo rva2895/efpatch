@@ -2,10 +2,13 @@
 // presentasync.h). Extracted from the rendertiming module: this is a
 // performance FEATURE, not instrumentation - it stays in production builds
 // while the rendertiming measurement layer compiles out behind
-// EFPATCH_RENDER_TIMING. The module also owns gb-render-timing.log (the
-// shared log file rendertiming's report writes through) and the deadlock-
-// hunt trace brackets, which are gated by the same define plus the /rttrace
-// runtime switch.
+// EFPATCH_RENDER_TIMING.
+//
+// The per-module DEBUG log core lives in modulelog.cpp; this module hosts
+// the shared render-debug channel (gb-render-timing.log - rendertiming's
+// report, the fence walls, the [RTT] trace) and routes its own gated debug
+// lines through it. Production-important lines (install results, async
+// state changes, the fence AUTO-DISABLE event) go to log() (log.h).
 //
 // The hook rows below carry the listing-verified stolen byte counts and the
 // mouse-trio ABI conventions documented in docs/rendering-mt-analysis.md:
@@ -22,6 +25,7 @@
 #include <process.h>
 
 #include "presentasync.h"
+#include "modulelog.h"
 #include "hooktramp.h"
 #include "mousepointer.h"
 #ifdef EFPATCH_RENDER_TIMING
@@ -29,6 +33,18 @@
 #endif
 
 CRITICAL_SECTION g_ddraw_cs;
+
+// --- logging: presentasync logs to its OWN module-log channel
+// (gb-present-async.log, created in the process working directory) through
+// the shared module-log core
+// (modulelog.cpp). Content gates: EFPATCH_RENDER_TIMING (the fence walls,
+// the ddraw-lock telemetry, the [RTT] deadlock-hunt trace, the auto/rttrace
+// state lines). Production-important lines (install results, async state
+// changes, the fence AUTO-DISABLE event) go to log() (log.h) instead.
+#ifdef EFPATCH_RENDER_TIMING
+ModLogChannel g_paLog{ "gb-present-async.log",
+                       INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
 namespace {
 
@@ -39,47 +55,17 @@ constexpr std::uintptr_t kDrawSystemPaint = 0x00471CB0;  // TDrawSystem::Paint -
 // The TMousePointer hooks (draw/erase/Poll/dtor/setup/Restore) live in
 // mousepointer.cpp - the owned cursor implementation.
 
-// --- log (the module owns the file; rendertiming's report and this
-// feature's state lines both write through presentasync_log) ---
-char g_logPath[MAX_PATH]{};
-HANDLE g_logFile = nullptr;
-
-// Serial log writer: every log call ENQUEUES a length-framed message into a
-// byte ring; one writer thread drains the ring and issues the WriteFile
-// calls. Producers (main/render thread, present worker, chat handler) never
-// touch the file and never block on disk I/O; the single consumer
-// serializes all writes by construction, so lines cannot interleave or tear.
-// FIFO order matches enqueue order, which keeps the deadlock-tail property:
-// a hung main thread doesn't stall the writer, so the log tail still names
-// the call that never returned. Overflow (ring full - disk slower than
-// production) DROPS the request and counts it: logging must never stall the
-// frame.
-constexpr std::size_t kRingSize = 256 * 1024;    // pending bytes cap
-constexpr std::size_t kMaxMessage = 16384 + 8;   // the report batch block is the largest request
-CRITICAL_SECTION g_qCs;                          // guards the ring + counters
-HANDLE g_qEvent = nullptr;                       // auto-reset: bytes pending
-HANDLE g_logThread = nullptr;
-char g_ring[kRingSize];
-std::size_t g_ringHead = 0;                      // writer read position
-std::size_t g_ringTail = 0;                      // producer write position
-std::size_t g_ringUsed = 0;                      // bytes pending
-char g_stage[kMaxMessage];                       // dequeue staging buffer
-std::uint64_t g_ringDropped = 0;                 // dropped requests (ring full)
-std::uint64_t g_dropReported = 0;
-
-// --- deadlock-hunt trace: compiled out of production; runtime-switched
-// (/rttrace) when the timing instrumentation is compiled in ---
+// --- trampoline typedefs (thiscall member functions; the engine is 32-bit
+// so every original is reached through a trampoline entry pointer) ---
 #ifdef EFPATCH_RENDER_TIMING
 bool g_trace = false;
 
 void tracef(const char* fmt, ...) {
     if (!g_trace) return;
-    char line[128];
     va_list args;
     va_start(args, fmt);
-    std::vsnprintf(line, sizeof(line), fmt, args);
+    modlog_v(g_paLog, fmt, args);
     va_end(args);
-    presentasync_log(line);
 }
 #endif
 
@@ -194,37 +180,30 @@ void join_present(const char* what) {
 #ifdef EFPATCH_RENDER_TIMING
         if (g_fenceGiveupLogs < 8) {
             ++g_fenceGiveupLogs;
-            char line[192]{};
-            std::snprintf(line, sizeof(line),
-                          "[RT] present fence GAVE UP after %.1f ms (%s) - worker blit "
-                          "stalled (occlusion/mode change/driver); blit disowned, "
-                          "lifetime giveups %llu\r\n",
-                          static_cast<double>(waited_us) / 1000.0, what,
-                          static_cast<unsigned long long>(g_fenceGiveups));
-            presentasync_log(line);
+            modlog(g_paLog,
+                   "[RT] present fence GAVE UP after %.1f ms (%s) - worker blit "
+                   "stalled (occlusion/mode change/driver); blit disowned, "
+                   "lifetime giveups %llu",
+                   static_cast<double>(waited_us) / 1000.0, what,
+                   static_cast<unsigned long long>(g_fenceGiveups));
         }
 #endif
         if (g_fenceGiveupStreak >= 3 && g_presentAsync
             && g_presentAutoWindows == 0) {
             g_presentAsync = false;   // A/B rotations keep running clean; manual
             g_fenceGiveupStreak = 0;
-            char line[192]{};
-            std::snprintf(line, sizeof(line),
-                          "[RT] present async AUTO-DISABLED after 3 consecutive "
-                          "stalled fences (vanilla inline present; /present on "
-                          "re-arms)\r\n");
-            presentasync_log(line);
+            log("[RT] present async AUTO-DISABLED after 3 consecutive "
+                "stalled fences (vanilla inline present; /present on "
+                "re-arms)");
         }
     } else {
         g_fenceGiveupStreak = 0;
 #ifdef EFPATCH_RENDER_TIMING
-        char line[128]{};
-        std::snprintf(line, sizeof(line),
-                      "[PA] fence join %s: waited %.3f ms (queued %ld, inflight %ld)\r\n",
-                      what, static_cast<double>(waited_us) / 1000.0,
-                      static_cast<long>(g_presentQueued),
-                      static_cast<long>(g_presentInFlight));
-        presentasync_log(line);
+        modlog(g_paLog,
+               "[PA] fence join %s: waited %.3f ms (queued %ld, inflight %ld)",
+               what, static_cast<double>(waited_us) / 1000.0,
+               static_cast<long>(g_presentQueued),
+               static_cast<long>(g_presentInFlight));
         rendertiming_cm_add(rendertiming::kBucketPresentFence,
                             waited_counts, 1);
 #endif
@@ -266,13 +245,11 @@ static unsigned __stdcall present_thread(void*) {
                     ++g_ddrawLockWaitOver1ms;
                     if (g_ddrawLockWaitLogs < 8) {
                         ++g_ddrawLockWaitLogs;
-                        char line[128]{};
-                        std::snprintf(line, sizeof(line),
-                                      "[PA] ddraw lock acquire waited %llu us "
-                                      "(over-1ms waits %llu)\r\n",
-                                      static_cast<unsigned long long>(lockWaitUs),
-                                      static_cast<unsigned long long>(g_ddrawLockWaitOver1ms));
-                        presentasync_log(line);
+                        modlog(g_paLog,
+                               "[PA] ddraw lock acquire waited %llu us "
+                               "(over-1ms waits %llu)",
+                               static_cast<unsigned long long>(lockWaitUs),
+                               static_cast<unsigned long long>(g_ddrawLockWaitOver1ms));
                     }
                 }
 #endif
@@ -281,9 +258,8 @@ static unsigned __stdcall present_thread(void*) {
 #ifdef EFPATCH_RENDER_TIMING
                 g_wakeLastUs = static_cast<LONG>(
                     (qpc_now() - g_nudgeQpc) * 1000000 / qpc_freq());
-#endif
-#ifdef EFPATCH_RENDER_TIMING
-                tracef("[RTT] wrk blit enter\r\n");
+
+                tracef("[RTT] wrk blit enter");
                 const std::uint64_t start = qpc_now();
 #endif
                 reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
@@ -299,7 +275,7 @@ static unsigned __stdcall present_thread(void*) {
 #endif
             }
 #ifdef EFPATCH_RENDER_TIMING
-            tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
+            tracef("[RTT] wrk blit exit %.3f ms", g_presentLastUs * 0.001);
 #endif
             // idle BEFORE the final signal: a fence waking on done must observe
             // the idle pair (queued == 0, in-flight == 0) or keep waiting
@@ -335,10 +311,8 @@ const char* auto_tick() {
     if (++g_presentAutoCount >= g_presentAutoWindows) {
         g_presentAutoCount = 0;
         g_presentAutoOn = !g_presentAutoOn;
-        char line[96]{};
-        std::snprintf(line, sizeof(line), "[RT] present auto: -> %s\r\n",
-                      g_presentAutoOn ? "on" : "off");
-        presentasync_log(line);
+        modlog(g_paLog, "[RT] present auto: -> %s",
+               g_presentAutoOn ? "on" : "off");
     }
     return stamp;
 }
@@ -352,12 +326,12 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
     join_present("wm paint");
 #ifdef EFPATCH_RENDER_TIMING
     const std::uint64_t start = qpc_now();
-    tracef("[RTT] main wm paint enter\r\n");
+    tracef("[RTT] main wm paint enter");
 #endif
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
 #ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main wm paint exit %.2f ms\r\n",
+    tracef("[RTT] main wm paint exit %.2f ms",
            static_cast<double>((qpc_now() - start) * 1000 / qpc_freq()) / 1000.0);
     rendertiming_cm_add(rendertiming::kBucketWmPaint, qpc_now() - start, 1);
 #endif
@@ -372,11 +346,11 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (!present_gate()) {
 #ifdef EFPATCH_RENDER_TIMING
         const std::uint64_t start = qpc_now();
-        tracef("[RTT] main present inline enter\r\n");
+        tracef("[RTT] main present inline enter");
 #endif
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
 #ifdef EFPATCH_RENDER_TIMING
-        tracef("[RTT] main present inline exit %.3f ms\r\n",
+        tracef("[RTT] main present inline exit %.3f ms",
                static_cast<double>((qpc_now() - start) * 1000 / qpc_freq()) / 1000.0);
         rendertiming_cm_add(rendertiming::kBucketPresent, qpc_now() - start, 1);
 #endif
@@ -428,11 +402,8 @@ bool installHooks() {
     // The cursor overlay hooks (draw/erase/Poll/dtor/setup/Restore) install
     // through mousepointer's own module.
     mousepointer_install_hooks();
-    char line[160]{};
-    std::snprintf(line, sizeof(line),
-                  "[PA] present-async hooks installed: %d/%d (+ mousepointer)\r\n",
-                  installed, kHookEntryCount);
-    presentasync_log(line);
+    log("[PA] present-async hooks installed: %d/%d (+ mousepointer)",
+        installed, kHookEntryCount);
     return installed == kHookEntryCount;
 }
 
@@ -440,98 +411,11 @@ bool installHooks() {
 
 // --- public API ---
 
-// --- writer thread: drains the ring serially, one WriteFile per queued
-// message. Independent of the game threads - a hung main thread doesn't
-// stall the drain, so the log tail stays usable for deadlock diagnosis.
-static unsigned __stdcall log_writer_thread(void*) {
-    for (;;) {
-        WaitForSingleObject(g_qEvent, INFINITE);
-        for (;;) {
-            std::size_t len = 0;
-            EnterCriticalSection(&g_qCs);
-            if (g_ringUsed) {
-                std::uint32_t msgLen = 0;
-                for (std::size_t i = 0; i < 4; ++i)
-                    reinterpret_cast<char*>(&msgLen)[i] = g_ring[(g_ringHead + i) % kRingSize];
-                for (std::size_t i = 0; i < msgLen; ++i)
-                    g_stage[i] = g_ring[(g_ringHead + 4 + i) % kRingSize];
-                g_ringHead = (g_ringHead + 4 + msgLen) % kRingSize;
-                g_ringUsed -= 4 + msgLen;
-                len = msgLen;
-            }
-            LeaveCriticalSection(&g_qCs);
-            if (!len) break;
-            DWORD written = 0;
-            WriteFile(g_logFile, g_stage, static_cast<DWORD>(len), &written, nullptr);
-            if (g_ringUsed == 0) break;
-        }
-        if (g_ringDropped != g_dropReported) {
-            g_dropReported = g_ringDropped;
-            char line[128]{};
-            std::snprintf(line, sizeof(line),
-                          "[PA] log queue overflow: %llu requests dropped "
-                          "(disk slower than production)\r\n",
-                          static_cast<unsigned long long>(g_ringDropped));
-            DWORD written = 0;
-            WriteFile(g_logFile, line, static_cast<DWORD>(std::strlen(line)),
-                      &written, nullptr);
-        }
-    }
-}
+// --- the per-module DEBUG log core (ring + writer thread + file ownership)
+// moved to modulelog.cpp and shared by every gb-*.log channel; this module
+// opens its own module-log channel (gb-present-async.log) and
+// routes its own gated lines through it.
 
-// Producer side: ODS stays real-time on the calling thread; the file write
-// becomes a queued request. Never blocks on disk I/O; overflow drops.
-void log_enqueue(const char* message, std::size_t length) {
-    OutputDebugStringA(message);
-    if (!g_logThread) {   // writer never started: synchronous fallback
-        if (g_logFile) {
-            DWORD written = 0;
-            WriteFile(g_logFile, message, static_cast<DWORD>(length), &written, nullptr);
-        }
-        return;
-    }
-    const std::size_t need = length + 4;
-    bool queued = false;
-    EnterCriticalSection(&g_qCs);
-    if (length <= kMaxMessage && g_ringUsed + need <= kRingSize) {
-        const std::uint32_t l32 = static_cast<std::uint32_t>(length);
-        for (std::size_t i = 0; i < 4; ++i)
-            g_ring[(g_ringTail + i) % kRingSize] = reinterpret_cast<const char*>(&l32)[i];
-        for (std::size_t i = 0; i < length; ++i)
-            g_ring[(g_ringTail + 4 + i) % kRingSize] = message[i];
-        g_ringTail = (g_ringTail + need) % kRingSize;
-        g_ringUsed += need;
-        queued = true;
-    } else {
-        ++g_ringDropped;
-    }
-    LeaveCriticalSection(&g_qCs);
-    if (queued) SetEvent(g_qEvent);
-}
-
-void presentasync_log_open(HMODULE module) {
-    InitializeCriticalSectionAndSpinCount(&g_qCs, 400);
-    g_qEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);   // auto-reset
-    const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-    if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-    char* name = g_logPath + length;
-    while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-    lstrcpyA(name, "gb-render-timing.log");
-    g_logFile = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (g_logFile == INVALID_HANDLE_VALUE) g_logFile = nullptr;
-    unsigned tid = 0;
-    g_logThread = reinterpret_cast<HANDLE>(_beginthreadex(
-        nullptr, 0, log_writer_thread, nullptr, 0, &tid));
-}
-
-void presentasync_log(const char* message) {
-    log_enqueue(message, std::strlen(message));
-}
-
-void presentasync_log_ex(const char* message, std::size_t length) {
-    log_enqueue(message, length);
-}
 
 void init_ddraw_sync() {
     InitializeCriticalSectionAndSpinCount(&g_ddraw_cs, 4000);
@@ -582,8 +466,10 @@ void __fastcall TDrawArea__ReleaseDc_new(TDrawArea* this_, void*, char* caller_n
     }
 }
 
-void presentasync_init(HMODULE module) {
-    presentasync_log_open(module);
+void presentasync_init() {
+#ifdef EFPATCH_RENDER_TIMING
+    modlog_open(g_paLog);
+#endif
 
     init_ddraw_sync();
 
@@ -598,24 +484,21 @@ void presentasync_init(HMODULE module) {
         g_presentAsync = true;
     }
     if (installHooks())
-        presentasync_log("[PA] present async ready - fence at WM_PAINT entry, "
-                         "cursor blits joined\r\n");
+        log("[PA] present async ready - fence at WM_PAINT entry, "
+            "cursor blits joined");
     if (g_presentAsync)
-        presentasync_log("[PA] present async: on (game-screen present kicked to "
-                         "the dedicated thread; fence at WM_PAINT entry; cursor "
-                         "blits joined)\r\n");
+        log("[PA] present async: on (game-screen present kicked to "
+            "the dedicated thread; fence at WM_PAINT entry; cursor "
+            "blits joined)");
 }
 
 void presentasync_set_present_async(bool on) {
     if (on) ensure_present_thread();
     join_present("present toggle");          // drain before the flip (either direction)
     g_presentAsync = on;
-    char line[128]{};
-    std::snprintf(line, sizeof(line),
-                  "[PA] present async: %s (game-screen full-surface present runs on "
-                  "the dedicated thread; fence at WM_PAINT entry; cursor blits "
-                  "joined)\r\n", on ? "on" : "off");
-    presentasync_log(line);
+    log("[PA] present async: %s (game-screen full-surface present runs on "
+        "the dedicated thread; fence at WM_PAINT entry; cursor blits "
+        "joined)", on ? "on" : "off");
 }
 
 bool presentasync_present_async() { return g_presentAsync; }
@@ -676,10 +559,8 @@ void presentasync_set_present_auto(int windows_per_phase) {
     g_presentAutoCount = 0;
     if (g_presentAutoWindows >= 2)
         g_presentAutoOn = true;   // rotation starts ON
-    char line[128]{};
-    std::snprintf(line, sizeof(line), "[PA] present auto: %s (%d windows/phase)\r\n",
-                  g_presentAutoWindows >= 2 ? "armed" : "off", g_presentAutoWindows);
-    presentasync_log(line);
+    modlog(g_paLog, "[PA] present auto: %s (%d windows/phase)",
+           g_presentAutoWindows >= 2 ? "armed" : "off", g_presentAutoWindows);
 }
 
 int presentasync_present_auto_windows() { return g_presentAutoWindows; }
@@ -688,8 +569,6 @@ const char* presentasync_auto_tick() { return auto_tick(); }
 
 void presentasync_set_trace(bool on) {
     g_trace = on;
-    char line[96]{};
-    std::snprintf(line, sizeof(line), "[PA] rttrace: %s\r\n", on ? "on" : "off");
-    presentasync_log(line);
+    modlog(g_paLog, "[PA] rttrace: %s", on ? "on" : "off");
 }
 #endif

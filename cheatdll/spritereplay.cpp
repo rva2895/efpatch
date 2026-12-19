@@ -54,28 +54,13 @@
 namespace {
 
     // ---------------------------------------------------------------------------
-    // Log (same pattern as rendertiming.cpp / slpblit.cpp) -> gb-p1replay.log
-
-    char g_logPath[MAX_PATH] = {};
-
-    void Log(const char* message) {
-        OutputDebugStringA(message);
-        if (!g_logPath[0]) return;
-        HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return;
-        DWORD written = 0;
-        WriteFile(file, message, static_cast<DWORD>(strlen(message)), &written, nullptr);
-        CloseHandle(file);
-    }
-
-    void SetLogPath(HMODULE module) {
-        const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-        if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-        char* name = g_logPath + length;
-        while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-        lstrcpyA(name, "gb-p1replay.log");
-    }
+    // Log -> gb-p1replay.log
+    // [P1AB]/[GDIV]/[SVER]/[P1-AUTO] + journal notes -> gb-p1replay.log
+    // (shared module-log channel); the init line routes to log() instead.
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    ModLogChannel g_p1Log{ "gb-p1replay.log", 
+                           INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
     // ---------------------------------------------------------------------------
     // Config.
@@ -735,15 +720,15 @@ namespace {
         g_ab.diffFrames += diffs ? 1 : 0;
         g_ab.diffPixels += diffs;
         if (diffs) {
-            char line[192];
-            std::snprintf(line, sizeof(line),
+
+            modlog(g_p1Log, 
                           "[P1AB] DIFF frame: %llu px, first (row %d, col %d) prod %02X seq %02X "
-                          "(checksum %08X, %s)\r\n",
+                          "(checksum %08X, %s)",
                           static_cast<unsigned long long>(diffs),
                           first_row, first_col, first_prod, first_seq,
                           g_ab.lastChecksum,
                           g_abMode == 2 ? "cross ref/opt" : "same-impl band math");
-            Log(line);
+
         }
 
         // race probe: banded vs its immediate re-copy. Nothing wrote the rows
@@ -760,12 +745,12 @@ namespace {
         }
         g_ab.raceFrames += races ? 1 : 0;
         if (races) {
-            char line[128];
-            std::snprintf(line, sizeof(line),
+
+            modlog(g_p1Log, 
                           "[P1AB] RACE probe: %llu px changed between the two banded copies "
-                          "(external writer on the render rows)\r\n",
+                          "(external writer on the render rows)",
                           static_cast<unsigned long long>(races));
-            Log(line);
+
         }
 
         // window summary (~500 ms of frames). QPC deltas are counts; the
@@ -774,17 +759,17 @@ namespace {
         const std::uint64_t now = qpc_now();
         const std::uint64_t window_counts = 500 * qpc_freq() / 1000;
         if (window_counts && now - g_ab.windowStart >= window_counts) {
-            char line[224];
-            std::snprintf(line, sizeof(line),
+
+            modlog(g_p1Log, 
                           "[P1AB] window: %llu frames, %llu diff frames, %llu px total, "
-                          "%llu race frames, checksum %08X (%s)\r\n",
+                          "%llu race frames, checksum %08X (%s)",
                           static_cast<unsigned long long>(g_ab.frames),
                           static_cast<unsigned long long>(g_ab.diffFrames),
                           static_cast<unsigned long long>(g_ab.diffPixels),
                           static_cast<unsigned long long>(g_ab.raceFrames),
                           g_ab.lastChecksum,
                           g_abMode == 2 ? "cross ref/opt" : "same-impl band math");
-            Log(line);
+
             g_ab.frames = 0;
             g_ab.diffFrames = 0;
             g_ab.diffPixels = 0;
@@ -852,11 +837,11 @@ const char* auto_window_tick() {
         case 1: g_enabled = true; g_fastPath = false; break;   // baseline P1 MT
         case 2: g_enabled = true; g_fastPath = true; break;    // [P1-FAST] compact
         }
-        char line[96];
-        std::snprintf(line, sizeof(line), "[P1-AUTO] phase %d/3 -> %s\r\n",
+
+        modlog(g_p1Log, "[P1-AUTO] phase %d/3 -> %s",
                       g_autoPhase,
                       g_enabled ? (g_fastPath ? "MT+fast" : "MT") : "sequential");
-        Log(line);
+
     }
     return stamp;
 }
@@ -942,19 +927,19 @@ void spec_verify_end(DClipInfo_Node* node, const void* slp, int x, int y, int wi
     g_sverMismatches += diffs;
     ++g_sverCount;
     if (diffs) {
-        char line[192];
-        std::snprintf(line, sizeof(line),
-                      "[SVER] DIFF spec draw: %llu px, first (row %d, col %d) eng %02X mine %02X\r\n",
+
+        modlog(g_p1Log, 
+                      "[SVER] DIFF spec draw: %llu px, first (row %d, col %d) eng %02X mine %02X",
                       static_cast<unsigned long long>(diffs),
                       first_row, first_col, first_eng, first_mine);
-        Log(line);
+
     }
     if (g_sverCount >= kSverCap) {
-        char line[160];
-        std::snprintf(line, sizeof(line),
-                      "[SVER] done: %d draws, %llu px-diffs total\r\n",
+
+        modlog(g_p1Log, 
+                      "[SVER] done: %d draws, %llu px-diffs total",
                       g_sverCount, static_cast<unsigned long long>(g_sverMismatches));
-        Log(line);
+
         g_sverArmed = false;
     }
 }
@@ -1176,9 +1161,8 @@ void frame_reset() {
     // the next capture starts clean.
     g_capturing = false;
     g_journal.clear();
-    char line[128];
-    std::snprintf(line, sizeof(line), "[P1] dropped a leaked capture at frame start\r\n");
-    Log(line);
+
+    log("[P1] dropped a leaked capture at frame start");
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,20 +1227,17 @@ void gdi_verify_end(DClipInfo_Node* node) {
     g_gdivMismatches += diffs;
     ++g_gdivCount;
     if (diffs) {
-        char line[192];
-        std::snprintf(line, sizeof(line),
-                      "[GDIV] DIFF node type %d: %llu px, first (row %d, col %d) eng %02X mine %02X\r\n",
+
+        modlog(g_p1Log, 
+                      "[GDIV] DIFF node type %d: %llu px, first (row %d, col %d) eng %02X mine %02X",
                       static_cast<int>(node->Node_Type),
                       static_cast<unsigned long long>(diffs),
                       first_row, first_col, first_eng, first_mine);
-        Log(line);
+
     }
     if (g_gdivCount >= kGdivCap) {
-        char line[160];
-        std::snprintf(line, sizeof(line),
-                      "[GDIV] done: %d nodes, %llu checked px-diffs total\r\n",
-                      g_gdivCount, static_cast<unsigned long long>(g_gdivMismatches));
-        Log(line);
+        modlog(g_p1Log, "[GDIV] done: %d nodes, %llu checked px-diffs total",
+            g_gdivCount, static_cast<unsigned long long>(g_gdivMismatches));
         g_gdivArmed = false;
     }
 }
@@ -1315,8 +1296,10 @@ int write_stats(char* out, int cap) {
 // ---------------------------------------------------------------------------
 // Init.
 
-void initializeSpritereplay(HMODULE module) {
-    SetLogPath(module);
+void initializeSpritereplay() {
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    modlog_open(g_p1Log);
+#endif
 
     char env[16] = {};
     size_t len = 0;
@@ -1341,17 +1324,13 @@ void initializeSpritereplay(HMODULE module) {
     }
 #endif
 
-    char line[160];
 #ifdef EFPATCH_RENDER_VERIFY
-    std::snprintf(line, sizeof(line),
-                  "[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers), "
-                  "ab %d\r\n", g_enabled ? 1 : 0, g_abMode);
+    log("[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers), "
+        "ab %d", g_enabled ? 1 : 0, g_abMode);
 #else
-    std::snprintf(line, sizeof(line),
-                  "[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers)\r\n",
-                  g_enabled ? 1 : 0);
+    log("[P1] spritereplay ready: mt %d (gate: ctx mode + pool >= 2 workers)",
+        g_enabled ? 1 : 0);
 #endif
-    Log(line);
 }
 
 } // namespace spritereplay

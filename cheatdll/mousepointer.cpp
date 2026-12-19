@@ -1011,11 +1011,8 @@ void mousepointer_install_hooks() {
         // original TMousePointer code — each hook IS the method
         if (hooktramp_install(r.target, r.hook, r.stolen)) ++installed;
     }
-    char line[160]{};
-    std::snprintf(line, sizeof(line),
-                  "[MP] cursor owned methods installed: %d/%d (no trampoline calls)\r\n",
-                  installed, kHookEntryCount);
-    presentasync_log(line);
+    log("[MP] cursor owned methods installed: %d/%d (no trampoline calls)",
+        installed, kHookEntryCount);
 }
 
 DWORD mousepointer_wait_timeout() {

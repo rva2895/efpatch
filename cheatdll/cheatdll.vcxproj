@@ -292,6 +292,7 @@
     <ClInclude Include="guardandfollow.h" />
     <ClInclude Include="harbor.h" />
     <ClInclude Include="hideineditor.h" />
+    <ClInclude Include="hooktramp.h" />
     <ClInclude Include="hotfix.h" />
     <ClInclude Include="hotkey.h" />
     <ClInclude Include="hotkeyjump.h" />
@@ -408,8 +409,8 @@
     <ClInclude Include="zoom.h" />
     <ClInclude Include="rendertiming.h" />
     <ClInclude Include="presentasync.h" />
-    <ClInclude Include="hooktramp.h" />
     <ClInclude Include="mousepointer.h" />
+    <ClInclude Include="modulelog.h" />
     <ClInclude Include="bandpool.h" />
     <ClInclude Include="slpblit.h" />
     <ClInclude Include="spritereplay.h" />
@@ -509,6 +510,7 @@
     <ClCompile Include="guardandfollow.cpp" />
     <ClCompile Include="harbor.cpp" />
     <ClCompile Include="hideineditor.cpp" />
+    <ClCompile Include="hooktramp.cpp" />
     <ClCompile Include="hotfix.cpp" />
     <ClCompile Include="hotkey.cpp" />
     <ClCompile Include="hotkeyjump.cpp" />
@@ -628,8 +630,8 @@
     <ClCompile Include="zoom.cpp" />
     <ClCompile Include="rendertiming.cpp" />
     <ClCompile Include="presentasync.cpp" />
-    <ClCompile Include="hooktramp.cpp" />
     <ClCompile Include="mousepointer.cpp" />
+    <ClCompile Include="modulelog.cpp" />
     <ClCompile Include="bandpool.cpp" />
     <ClCompile Include="slpblit.cpp" />
     <ClCompile Include="spritereplay.cpp" />

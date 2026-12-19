@@ -76,7 +76,7 @@ namespace clipmask {
 // compose::initializeCompose (the gates read spritereplay state).
 // Refuses (logs, stays vanilla) when the bytes at the patch points do not
 // match the verified listing, or when EFPATCH_CLIPMASK_DISABLE=1.
-void initializeClipmask(HMODULE module);
+void initializeClipmask();
 
 // Production gate: the MT path (phases on bandpool) — requires
 // spritereplay::mt_ready() (P1 MT active) like the compose gate. The SERIAL

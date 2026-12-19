@@ -124,26 +124,12 @@ namespace {
     // -----------------------------------------------------------------------
     // Log -> gb-clipmask.log (same pattern as compose.cpp).
 
-    char g_logPath[MAX_PATH] = {};
-
-    void Log(const char* message) {
-        OutputDebugStringA(message);
-        if (!g_logPath[0]) return;
-        HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return;
-        DWORD written = 0;
-        WriteFile(file, message, static_cast<DWORD>(strlen(message)), &written, nullptr);
-        CloseHandle(file);
-    }
-
-    void SetLogPath(HMODULE module) {
-        const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-        if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-        char* name = g_logPath + length;
-        while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-        lstrcpyA(name, "gb-clipmask.log");
-    }
+    // [CM-VERIFY]/[CM-AUTO] + serial-path rows -> gb-clipmask.log (shared
+    // module-log channel); install/refusal lines route to log() instead.
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    ModLogChannel g_cmLog{ "gb-clipmask.log", 
+                           INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
     // -----------------------------------------------------------------------
     // Patch points (bytes verified against the listing before install).
@@ -970,8 +956,8 @@ namespace {
             // nothing (a diff against the stale own snapshot would lie).
             write_bytes(kTailAddr, kTailBytes, 5);
             g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
-            Log("[CM-VERIFY] stray tail hit after a failed re-arm - detour "
-                "kept, own frame stands\r\n");
+            modlog(g_cmLog, "[CM-VERIFY] stray tail hit after a failed re-arm - detour "
+                "kept, own frame stands");
             return;
         }
         CmSnap van;
@@ -987,14 +973,14 @@ namespace {
                 "Num_Lines", "interval count", "interval", "LeftMost",
                 "RightMost", "Span_Count", "mark population", "mark value"
             };
-            char line[192];
-            std::snprintf(line, sizeof(line),
+
+            modlog(g_cmLog, 
                           "[CM-VERIFY] DIFF frame %d: %s, first row %d "
-                          "(own %d / van %d)\r\n",
+                          "(own %d / van %d)",
                           g_verifyCount,
                           fk >= 0 && fk <= 7 ? kKind[fk] : "?",
                           fr, fa, fb);
-            Log(line);
+
         }
         // continue the frame with the OWN result (production behavior)
         g_snapOwn.restore(view->Master_Clip_Mask, view->prior_objs);
@@ -1011,18 +997,18 @@ namespace {
             g_verifyInFlight = false;
             g_verifyArmed = false;
             g_detourLive = headOk;                      // stats reflect reality
-            Log("[CM-VERIFY] re-arm writes FAILED - disarmed; the region runs "
+            modlog(g_cmLog, "[CM-VERIFY] re-arm writes FAILED - disarmed; the region runs "
                 "vanilla (head) or detour-serial (head ok, tail stray recovery "
-                "on the next frame)\r\n");
+                "on the next frame)");
         }
         if (g_verifyCount >= kVerifyCap) {
-            char line[160];
-            std::snprintf(line, sizeof(line),
+
+            modlog(g_cmLog, 
                           "[CM-VERIFY] done: %d frames, %llu with diffs "
-                          "(gb-clipmask.log); detour re-armed\r\n",
+                          "(gb-clipmask.log); detour re-armed",
                           g_verifyCount,
                           static_cast<unsigned long long>(g_verifyDiffFrames));
-            Log(line);
+
             g_verifyArmed = false;
         }
     }
@@ -1065,8 +1051,8 @@ namespace {
                 write_bytes(kTailAddr, kTailBytes, 5);
                 g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
                 g_verifyInFlight = false;
-                Log("[CM-VERIFY] patch write failed - vanilla leg skipped, "
-                    "own result stands, detour re-armed\r\n");
+                modlog(g_cmLog, "[CM-VERIFY] patch write failed - vanilla leg skipped, "
+                    "own result stands, detour re-armed");
                 return;
             }
             g_tailTargetAbs = reinterpret_cast<void*>(kHeadAddr);
@@ -1135,12 +1121,12 @@ bool verify_armed() { return g_verifyArmed; }
 void arm_verify(bool on) {
     g_verifyArmed = on;
     g_verifyCount = 0;
-    char line[128];
-    std::snprintf(line, sizeof(line),
+
+    modlog(g_cmLog, 
                   "[CM-VERIFY] %s (cap %d frames; vanilla region runs IN PLACE "
-                  "per frame; watches gb-clipmask.log)\r\n",
+                  "per frame; watches gb-clipmask.log)",
                   on ? "armed" : "disarmed", kVerifyCap);
-    Log(line);
+
 }
 #endif   // EFPATCH_RENDER_VERIFY
 
@@ -1161,10 +1147,10 @@ const char* auto_window_tick() {
     if (++g_autoCount >= g_autoWindows) {
         g_autoCount = 0;
         g_autoMtOn = !g_autoMtOn;
-        char line[96];
-        std::snprintf(line, sizeof(line), "[CM-AUTO] -> %s\r\n",
+
+        modlog(g_cmLog, "[CM-AUTO] -> %s",
                       g_autoMtOn ? "on" : "off");
-        Log(line);
+
     }
     return stamp;
 }
@@ -1214,15 +1200,17 @@ int write_stats(char* out, int cap) {
     return off;
 }
 
-void initializeClipmask(HMODULE module) {
-    SetLogPath(module);
+void initializeClipmask() {
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    modlog_open(g_cmLog);
+#endif
 
     char env[16] = {};
     size_t len = 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_DISABLE") && len > 0
         && (_stricmp(env, "1") == 0 || _stricmp(env, "on") == 0)) {
-        Log("[CLIPMASK] EFPATCH_CLIPMASK_DISABLE set - region left vanilla "
-            "(no flow-redirect; /clipmask unavailable)\r\n");
+        log("[CLIPMASK] EFPATCH_CLIPMASK_DISABLE set - region left vanilla "
+            "(no flow-redirect; /clipmask unavailable)");
         return;
     }
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_MT") && len > 0)
@@ -1245,36 +1233,29 @@ void initializeClipmask(HMODULE module) {
     // truth; refuse anything else instead of corrupting an unknown build).
     if (memcmp(reinterpret_cast<const void*>(kHeadAddr), kHeadBytes, 5) != 0 ||
         memcmp(reinterpret_cast<const void*>(kTailAddr), kTailBytes, 5) != 0) {
-        char line[160];
-        std::snprintf(line, sizeof(line),
-                      "[CLIPMASK] refusing install: bytes at %08X/%08X do not match "
-                      "the verified listing\r\n",
-                      static_cast<unsigned>(kHeadAddr), static_cast<unsigned>(kTailAddr));
-        Log(line);
+        log("[CLIPMASK] refusing install: bytes at %08X/%08X do not match "
+            "the verified listing",
+            static_cast<unsigned>(kHeadAddr), static_cast<unsigned>(kTailAddr));
         return;
     }
 
     g_tailTargetAbs = reinterpret_cast<void*>(kTailAddr);
     if (!patch_jmp(kHeadAddr, reinterpret_cast<const void*>(&cm_thunk))) {
-        Log("[CLIPMASK] refusing install: head patch write failed\r\n");
+        log("[CLIPMASK] refusing install: head patch write failed");
         return;
     }
     g_detourLive = true;
 
-    char line[192];
 #ifdef EFPATCH_RENDER_VERIFY
-    std::snprintf(line, sizeof(line),
-                  "[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
-                  "(serial transcription live, MT %s, verify %s; "
-                  "[CM-VERIFY] runs the vanilla region in place per frame)\r\n",
-                  g_mtOn ? "on" : "off", g_verifyArmed ? "armed" : "off");
+    log("[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
+        "(serial transcription live, MT %s, verify %s; "
+        "[CM-VERIFY] runs the vanilla region in place per frame)",
+        g_mtOn ? "on" : "off", g_verifyArmed ? "armed" : "off");
 #else
-    std::snprintf(line, sizeof(line),
-                  "[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
-                  "(serial transcription live, MT %s; verification compiled out)\r\n",
-                  g_mtOn ? "on" : "off");
+    log("[CLIPMASK] flow-redirect live: 0x0060EFF3 -> clipmask thunk "
+        "(serial transcription live, MT %s; verification compiled out)",
+        g_mtOn ? "on" : "off");
 #endif
-    Log(line);
 }
 
 } // namespace clipmask

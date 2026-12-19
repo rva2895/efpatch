@@ -26,14 +26,12 @@
 // compiled out of production builds and runtime-switched (/rttrace on|off)
 // when EFPATCH_RENDER_TIMING is defined.
 
-void presentasync_init(HMODULE module);
+void presentasync_init();
 void presentasync_set_present_async(bool on);
 bool presentasync_present_async();
 int  presentasync_write_stats(char* out, int cap);       // "present: async ..." (chat)
 int  presentasync_write_fence_line(char* out, int cap);  // report row inner text
-void presentasync_log_open(HMODULE module);              // open gb-render-timing.log
-void presentasync_log(const char* message);              // ODS + one append WriteFile
-void presentasync_log_ex(const char* message, std::size_t length); // length-explicit write
+
 
 #ifdef EFPATCH_RENDER_TIMING
 void presentasync_set_present_auto(int windows_per_phase);  // [PRESENT-AUTO] A/B rotation

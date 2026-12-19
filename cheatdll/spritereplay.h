@@ -63,7 +63,7 @@ struct TDrawArea;
 namespace spritereplay {
 
 // Config + log setup. Call once from setHooksCC, after initializeSlpBlit.
-void initializeSpritereplay(HMODULE module);
+void initializeSpritereplay();
 
 // Gate: user switch (EFPATCH_P1_MT / /p1) AND slpblit mode == ctx (the ASM
 // blitter is not reentrant) AND pool >= 2 workers (cores >= 4 per the zoom

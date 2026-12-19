@@ -115,7 +115,6 @@ bool g_settlePending = false;
 int g_viewWidth;
 int g_viewHeight;
 
-char g_logPath[MAX_PATH]{};
 // Sub-1x viewport extension state: the main view relocates to an enlarged rect and
 // renders into a system-memory alt surface; the present resamples it into the
 // visible viewport.
@@ -467,24 +466,14 @@ static void PresentBandDispatch(void* user, int band)
         PresentBandRun(f, band);
 }
 
-void Log(const char* message) {
-    OutputDebugStringA(message);
-    if (!g_logPath[0]) return;
-    HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(file, message, static_cast<DWORD>(std::strlen(message)), &written, nullptr);
-    CloseHandle(file);
-}
-
-void SetLogPath(HMODULE module) {
-    const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-    if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-    char* name = g_logPath + length;
-    while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-    lstrcpyA(name, "gb-scroll-wheel-gameplay-zoom.log");
-}
+// --- logging: shared module-log channel (gb-scroll-wheel-gameplay-zoom.log,
+// opened when EFPATCH_RENDER_TIMING is active - the channel carries the
+// present-cost report and the layout diagnostics). Feature state changes
+// (scale changes, zoom disabled) route to log() instead.
+#ifdef EFPATCH_RENDER_TIMING
+ModLogChannel g_zoomLog{ "gb-scroll-wheel-gameplay-zoom.log",
+                         INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
 // Calculates the current zoom scale.
 std::uint32_t CurrentScale() {
@@ -533,17 +522,14 @@ void ReportPresentTiming(std::uint32_t scale) {
     // estimates (slightly inflated by preemption and fork-join ramp); the
     // avg/max pair is the actual wall truth.
     const int computeThreads = g_presentMt ? bandpool::worker_count() + 1 : 1;
-    char line[224]{};
-    std::snprintf(line, sizeof(line),
-                  "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f, minify %.2f per thread), max %.2f ms over %lu frames @ %.2fx\r\n",
-                  g_presentCycles * ms / g_presentFrames,
-                  g_presentHorizCycles * ms / g_presentFrames / computeThreads,
-                  g_presentBlendCycles * ms / g_presentFrames / computeThreads,
-                  g_presentMinifyCycles * ms / g_presentFrames / computeThreads,
-                  g_presentMaxCycles * ms,
-                  static_cast<unsigned long>(g_presentFrames),
-                  static_cast<double>(scale) / kScaleOne);
-    Log(line);
+    modlog(g_zoomLog, "[GB Zoom] present avg %.2f ms (horiz %.2f, blend %.2f, minify %.2f per thread), max %.2f ms over %lu frames @ %.2fx",
+        g_presentCycles * ms / g_presentFrames,
+        g_presentHorizCycles * ms / g_presentFrames / computeThreads,
+        g_presentBlendCycles * ms / g_presentFrames / computeThreads,
+        g_presentMinifyCycles * ms / g_presentFrames / computeThreads,
+        g_presentMaxCycles * ms,
+        static_cast<unsigned long>(g_presentFrames),
+        static_cast<double>(scale) / kScaleOne);
     g_presentCycles = 0;
     g_presentFrames = 0;
     g_presentMaxCycles = 0;
@@ -1106,14 +1092,14 @@ int CallZoomedViewMouse(int slot, void* view, LONG x, LONG y, int ctrl_key, int 
     if (slot == 0 || slot == 4) {
         rge_view->mouse_down_x = static_cast<int>(mappedX);
         rge_view->mouse_down_y = static_cast<int>(mappedY);
-        // Diagnostic: what the world actually received for this click.
-        char line[160]{};
-        std::snprintf(line, sizeof(line),
-                      "[GB Zoom] down slot %d raw %ld,%ld -> mapped %ld,%ld (scale %.3f, view %ldx%ld, vp %ldx%ld)\r\n",
-                      slot, x, y, mappedX, mappedY, static_cast<double>(CurrentScale()) / kScaleOne,
-                      static_cast<LONG>(g_viewWidth), static_cast<LONG>(g_viewHeight),
-                      g_viewportW, g_viewportH);
-        Log(line);
+        // Diagnostic: what the world actually received for this click
+        // (TIMING instrumentation - compiled out of production).
+#ifdef EFPATCH_RENDER_TIMING
+        modlog(g_zoomLog, "[GB Zoom] down slot %d raw %ld,%ld -> mapped %ld,%ld (scale %.3f, view %ldx%ld, vp %ldx%ld)",
+            slot, x, y, mappedX, mappedY, static_cast<double>(CurrentScale()) / kScaleOne,
+            static_cast<LONG>(g_viewWidth), static_cast<LONG>(g_viewHeight),
+            g_viewportW, g_viewportH);
+#endif
     }
     return result;
 }
@@ -1277,7 +1263,7 @@ void* __fastcall ViewDeleteHook(void* view, void*, unsigned int flags)
     g_viewportY = 0;
     g_viewportW = 0;
     g_viewportH = 0;
-    Log("[GB Gameplay Zoom] main view deleted: zoom state reset to 1x.\r\n");
+    log("[GB Gameplay Zoom] main view deleted: zoom state reset to 1x.");
     return g_viewDeleteOriginal(view, flags);
 }
 
@@ -1473,12 +1459,9 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     // reads past the old tables. Verify the surface and fall back to the
     // viewport extent — provably creatable, it is the engine's own 1x surface.
     if (!g_altArea->DrawSurface) {
-        char line[128]{};
-        std::snprintf(line, sizeof(line),
-                      "[GB Gameplay Zoom] alt surface refused at %ldx%ld, clamping extent to %ldx%ld\r\n",
-                      neededW, neededH,
-                      std::min<LONG>(neededW, g_viewportW), std::min<LONG>(neededH, g_viewportH));
-        Log(line);
+        log("[GB Gameplay Zoom] alt surface refused at %ldx%ld, clamping extent to %ldx%ld",
+            neededW, neededH,
+            std::min<LONG>(neededW, g_viewportW), std::min<LONG>(neededH, g_viewportH));
         neededW = std::min<LONG>(neededW, g_viewportW);
         neededH = std::min<LONG>(neededH, g_viewportH);
         g_altArea->Float_X_Delta = 0;
@@ -1487,7 +1470,7 @@ void RelocViewportForScale(std::uint32_t targetScale) {
         if (!g_altArea->DrawSurface) {
             // No surface at all: abandon the alt path entirely — vanilla
             // rendering on the engine's own surfaces, no relocation.
-            Log("[GB Gameplay Zoom] alt surface unavailable, zoom disabled.\r\n");
+            log("[GB Gameplay Zoom] alt surface unavailable, zoom disabled.");
             view->use_alt_render_area = 0;
             g_altActive = false;
             return;
@@ -1508,10 +1491,8 @@ void RelocViewportForScale(std::uint32_t targetScale) {
     const bool extentChanged = view->pnl_wid != neededW || view->pnl_hgt != neededH;
     const bool panelMisplaced = view->render_rect.left != 0 || view->render_rect.top != 0;
     if (extentChanged || panelMisplaced) {
-        char line[128]{};
-        std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld\r\n",
-                      static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
-        Log(line);
+        log("[GB Gameplay Zoom] reloc %ldx%ld -> %ldx%ld",
+            static_cast<LONG>(view->pnl_wid), static_cast<LONG>(view->pnl_hgt), neededW, neededH);
         // The re-layout re-creates save_area1 at the new extent; zero its
         // float-scroll deltas first (same SetFloatOffsets hazard as the alt
         // resize above).
@@ -1553,10 +1534,8 @@ void SetZoomLevel(int level) {
     g_transitionStartTime = GetTickCount();
     g_settlePending = true;
     RelocViewportForScale(scale);
-    char line[96]{};
-    std::snprintf(line, sizeof(line), "[GB Gameplay Zoom] Scale changed to %.2fx.\r\n",
-                  static_cast<double>(scale) / kScaleOne);
-    Log(line);
+    log("[GB Gameplay Zoom] Scale changed to %.2fx.",
+        static_cast<double>(scale) / kScaleOne);
 }
 
 // The frame-entry zoom layout tick: applies a finished transition's settle and
@@ -1604,12 +1583,14 @@ void zoom_default() {
     g_transitionStartTime = GetTickCount() - kZoomTransitionMilliseconds;
     g_settlePending = false;
     RelocViewportForScale(kScaleOne);
-    Log("[GB Gameplay Zoom] Scale reset to default 1x.\r\n");
+    log("[GB Gameplay Zoom] Scale reset to default 1x.");
 }
 
 #pragma optimize( "s", on )
-void initializeGameplayZoom(HMODULE module) {
-    SetLogPath(module);
+void initializeGameplayZoom() {
+#ifdef EFPATCH_RENDER_TIMING
+    modlog_open(g_zoomLog);
+#endif
     // Present threading mode: 4+ cores run the MT present with the full blend
     // window restored; fewer cores keep the reduced-window single-threaded
     // path. Worker pool = cores - 2 (the main thread participates as one more
@@ -1637,12 +1618,9 @@ void initializeGameplayZoom(HMODULE module) {
     // path can ever run against a stale/null ctxs pointer.
     g_presentFrame.ctxs = g_presentBandCtxs;
     {
-        char line[160]{};
-        std::snprintf(line, sizeof(line),
-                      "[GB Zoom] present threading: %u cores, mt %d, workers %d, blend window [%d, %d]\r\n",
-                      cores, g_presentMt ? 1 : 0, g_presentWorkerTarget,
-                      g_mixFracLow, g_mixFracHigh);
-        Log(line);
+        log("[GB Zoom] present threading: %u cores, mt %d, workers %d, blend window [%d, %d]",
+            cores, g_presentMt ? 1 : 0, g_presentWorkerTarget,
+            g_mixFracLow, g_mixFracHigh);
     }
     setHookCall((void*)kDrawViewCall, HookedDrawView);
     // The frame-entry zoom layout tick: runs at the entry of the view's frame,
@@ -1665,6 +1643,6 @@ void initializeGameplayZoom(HMODULE module) {
     setHook((void*)kGetCursorPosition, RGE_View__Get_Cursor_Position_zoom);
     InstallViewHooks();
     setHook((void*)kDrawViewRect, RGE_Diamond_Map__draw_view_rect_zoom);
-    Log("[GB Gameplay Zoom] Gameplay and minimap hooks installed.\r\n");
+    log("[GB Gameplay Zoom] Gameplay and minimap hooks installed.");
 }
 #pragma optimize( "", on )

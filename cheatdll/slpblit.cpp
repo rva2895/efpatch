@@ -189,27 +189,14 @@ T ReadGlobal(const std::uintptr_t address) {
     return *reinterpret_cast<const T*>(address);
 }
 
-// --- logging (same pattern as rendertiming.cpp) ---
-char g_logPath[MAX_PATH] = {};
-
-void Log(const char* message) {
-    OutputDebugStringA(message);
-    if (!g_logPath[0]) return;
-    HANDLE file = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(file, message, static_cast<DWORD>(strlen(message)), &written, nullptr);
-    CloseHandle(file);
-}
-
-void SetLogPath(HMODULE module) {
-    const DWORD length = GetModuleFileNameA(module, g_logPath, MAX_PATH);
-    if (!length || length >= MAX_PATH) { g_logPath[0] = '\0'; return; }
-    char* name = g_logPath + length;
-    while (name != g_logPath && name[-1] != '\\' && name[-1] != '/') --name;
-    lstrcpyA(name, "gb-slpblit.log");
-}
+// --- logging: shared module-log channel (gb-slpblit.log next to the DLL).
+// Content gates: the periodic count report (EFPATCH_RENDER_TIMING) and the
+// A/B/refab/P1-VERIFY harness rows (EFPATCH_RENDER_VERIFY); the production
+// install lines route to log() instead.
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+ModLogChannel g_slpLog{ "gb-slpblit.log", 
+                        INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
 // --- mode & counters (all access on the render thread) ---
 // DEFAULTS since 2026-12-14: the ctx blitter through the OPT implementation —
@@ -2090,19 +2077,14 @@ void DumpBmp(const char* name, const uint8_t* pixels, const int w, const int h) 
 
 void DumpTiles(const BackupBox& b, const unsigned long long index,
                const char* name_a = "asm", const char* name_b = "ctx") {
-    char dir[MAX_PATH];
-    strcpy_s(dir, g_logPath[0] ? g_logPath : "gb-slpblit.log");
-    char* slash = strrchr(dir, '\\');
-    if (slash) slash[1] = '\0';
-    else dir[0] = '\0';
     char name[MAX_PATH];
     const int w = b.c1 - b.c0 + 1;
     const int hgt = b.r1 - b.r0 + 1;
-    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-before.bmp", dir, index);
+    snprintf(name, sizeof(name), "gb-slpab-%02llu-before.bmp", index);
     DumpBmp(name, &g_before[0], w, hgt);
-    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-%s.bmp", dir, index, name_a);
+    snprintf(name, sizeof(name), "gb-slpab-%02llu-%s.bmp", index, name_a);
     DumpBmp(name, &g_afterA[0], w, hgt);
-    snprintf(name, sizeof(name), "%sgb-slpab-%02llu-%s.bmp", dir, index, name_b);
+    snprintf(name, sizeof(name), "gb-slpab-%02llu-%s.bmp", index, name_b);
     DumpBmp(name, &g_afterB[0], w, hgt);
 }
 
@@ -2198,15 +2180,15 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                 w1 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(outl_row) * 4);
                 w2 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(outl_row) * 4 + 2);
             }
-            char line[256];
-            snprintf(line, sizeof(line),
+
+            modlog(g_slpLog, 
                      "[SLP] MISMATCH #%llu %s slp=%p xy=(%d,%d) wh=(%dx%d) fog=%X: "
                      "surface (%d,%d) sprite (%d,%d) row w1=%04X w2=%04X npix=%d "
-                     "asm=%02X ctx=%02X\r\n",
+                     "asm=%02X ctx=%02X",
                      static_cast<unsigned long long>(g_abMismatches), site, slp,
                      x, y, width, height, fog, g_abLastRow, g_abLastCol,
                      sprite_x, sprite_y, w1, w2, diff_pixels, diff_a, diff_b);
-            Log(line);
+
             if (g_abMismatches <= 4) {
                 // full replication dump: outline table, the failing row's
                 // stream, the live span chain for that row, and the colour
@@ -2216,7 +2198,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                 const int outl_row = g_abLastRow - p.y;
                 snprintf(big, sizeof(big), "[SLP] dump: outl_row=%d data_off=%d outl_off=%d\r\n",
                          outl_row, data_offset, outline_offset);
-                Log(big);
+                modlog(g_slpLog, "%s", big);
                 size_t off = 0;
                 for (int r = 0; r < height && off < sizeof(big) - 16; ++r) {
                     const uint16_t a1 = *reinterpret_cast<const uint16_t*>(
@@ -2227,12 +2209,12 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                                                         "%04X %04X%s", a1, a2,
                                                         (r % 8 == 7 || r == height - 1) ? "\r\n" : "; "));
                 }
-                Log(big);
+                modlog(g_slpLog, "%s", big);
                 if (outl_row >= 0 && outl_row < height) {
                     const uint32_t row_off = *reinterpret_cast<const uint32_t*>(
                         base + data_offset + static_cast<size_t>(outl_row) * 4);
                     snprintf(big, sizeof(big), "[SLP] row stream @%u:", static_cast<unsigned>(row_off));
-                    Log(big);
+                    modlog(g_slpLog, "%s", big);
                     off = 0;
                     const uint8_t* st = base + row_off;
                     for (int k = 0; k < 96 && off < sizeof(big) - 8; ++k) {
@@ -2241,7 +2223,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                         if (st[k] == 0x0F) break;
                     }
                     snprintf(big + off, sizeof(big) - off, "\r\n");
-                    Log(big);
+                    modlog(g_slpLog, "%s", big);
                     // live span chain for the failing row
                     const int sr = g_abLastRow;
                     if (sr >= c.Min_Line && sr <= c.Max_Line) {
@@ -2253,7 +2235,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                                                                 " [%d..%d]", n->StartPx, n->EndPx));
                         }
                         snprintf(big + off, sizeof(big) - off, "\r\n");
-                        Log(big);
+                        modlog(g_slpLog, "%s", big);
                     }
                     snprintf(big, sizeof(big),
                              "[SLP] state: cxform=%08X prim=%08X alt=%08X and0=%08X or0=%08X "
@@ -2261,7 +2243,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                              c.color_xform, c.primary_color_xform, c.alternate_color_xform,
                              c.shadowing_and[0], c.shadowing_or[0],
                              c.Min_Span_Px, c.Max_Span_Px, c.special_colors_enabled);
-                    Log(big);
+                    modlog(g_slpLog, "%s", big);
                     off = 0;
                     const uint8_t* xl = reinterpret_cast<const uint8_t*>(c.Xlate_Table);
                     off += static_cast<size_t>(snprintf(big + off, sizeof(big) - off, "[SLP] xlate:"));
@@ -2272,7 +2254,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
                         }
                     }
                     snprintf(big + off, sizeof(big) - off, "\r\n");
-                    Log(big);
+                    modlog(g_slpLog, "%s", big);
                 }
             }
             if (g_abDumps < 8) {
@@ -2390,15 +2372,15 @@ int RefABDraw(int (*ref_fn)(const BlitContext&, const void*, int, int, int,
                 w1 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(sprite_y) * 4);
                 w2 = *reinterpret_cast<const uint16_t*>(outl + static_cast<size_t>(sprite_y) * 4 + 2);
             }
-            char line[256];
-            snprintf(line, sizeof(line),
+
+            modlog(g_slpLog, 
                      "[SLP] REFAB MISMATCH #%llu %s slp=%p xy=(%d,%d) wh=(%dx%d) fog=%X: "
                      "surface (%d,%d) sprite (%d,%d) row w1=%04X w2=%04X npix=%d "
-                     "ref=%02X opt=%02X\r\n",
+                     "ref=%02X opt=%02X",
                      static_cast<unsigned long long>(g_refabMismatches), site, slp,
                      x, y, width, height, fog, g_refabLastRow, g_refabLastCol,
                      sprite_x, sprite_y, w1, w2, diff_pixels, diff_a, diff_b);
-            Log(line);
+
             if (g_refabDumps < 8) {
                 DumpTiles(box, static_cast<unsigned long long>(g_refabDumps), "ref", "opt");
                 ++g_refabDumps;
@@ -2462,12 +2444,10 @@ static void VerifyPendingDraw()
             } else {
                 ++band_diff_total;
                 if (band_diff_total <= 3) {
-                    char dline[256];
-                    snprintf(dline, sizeof(dline),
-                             "[SLP] verify band %d: row %d wrote UNKNOWN data "
-                             "(neither pre nor vanilla post) clip=[%d,%d)\r\n",
-                             bd, r, blo, bhi);
-                    Log(dline);
+                    modlog(g_slpLog,
+                           "[SLP] verify band %d: row %d wrote UNKNOWN data "
+                           "(neither pre nor vanilla post) clip=[%d,%d)",
+                           bd, r, blo, bhi);
                 }
                 ++band_checked_rows;
             }
@@ -2477,30 +2457,26 @@ static void VerifyPendingDraw()
             pc.Min_Line = blo;
             pc.Max_Line = bhi - 1;
             const Prologue pp = PlanRows(e.y, e.h, pc);
-            char dline[256];
-            snprintf(dline, sizeof(dline),
-                     "[SLP] verify band %d clip=[%d,%d): drew rows [%d,%d), "
-                     "band-diff %d / %d checked, draw y=%d h=%d "
-                     "PlanRows y=%d h=%d\r\n",
-                     bd, blo, bhi,
-                     draw_lo < 0 ? -1 : draw_lo, draw_hi,
-                     band_diff_total, band_checked_rows,
-                     e.y, e.h, pp.y, pp.h);
-            Log(dline);
+            modlog(g_slpLog,
+                   "[SLP] verify band %d clip=[%d,%d): drew rows [%d,%d), "
+                   "band-diff %d / %d checked, draw y=%d h=%d "
+                   "PlanRows y=%d h=%d",
+                   bd, blo, bhi,
+                   draw_lo < 0 ? -1 : draw_lo, draw_hi,
+                   band_diff_total, band_checked_rows,
+                   e.y, e.h, pp.y, pp.h);
         }
     }
-    char line[256];
-    snprintf(line, sizeof(line),
-             "[SLP] verify draw %d: rows [%d,%d) full-diff %d band-diff %d / %d checked\r\n",
+
+    modlog(g_slpLog, 
+             "[SLP] verify draw %d: rows [%d,%d) full-diff %d band-diff %d / %d checked",
              g_verifyDrawsDone + 1, e.y, e.y + e.slice_rows,
              full_diffs, band_diff_total, band_checked_rows);
-    Log(line);
-    if (full_diffs && g_verifyDrawsDone < 4) {
-        snprintf(line, sizeof(line),
-                 "[SLP] verify first full diff: row %d col %d ctx=%02X asm=%02X\r\n",
-                 fr, fc, fa, fb);
-        Log(line);
-    }
+
+        if (full_diffs && g_verifyDrawsDone < 4) {
+            modlog(g_slpLog, "[SLP] verify first full diff: row %d col %d ctx=%02X asm=%02X",
+                fr, fc, fa, fb);
+        }
     g_verifyFullDiffs += full_diffs;
     g_verifyBandDiffs += band_diff_total;
     g_verifyBandChecked += band_checked_rows;
@@ -2517,20 +2493,18 @@ static void VerifyPendingDraw()
 // out with the measurement layer; the A/B/refab rows inside additionally
 // require EFPATCH_RENDER_VERIFY.
 void MaybePeriodicReport() {
-    if ((g_drawCalls & 0xFFFF) != 0) return;    char line[160];
+    if ((g_drawCalls & 0xFFFF) != 0) return;
 #ifdef EFPATCH_RENDER_VERIFY
     if (g_mode == BLIT_MODE_AB) {
-        snprintf(line, sizeof(line),
-                 "[SLP] A/B: %llu calls, %llu mismatches (last %d,%d)\r\n",
-                 static_cast<unsigned long long>(g_abCalls),
-                 static_cast<unsigned long long>(g_abMismatches),
-                 g_abLastRow, g_abLastCol);
+        modlog(g_slpLog, "[SLP] A/B: %llu calls, %llu mismatches (last %d,%d)",
+            static_cast<unsigned long long>(g_abCalls),
+            static_cast<unsigned long long>(g_abMismatches),
+            g_abLastRow, g_abLastCol);
     } else if (g_mode == BLIT_MODE_REFAB) {
-        snprintf(line, sizeof(line),
-                 "[SLP] refab: %llu calls, %llu mismatches (last %d,%d, impl %s)\r\n",
-                 static_cast<unsigned long long>(g_refabCalls),
-                 static_cast<unsigned long long>(g_refabMismatches),
-                 g_refabLastRow, g_refabLastCol, g_impl ? "opt" : "ref");
+        modlog(g_slpLog, "[SLP] refab: %llu calls, %llu mismatches (last %d,%d, impl %s)",
+            static_cast<unsigned long long>(g_refabCalls),
+            static_cast<unsigned long long>(g_refabMismatches),
+            g_refabLastRow, g_refabLastCol, g_impl ? "opt" : "ref");
     } else
 #endif   // EFPATCH_RENDER_VERIFY
     {
@@ -2539,12 +2513,11 @@ void MaybePeriodicReport() {
             draws += g_slotDrawCalls[s];
             specs += g_slotSpecCalls[s];
         }
-        snprintf(line, sizeof(line), "[SLP] mode %d impl %d: %llu draws, %llu spec draws\r\n",
-                 static_cast<int>(g_mode), g_impl,
-                 static_cast<unsigned long long>(draws),
-                 static_cast<unsigned long long>(specs));
+        modlog(g_slpLog, "[SLP] mode %d impl %d: %llu draws, %llu spec draws",
+            static_cast<int>(g_mode), g_impl,
+            static_cast<unsigned long long>(draws),
+            static_cast<unsigned long long>(specs));
     }
-    Log(line);
 }
 #endif   // EFPATCH_RENDER_TIMING - the periodic count report is timing instrumentation
 
@@ -2595,12 +2568,12 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
             ++g_verifyDrawsDone;
             if (g_verifyCount >= kVerifyDraws) {
                 g_verifyArmed = false;
-                char line[192];
-                snprintf(line, sizeof(line),
-                         "[SLP] verify done: %d draws, full-diff %d, band-diff %d / %d checked rows\r\n",
+
+                modlog(g_slpLog, 
+                         "[SLP] verify done: %d draws, full-diff %d, band-diff %d / %d checked rows",
                          g_verifyDrawsDone, g_verifyFullDiffs, g_verifyBandDiffs,
                          g_verifyBandChecked);
-                Log(line);
+
             }
             return r;
         }
@@ -2789,8 +2762,10 @@ int write_stats(char* out, int cap) {
 #endif
 }
 
-void initializeSlpBlit(HMODULE module) {
-    SetLogPath(module);
+void initializeSlpBlit() {
+#if defined(EFPATCH_RENDER_TIMING) || defined(EFPATCH_RENDER_VERIFY)
+    modlog_open(g_slpLog);
+#endif
 
     // env override so the mode can be forced without UI plumbing; the chat
     // command /slpblit [asm|ctx|ab|refab] toggles at runtime. The compiled
@@ -2833,7 +2808,7 @@ void initializeSlpBlit(HMODULE module) {
     bool ok = true;
     if (*reinterpret_cast<const uint8_t*>(kShapeDrawSite) == 0xE9
         || *reinterpret_cast<const uint8_t*>(kShapeMirrorSite) == 0xE9) {
-        Log("[SLP] refusing call-site redirect: shape_draw/mirror sites pre-hooked\r\n");
+        log("[SLP] refusing call-site redirect: shape_draw/mirror sites pre-hooked");
         ok = false;
     }
     if (ok) {
@@ -2841,15 +2816,15 @@ void initializeSlpBlit(HMODULE module) {
                     reinterpret_cast<void*>(&DispatchDraw_Sprite));
         setHookCall(reinterpret_cast<void*>(kShapeMirrorSite),
                     reinterpret_cast<void*>(&DispatchDraw_Sprite));
-        Log("[SLP] ctx blitter wired: TShape::shape_draw 0x543238, shape_mirror 0x54333F4; "
-            "the replay sites route through rendertiming's stage wrappers\r\n");
+        log("[SLP] ctx blitter wired: TShape::shape_draw 0x543238, shape_mirror 0x54333F4; "
+            "the replay sites route through rendertiming's stage wrappers");
     }
 
     static const char* const kModeNames[] = { "asm (fallback)", "ctx", "A/B verify", "REFAB verify" };
-    char line[128];
-    snprintf(line, sizeof(line), "[SLP] mode: %s, impl: %s\r\n",
+
+    log("[SLP] mode: %s, impl: %s",
              kModeNames[static_cast<int>(g_mode)], g_impl ? "opt" : "ref");
-    Log(line);
+
 }
 
 } // namespace slpblit

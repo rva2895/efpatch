@@ -84,7 +84,7 @@ namespace compose {
 
 // Config + log setup. Call once from setHooksCC, after
 // spritereplay::initializeSpritereplay (the gate reads its state).
-void initializeCompose(HMODULE module);
+void initializeCompose();
 
 // Production gate: P1 MT active (spritereplay::mt_ready — the /p1 switch +
 // ctx blitter + pool >= 2 workers) AND the kill switch not set.

@@ -24,7 +24,10 @@
 #          worker counts (band-split scaling: stage8 MT, compose, zoom
 #          present); cm groups by the "[RT]   cm phase:" stamp (on/off) -
 #          the [CM-AUTO] knob (/clipmask auto N): the clipmask MT gate (parallel
-#          compares + row-band mask build) flipping with P1 MT FIXED
+#          compares + row-band mask build) flipping with P1 MT FIXED; present
+#          groups by the "[RT]   present phase:" stamp (on/off) - the
+#          [PRESENT-AUTO] knob (/present auto N): the async-present worker
+#          (DDraw Blt off the main thread) flipping with everything else FIXED
 #
 # Output: per group - windows, frames, mean/median/min/max frame avg, and the
 # per-frame milliseconds of each matching stage row. Compare the two group
@@ -60,6 +63,7 @@ foreach ($line in [System.IO.File]::ReadLines($Log)) {
     if ($line -match "compose phase: (\S+)") { $cur.composePhase = $matches[1]; continue }
     if ($line -match "pool phase: (\S+)") { $cur.poolPhase = $matches[1]; continue }
     if ($line -match "cm phase: (\S+)") { $cur.cmPhase = $matches[1]; continue }
+    if ($line -match "present phase: (\S+)") { $cur.presentPhase = $matches[1]; continue }
     if ($line -match "^\[RT\]\s+(.+?)\s+([\d.]+) ms") {
         $label = $matches[1].Trim()
         if ($label -like "*$Stage*") {
@@ -82,15 +86,16 @@ if ($cur) { [void]$windows.Add($cur) }
 $useCompose = ($Group -eq "compose")
 $usePool = ($Group -eq "pool")
 $useCm = ($Group -eq "cm")
-$stampProp = if ($useCompose) { "composePhase" } elseif ($usePool) { "poolPhase" } elseif ($useCm) { "cmPhase" } else { "phase" }
-$keys = if ($useCompose) { @("on", "off") } elseif ($usePool) { @("w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11", "w12") } elseif ($useCm) { @("on", "off") } else { @("seq", "MT", "MTF") }
+$usePresent = ($Group -eq "present")
+$stampProp = if ($useCompose) { "composePhase" } elseif ($usePool) { "poolPhase" } elseif ($useCm) { "cmPhase" } elseif ($usePresent) { "presentPhase" } else { "phase" }
+$keys = if ($useCompose) { @("on", "off") } elseif ($usePool) { @("w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11", "w12") } elseif ($useCm) { @("on", "off") } elseif ($usePresent) { @("on", "off") } else { @("seq", "MT", "MTF") }
 
 # keep only pure-phase stamped windows (pre-auto history has no stamp)
 $stamped = @($windows | Where-Object { $_.$stampProp })
 if ($Tail -gt 0 -and $stamped.Count -gt $Tail) { $stamped = $stamped[-$Tail..-1] }
 if ($stamped.Count -eq 0) {
     Write-Host ("no stamped windows found (arm {0} first; old log history is skipped)" -f `
-        ($(if ($useCompose) { "/compose auto" } elseif ($usePool) { "/pool auto" } elseif ($useCm) { "/clipmask auto" } else { "/p1 auto" })))
+        ($(if ($useCompose) { "/compose auto" } elseif ($usePool) { "/pool auto" } elseif ($useCm) { "/clipmask auto" } elseif ($usePresent) { "/present auto" } else { "/p1 auto" })))
     exit 0
 }
 

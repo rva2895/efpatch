@@ -1,7 +1,7 @@
 // hooktramp.cpp - the shared prologue-replay trampoline installer (see
 // hooktramp.h). The instruction-length decoder and the installer were
-// verified against battlegrounds_x2.lst; the refusal diagnostics go to the
-// render-timing log via presentasync_log (the log file's owner).
+// verified against battlegrounds_x2.lst; the refusal diagnostics are
+// production-important and go to the standard log (log.h).
 
 #include "stdafx.h"
 
@@ -11,7 +11,6 @@
 #include <cstring>
 
 #include "hooktramp.h"
-#include "presentasync.h"
 
 namespace {
 
@@ -128,7 +127,7 @@ void* hooktramp_install(std::uintptr_t target, void* hook, std::size_t stolen) {
                 nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE,
                 PAGE_EXECUTE_READWRITE));
         if (!g_scratch) {
-            presentasync_log("[RT] VirtualAlloc for trampolines failed, hooks disabled\r\n");
+            log("[RT] VirtualAlloc for trampolines failed, hooks disabled");
             return nullptr;
         }
     }
@@ -138,30 +137,23 @@ void* hooktramp_install(std::uintptr_t target, void* hook, std::size_t stolen) {
     // (the stolen>5 NOP fixup below does not cover it, and the trampoline's
     // jmp-back lands on the corrupted byte). Refuse instead.
     if (stolen < 5) {
-        char line[128]{};
-        std::snprintf(line, sizeof(line),
-                      "[RT] refusing trampoline at %08X: stolen %zu < 5-byte jmp\r\n",
-                      static_cast<unsigned>(target), stolen);
-        presentasync_log(line);
+        log("[RT] refusing trampoline at %08X: stolen %zu < 5-byte jmp",
+            static_cast<unsigned>(target), stolen);
         return nullptr;
     }
     if (DecodePrologue(prologue, stolen) != stolen) {
-        char line[160]{};
         if (prologue[0] == 0xE9) {
             // already hooked with a relative jump by another patch (efpatch's
             // own modules run first) - name the jump target so the collision
             // is self-explaining in the log
             const std::int32_t rel = *reinterpret_cast<const std::int32_t*>(prologue + 1);
-            std::snprintf(line, sizeof(line),
-                          "[RT] refusing trampoline at %08X: pre-hooked (E9 -> %08X)\r\n",
-                          static_cast<unsigned>(target),
-                          static_cast<unsigned>(target + 5 + rel));
+            log("[RT] refusing trampoline at %08X: pre-hooked (E9 -> %08X)",
+                static_cast<unsigned>(target),
+                static_cast<unsigned>(target + 5 + rel));
         } else {
-            std::snprintf(line, sizeof(line),
-                          "[RT] refusing trampoline at %08X: prologue does not decode into %u bytes\r\n",
-                          static_cast<unsigned>(target), static_cast<unsigned>(stolen));
+            log("[RT] refusing trampoline at %08X: prologue does not decode into %u bytes",
+                static_cast<unsigned>(target), static_cast<unsigned>(stolen));
         }
-        presentasync_log(line);
         return nullptr;
     }
     std::uint8_t* code = g_scratch + g_scratchUsed;
@@ -172,11 +164,8 @@ void* hooktramp_install(std::uintptr_t target, void* hook, std::size_t stolen) {
         reinterpret_cast<std::uintptr_t>(hook) - (target + 5));
     if (backRel < -0x7FFFFFFF || backRel > 0x7FFFFFFF
         || hookRel < -0x7FFFFFFF || hookRel > 0x7FFFFFFF) {
-        char line[128]{};
-        std::snprintf(line, sizeof(line),
-                      "[RT] refusing trampoline at %08X: rel32 jump out of range\r\n",
-                      static_cast<unsigned>(target));
-        presentasync_log(line);
+        log("[RT] refusing trampoline at %08X: rel32 jump out of range",
+            static_cast<unsigned>(target));
         return nullptr;
     }
     std::memcpy(code, prologue, stolen);

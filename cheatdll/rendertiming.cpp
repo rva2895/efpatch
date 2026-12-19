@@ -385,22 +385,21 @@ void mergeWorkerSlots() {
 // state: stays in production builds.
 TSpan_List_Manager* g_masterMask = nullptr;
 
-// ---------------------------------------------------------------------------
-// Log plumbing. The FILE is owned by presentasync (gb-render-timing.log,
-// opened once at init, FILE_APPEND_DATA - every write appends; the per-line
-// CreateFileA/WriteFile/CloseHandle rounds cost ~60 ms per report window
-// late-session - the ~1 Hz stutter, fixed). rendertiming's Log() batches the
-// report into one write per window on top of that.
-
-// [REPORT-IO] batch buffer: armed ONLY around the report tick (TickReport is
-// its sole arm/flush point, on the render/main thread between frames - chat
-// commands and everything else Log() outside the armed region and write
-// directly). 16 KB covers the worst-case window (~12 KB with the
-// every-10th-window lifetime totals); an overflow degrades that one line to a
-// direct write - bounded, never truncated.
-char g_logBatch[16384]{};
-std::size_t g_logBatchLen = 0;
-bool g_logBatchArmed = false;
+  // ---------------------------------------------------------------------------
+  // Log plumbing. rendertiming logs to its OWN module-log channel
+  // (gb-render-timing.log next to the DLL, opened when EFPATCH_RENDER_TIMING
+  // is active) through the shared module-log core (modulelog.cpp): modlog()
+  // enqueues into the shared ring - one WriteFile per line against a
+  // persistent handle on the writer thread; the old session batch
+  // (g_logBatch/LogFlush) is retired, it existed to amortize the per-line
+  // CreateFileA/WriteFile/CloseHandle rounds the shared core removed
+  // module-wide. The "report io" row carries the tick's own QPC wall and
+  // the session tick aggregates (the old per-write calls/avg/max/KB columns
+  // are gone - see the row comment in Report()).
+#ifdef EFPATCH_RENDER_TIMING
+  ModLogChannel g_rtLog{ "gb-render-timing.log",
+                         INVALID_HANDLE_VALUE, -1, 0 };
+#endif
 
 #ifdef EFPATCH_RENDER_TIMING
 // Per-tick counters - window counters, NOT Buckets: TickReport zeroes
@@ -414,49 +413,11 @@ std::uint64_t g_reportWallLast = 0;  // whole report-tick wall (Report + stamps 
 std::uint64_t g_reportWallSum = 0;
 std::uint64_t g_reportWallMax = 0;
 std::uint64_t g_reportTicks = 0;
-std::uint64_t g_tickLogWrites = 0;   // file writes since the last snapshot
-std::uint64_t g_tickLogCycles = 0;
-std::uint64_t g_tickLogMax = 0;
-std::uint64_t g_tickLogBytes = 0;
-std::uint64_t g_lastLogWrites = 0;   // the previous tick's snapshot
-std::uint64_t g_lastLogCycles = 0;
-std::uint64_t g_lastLogMax = 0;
-std::uint64_t g_lastLogBytes = 0;
 #endif
 
-void Log(const char* message) {
-    const std::size_t length = std::strlen(message);
-    if (g_logBatchArmed) {
-        // +1 reserves the terminator byte: the batch is always
-        // null-terminated (OutputDebugStringA on the flush block relies on
-        // it), but the flush write NEVER uses strlen - it passes
-        // g_logBatchLen explicitly (an unterminated strlen ran past the
-        // report into stale bytes from previous windows and re-emitted them
-        // - the interleaved/duplicated lifetime lines in the session log).
-        if (length + 1 > sizeof(g_logBatch) - g_logBatchLen) {
-            presentasync_log(message);   // overflow: degrade, never truncate
-            return;
-        }
-        std::memcpy(g_logBatch + g_logBatchLen, message, length);
-        g_logBatchLen += length;
-        g_logBatch[g_logBatchLen] = '\0';
-        return;
-    }
-    presentasync_log(message);
-}
-
-#ifdef EFPATCH_RENDER_TIMING
-// [REPORT-IO] end of the armed region: ONE queued request for the whole
-// report block - explicit length, never strlen.
-void LogFlush() {
-    if (!g_logBatchArmed) return;
-    g_logBatchArmed = false;         // strays after this point write directly
-    if (g_logBatchLen) {
-        presentasync_log_ex(g_logBatch, g_logBatchLen);
-        g_logBatchLen = 0;
-    }
-}
-#endif
+// Rendertiming's debug lines route through the shared render-debug channel
+// (presentasync.h). Gated call sites only - production-important lines
+// must use log() (log.h).
 
 // ---------------------------------------------------------------------------
 // Trampoline typedefs (thiscall member functions; the engine is 32-bit so
@@ -852,13 +813,11 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
             ++g_s5AnchorClamps;
             if (g_s5AnchorClampLogs < 8) {
                 ++g_s5AnchorClampLogs;
-                char line[128];
-                std::snprintf(line, sizeof(line),
-                              "[RT] stage5 anchor clamp: %.2f ms discarded "
-                              "(lifetime %llu)\r\n",
-                              delta * g_msPerCount,
-                              static_cast<unsigned long long>(g_s5AnchorClamps));
-                Log(line);
+
+                modlog(g_rtLog, "[RT] stage5 anchor clamp: %.2f ms discarded "
+                    "(lifetime %llu)",
+                    delta * g_msPerCount,
+                    static_cast<unsigned long long>(g_s5AnchorClamps));
             }
             delta = 0;
         }
@@ -1229,53 +1188,39 @@ void Report() {
     const double frame_max = g_frameMaxCycles * ms_per;
     const double total = g_buckets[B_FrameDraw].cycles * ms_per;
 
-    char line[256]{};
-    std::snprintf(line, sizeof(line),
-                  "[RT] timing window: %lu frames, avg %.2f ms, max %.2f ms\r\n",
-                  static_cast<unsigned long>(g_frames), frame_ms, frame_max);
-    Log(line);
+    modlog(g_rtLog, "[RT] timing window: %lu frames, avg %.2f ms, max %.2f ms",
+        static_cast<unsigned long>(g_frames), frame_ms, frame_max);
 
     // [REPORT-IO] the report tick's own cost, one window behind (the wall is
-    // booked at the END of the tick, after the flush - see TickReport).
-    // calls = file writes the previous tick paid, avg/max = per-write wall,
-    // "tick avg/max" = whole-tick walls over the session. Deliberately NOT a
-    // Bucket: TickReport zeroes g_buckets after Report() runs, so a bucket
+    // booked at the END of the tick - see TickReport); "tick avg/max" =
+    // whole-tick walls over the session. The old calls/avg/max/KB columns
+    // (per-write I/O accounting) are gone: their counters were never fed
+    // since the presentasync split orphaned them, and the file writes now
+    // happen on the modulelog writer thread, not the tick. Deliberately NOT
+    // a Bucket: TickReport zeroes g_buckets after Report() runs, so a bucket
     // added inside the tick would be wiped before it could ever be printed.
     // Analyzer: p1_phase_report.ps1 -Stage "report io".
     {
         const double wall_ms = g_reportWallLast * ms_per;
         const double tick_avg = g_reportTicks
             ? g_reportWallSum * ms_per / g_reportTicks : 0.0;
-        char lineR[288]{};
-        std::snprintf(lineR, sizeof(lineR),
-                      "[RT]   %s %7.3f ms  (%5llu calls, avg %6.1f us, max %6.1f us, "
-                      "%.1f KB; tick avg %.2f, max %.2f ms over %llu)\r\n",
-                      "  report io       ",
-                      wall_ms,
-                      static_cast<unsigned long long>(g_lastLogWrites),
-                      g_lastLogWrites
-                          ? g_lastLogCycles * ms_per * 1e3 / g_lastLogWrites : 0.0,
-                      g_lastLogMax * ms_per * 1e3,
-                      g_lastLogBytes / 1024.0,
-                      tick_avg, g_reportWallMax * ms_per,
-                      static_cast<unsigned long long>(g_reportTicks));
-        Log(lineR);
+        modlog(g_rtLog, "[RT]   %s %7.3f ms  (tick avg %.2f, max %.2f ms over %llu)",
+            "  report io       ",
+            wall_ms,
+            tick_avg, g_reportWallMax * ms_per,
+            static_cast<unsigned long long>(g_reportTicks));
     }
 
     for (const StageLine& stage : kStageLines) {
         const Bucket& b = g_buckets[stage.bucket];
         if (!b.calls) continue;
-        char msStr[32];
-        std::snprintf(msStr, sizeof(msStr), "%.3f", b.cycles * ms_per);
-        char line2[192]{};
-        std::snprintf(line2, sizeof(line2),
-                      "[RT]   %s %6s ms  (%5.1f%%)  %7lu calls, avg %7.2f us, max %7.2f us\r\n",
-                      stage.label, msStr,
-                      total > 0.0 ? 100.0 * b.cycles * ms_per / total : 0.0,
-                      static_cast<unsigned long>(b.calls),
-                      b.calls ? b.cycles * ms_per * 1e3 / b.calls : 0.0,
-                      b.max_cycles * ms_per * 1e3);
-        Log(line2);
+        modlog(g_rtLog, "[RT]   %s %6.3f ms  (%5.1f%%)  %7lu calls, avg %7.2f us, max %7.2f us",
+            stage.label,
+            b.cycles * ms_per,
+            total > 0.0 ? 100.0 * b.cycles * ms_per / total : 0.0,
+            static_cast<unsigned long>(b.calls),
+            b.calls ? b.cycles * ms_per * 1e3 / b.calls : 0.0,
+            b.max_cycles * ms_per * 1e3);
     }
 
     // Derived residuals — the unattributed remainder of each enclosing stage.
@@ -1306,15 +1251,12 @@ void Report() {
     // windows relative to SEQ)
     const std::uint64_t s5_compare = sub(cyc(B_Stage5Region), cyc(B_Stage5MaskAdd));
 
-    char line3[224]{};
-    std::snprintf(line3, sizeof(line3),
-                  "[RT]   derived: frame-residual %.3f (present/setup/misc), lock %.3f, "
-                  "walk %.3f, tile %.3f, shp-blit-other %.3f, "
-                  "s5 compare %.3f / maskadd %.3f ms\r\n",
-                  frame_residual * ms_per, lock_residual * ms_per, walk_residual * ms_per,
-                  tile_residual * ms_per, blit_other * ms_per,
-                  s5_compare * ms_per, cyc(B_Stage5MaskAdd) * ms_per);
-    Log(line3);
+    modlog(g_rtLog, "[RT]   derived: frame-residual %.3f (present/setup/misc), lock %.3f, "
+        "walk %.3f, tile %.3f, shp-blit-other %.3f, "
+        "s5 compare %.3f / maskadd %.3f ms",
+        frame_residual * ms_per, lock_residual * ms_per, walk_residual * ms_per,
+        tile_residual * ms_per, blit_other * ms_per,
+        s5_compare * ms_per, cyc(B_Stage5MaskAdd) * ms_per);
 
     // [FRAME-PHASE] main-loop decomposition: the idle iteration wall time
     // minus its known children (paint orchestration + the engine-booked game
@@ -1324,14 +1266,11 @@ void Report() {
         const double idle_ms = cyc(B_GameIdle) * ms_per;
         const double paint_ms = cyc(B_ScreenPaint) * ms_per;
         const double upd_ms = static_cast<double>(g_engineTiming[1].cycles);
-        char lineP[192]{};
-        std::snprintf(lineP, sizeof(lineP),
-                      "[RT]   frame phases: idle %.3f = paint %.3f + game-update %.1f + "
-                      "residual %.3f ms (%.0f idle calls/window)\r\n",
-                      idle_ms, paint_ms, upd_ms, idle_ms - paint_ms - upd_ms,
-                      g_buckets[B_GameIdle].calls
-                          ? static_cast<double>(g_buckets[B_GameIdle].calls) / frames : 0.0);
-        Log(lineP);
+        modlog(g_rtLog, "[RT]   frame phases: idle %.3f = paint %.3f + game-update %.1f + "
+            "residual %.3f ms (%.0f idle calls/window)",
+            idle_ms, paint_ms, upd_ms, idle_ms - paint_ms - upd_ms,
+            g_buckets[B_GameIdle].calls
+                ? static_cast<double>(g_buckets[B_GameIdle].calls) / frames : 0.0);
         // [FRAME-PHASE] the paint interior, engine-booked (add_to_timing,
         // INTEGER ms granularity): id 6 = Main_View::draw body minus sprite
         // segments, id 12 = the sprite segments inside it, id 7 = the
@@ -1346,12 +1285,9 @@ void Report() {
         const double pan_ms = static_cast<double>(g_engineTiming[21].cycles) / fr;
         const double screen_frame = paint_ms / fr;
         const double rest = screen_frame - main_ms - spr_ms - map_ms - pan_ms;
-        char lineS[192]{};
-        std::snprintf(lineS, sizeof(lineS),
-                      "[RT]   paint split: screen %.3f = main-view %.3f (spr %.3f) + "
-                      "map %.3f + panels %.3f; self+orch %.3f ms/frame\r\n",
-                      screen_frame, main_ms, spr_ms, map_ms, pan_ms, rest);
-        Log(lineS);
+        modlog(g_rtLog, "[RT]   paint split: screen %.3f = main-view %.3f (spr %.3f) + "
+            "map %.3f + panels %.3f; self+orch %.3f ms/frame",
+            screen_frame, main_ms, spr_ms, map_ms, pan_ms, rest);
         // [PRESENT-FENCE] the async-present design check (presentasync owns
         // the fence/gate state; the line reports the worker's blit wall per
         // window and the fence give-up count - any nonzero giveups is a
@@ -1359,9 +1295,7 @@ void Report() {
         // caught).
         char lineF[192]{};
         presentasync_write_fence_line(lineF, sizeof(lineF));
-        char lineF2[224]{};
-        std::snprintf(lineF2, sizeof(lineF2), "[RT]   present fence: %s\r\n", lineF);
-        Log(lineF2);
+        modlog(g_rtLog, "[RT]   present fence: %s", lineF);
     }
 
     // Tile cache churn: creations/frame against recompositions/frame —
@@ -1369,12 +1303,9 @@ void Report() {
     // blend work is all cold; creations ≈ 0 means warm-cache re-blends only.
     {
         const double per_frame = frames > 0 ? static_cast<double>(frames) : 1.0;
-        char line6[160]{};
-        std::snprintf(line6, sizeof(line6),
-                      "[RT]   tile cache: %.1f creates/frame, %.1f recompositions/frame\r\n",
-                      g_buckets[B_TileCreate].calls / per_frame,
-                      (g_buckets[B_AlphaBlend].calls + g_buckets[B_NonAlphaBlend].calls) / per_frame);
-        Log(line6);
+        modlog(g_rtLog, "[RT]   tile cache: %.1f creates/frame, %.1f recompositions/frame",
+            g_buckets[B_TileCreate].calls / per_frame,
+            (g_buckets[B_AlphaBlend].calls + g_buckets[B_NonAlphaBlend].calls) / per_frame);
     }
 
     // Engine timers (timeGetTime-ms categories; 11 = lazy shape loads, 17 =
@@ -1401,30 +1332,24 @@ void Report() {
         }
         if (written > 0 && written < (int)sizeof(lineT)) {
             lineT[written] = '\0';
-            Log(lineT);
-            Log("\r\n");
+            modlog(g_rtLog, "%s", lineT);
+            modlog(g_rtLog, "");
         }
     }
 
     const double life_avg = g_lifeFrames ? g_lifeFrameCycles * ms_per / g_lifeFrames : 0.0;
-    char line4[192]{};
-    std::snprintf(line4, sizeof(line4),
-                  "[RT]   lifetime: %llu frames, avg %.2f ms over %lu windows\r\n",
-                  static_cast<unsigned long long>(g_lifeFrames), life_avg,
-                  static_cast<unsigned long>(g_windows));
-    Log(line4);
+    modlog(g_rtLog, "[RT]   lifetime: %llu frames, avg %.2f ms over %lu windows",
+        static_cast<unsigned long long>(g_lifeFrames), life_avg,
+        static_cast<unsigned long>(g_windows));
     // every 10th window: lifetime totals per stage, for cross-session reads
     if (g_windows % 10 == 0) {
-        char line5[224]{};
-        Log("[RT]   lifetime stage totals:\r\n");
+        modlog(g_rtLog, "[RT]   lifetime stage totals:");
         for (const StageLine& stage : kStageLines) {
             const Bucket& b = g_totals[stage.bucket];
             if (!b.calls) continue;
-            std::snprintf(line5, sizeof(line5),
-                          "[RT]     %s %9.1f ms, %8llu calls\r\n",
-                          stage.label, b.cycles * ms_per,
-                          static_cast<unsigned long long>(b.calls));
-            Log(line5);
+            modlog(g_rtLog, "[RT]     %s %9.1f ms, %8llu calls",
+                stage.label, b.cycles * ms_per,
+                static_cast<unsigned long long>(b.calls));
         }
     }
 }
@@ -1437,23 +1362,10 @@ void TickReport() {
         return;
     }
     if (qpc_now() < g_nextReport) return;
-    // [REPORT-IO] snapshot the PREVIOUS tick's log traffic for Report's
-    // "report io" row, zero the live counters, then arm the batch: everything
-    // Report() and the phase stamps below Log() is buffered and issued as ONE
-    // WriteFile at the flush - the report's I/O no longer punctures the frame
-    // (~55 per-line CreateFileA/WriteFile/CloseHandle rounds used to cost
-    // ~60 ms once per window late-session; see Report's "report io" row).
-    g_lastLogWrites = g_tickLogWrites;
-    g_lastLogCycles = g_tickLogCycles;
-    g_lastLogMax = g_tickLogMax;
-    g_lastLogBytes = g_tickLogBytes;
-    g_tickLogWrites = 0;
-    g_tickLogCycles = 0;
-    g_tickLogMax = 0;
-    g_tickLogBytes = 0;
+    // [REPORT-IO] the report lines go out as per-line enqueues into the
+    // shared module-log ring - one WriteFile per line against a persistent
+    // handle on the writer thread, the frame never touches the disk.
     const std::uint64_t tickStart = qpc_now();
-    g_logBatchArmed = true;
-    g_logBatchLen = 0;
     ++g_windows;
     mergeWorkerSlots();
     Report();
@@ -1462,51 +1374,36 @@ void TickReport() {
     // AT the window boundary — frame-aligned, so every window contains
     // exactly one phase and a whole demo run produces cleanly labeled
     // alternating windows for src/tools/p1_phase_report.ps1.
-    char stampLine[64];
-    std::snprintf(stampLine, sizeof(stampLine), "[RT]   p1 phase: %s\r\n",
-                  spritereplay::auto_window_tick());
-    Log(stampLine);
+    modlog(g_rtLog, "[RT]   p1 phase: %s", spritereplay::auto_window_tick());
     // [COMPOSE-AUTO] stamp (only while armed): the compose gate this window
     // ran under — p1_phase_report.ps1 -Group compose reads it for the
     // compose on/off A/B with P1 MT fixed (see compose.h).
     if (compose::auto_windows_per_phase() > 0) {
-        char composeStamp[64];
-        std::snprintf(composeStamp, sizeof(composeStamp), "[RT]   compose phase: %s\r\n",
-                      compose::auto_window_tick());
-        Log(composeStamp);
+        modlog(g_rtLog, "[RT]   compose phase: %s", compose::auto_window_tick());
     }
     // [POOL-AUTO] stamp (only while armed): the active worker count this
     // window ran under - p1_phase_report.ps1 -Group pool -Stage <stage>
     // aggregates per-count timings for the worker-count sweep.
     if (bandpool::sweep_windows_per_phase() > 0) {
-        char poolStamp[64];
-        std::snprintf(poolStamp, sizeof(poolStamp), "[RT]   pool phase: %s\r\n",
-                      bandpool::sweep_window_tick());
-        Log(poolStamp);
+        modlog(g_rtLog, "[RT]   pool phase: %s", bandpool::sweep_window_tick());
     }
     // [CM-AUTO] stamp (only while armed): the clipmask MT gate this window ran
     // under - p1_phase_report.ps1 -Group cm aggregates the on/off A/B with
     // P1 fixed (the clipmask rotation is independent of the compose rotation;
     // arm them one at a time).
     if (clipmask::auto_windows_per_phase() > 0) {
-        char cmStamp[64];
-        std::snprintf(cmStamp, sizeof(cmStamp), "[RT]   cm phase: %s\r\n",
-                      clipmask::auto_window_tick());
-        Log(cmStamp);
+        modlog(g_rtLog, "[RT]   cm phase: %s", clipmask::auto_window_tick());
     }
     // [PRESENT-AUTO] stamp (only while armed): the async-present gate this
     // window ran under - p1_phase_report.ps1 -Group present aggregates the
     // on/off A/B. The flip happens at the window boundary, frame-aligned.
     if (presentasync_present_auto_windows() > 0) {
-        char presentStamp[64];
-        std::snprintf(presentStamp, sizeof(presentStamp), "[RT]   present phase: %s\r\n",
-                      presentasync_auto_tick());
-        Log(presentStamp);
+        modlog(g_rtLog, "[RT]   present phase: %s", presentasync_auto_tick());
     }
-    // [REPORT-IO] close the tick: one write for the whole buffered report,
-    // then book the wall the frame just paid (printed by the NEXT tick's
-    // "report io" row - the wrap must span Report + stamps + flush + resets).
-    LogFlush();
+    // [REPORT-IO] close the tick: the report lines went out as ordinary
+    // per-line enqueues (shared writer, persistent handle); book the wall
+    // the frame just paid (printed by the NEXT tick's "report io" row - the
+    // wrap must span Report + stamps + resets).
     g_nextReport = qpc_now() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;
@@ -1652,17 +1549,11 @@ bool installHooks() {
 #ifdef EFPATCH_RENDER_TIMING
     // [FRAME-PHASE] entry hooks (installed with the trampolines above); the
     // call-site count in the log line covers only setHookCall sites
-    char line[160]{};
-    std::snprintf(line, sizeof(line),
-                  "[RT] instrumentation installed: %d/%d entry trampolines, 15 call sites\r\n",
-                  installed, kHookEntryCount);
-    Log(line);
+    modlog(g_rtLog, "[RT] instrumentation installed: %d/%d entry trampolines, 15 call sites",
+        installed, kHookEntryCount);
 #else
-    char line[160]{};
-    std::snprintf(line, sizeof(line),
-                  "[RT] measurement layer off (production); MT-routing hooks: %d/%d entry, 4 call sites\r\n",
-                  installed, kHookEntryCount);
-    Log(line);
+    log("[RT] measurement layer off (production); MT-routing hooks: %d/%d entry, 4 call sites",
+        installed, kHookEntryCount);
 #endif
     return installed == kHookEntryCount;
 }
@@ -1699,13 +1590,14 @@ void rendertiming_cm_add(int bucket, std::uint64_t cycles, unsigned calls) {
 }
 
 #pragma optimize( "s", on )
-void initializeRenderTiming(HMODULE module) {
+void initializeRenderTiming() {
 #ifdef EFPATCH_RENDER_TIMING
+    modlog_open(g_rtLog);
     if (installHooks())
-        Log("[RT] render timing ready - report every 1000 ms of drawn frames\r\n");
+        modlog(g_rtLog, "[RT] render timing ready - report every 1000 ms of drawn frames");
 #else
     installHooks();   // MT-routing rows only (frame_reset/compose/stage-8 journaling)
-    Log("[RT] measurement layer off (production build)\r\n");
+    log("[RT] measurement layer off (production build)");
 #endif
 }
 #pragma optimize( "", on )
