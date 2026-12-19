@@ -159,22 +159,15 @@ LONG g_presentColLutAltW = 0;
 // Stage 1 instrumentation: per-frame present cost, reported periodically
 // through Log while zoomed. Prices the NN baseline and, later, the blend
 // paths — measured, not guessed.
+#ifdef EFPATCH_RENDER_TIMING
 struct QpcClock {
     double ms_per_count;
     std::uint64_t report_interval;   // report window, in counts (500 ms)
-    QpcClock() {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        ms_per_count = 1000.0 / static_cast<double>(f.QuadPart);
-        report_interval = static_cast<std::uint64_t>(f.QuadPart) / 2;
-    }
+    QpcClock()
+        : ms_per_count(1000.0 / static_cast<double>(qpc_freq())),
+          report_interval(qpc_freq() / 2) {}
 };
 const QpcClock g_qpcClock;
-std::uint64_t QpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
 std::uint64_t g_presentCycles = 0;       // accumulated copy-section cycles
 std::uint32_t g_presentFrames = 0;       // frames since the last report
 std::uint64_t g_presentMaxCycles = 0;    // slowest frame since the last report
@@ -182,6 +175,7 @@ std::uint64_t g_presentReportTick = 0;   // QPC of the last report (0 = arm firs
 std::uint64_t g_presentHorizCycles = 0;  // horizontal op pass, per report window
 std::uint64_t g_presentBlendCycles = 0;  // vertical blend rows, per report window
 std::uint64_t g_presentMinifyCycles = 0; // minification area filter, per report window
+#endif   // EFPATCH_RENDER_TIMING
 
 // Stage 2: palette-blending state. The present resamples palette INDICES, so
 // a blend must resolve RGB through the active palette and map back to the
@@ -284,9 +278,11 @@ struct PresentBandCtx {
     LONG cacheSrc[2];                  // rel row currently in cacheBuf[i]
     std::uint8_t* cacheBuf[2];
     std::uint8_t flip;
+#ifdef EFPATCH_RENDER_TIMING
     std::uint64_t horizCycles;         // band-local, merged at join
     std::uint64_t blendCycles;
     std::uint64_t minifyCycles;
+#endif
 };
 
 struct PresentFrameShared {
@@ -328,8 +324,10 @@ void PresentBandRun(PresentFrameShared& f, int band)
     const LONG y1 = y0 + baseRows + (band < remRows ? 1 : 0);
     if (y0 >= y1) return;
 
+#ifdef EFPATCH_RENDER_TIMING
     std::uint64_t horiz = 0;
     std::uint64_t blend = 0;
+#endif
 
     auto processedRow = [&](LONG rel) -> const std::uint8_t* {
         if (ctx.cacheSrc[0] == rel)
@@ -337,7 +335,9 @@ void PresentBandRun(PresentFrameShared& f, int band)
         if (ctx.cacheSrc[1] == rel)
             return ctx.cacheBuf[1];
         std::uint8_t* out = ctx.cacheBuf[ctx.flip];
-        const std::uint64_t row_start = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t row_start = qpc_now();
+#endif
         const std::uint8_t* src = f.srcRows[f.cropY + rel] + f.cropX;
         for (LONG x = 0; x < f.visW; ++x) {
             const PresentColOp& col = g_presentColOps[x];
@@ -349,7 +349,9 @@ void PresentBandRun(PresentFrameShared& f, int band)
                 out[x] = src[col.x0];
             }
         }
-        horiz += QpcNow() - row_start;
+#ifdef EFPATCH_RENDER_TIMING
+        horiz += qpc_now() - row_start;
+#endif
         ctx.cacheSrc[ctx.flip] = rel;
         ctx.flip ^= 1;
         return out;
@@ -377,20 +379,26 @@ void PresentBandRun(PresentFrameShared& f, int band)
                 // the sample position warrants).
                 std::memcpy(dst, bottom, static_cast<std::size_t>(f.visW));
             } else {
-                const std::uint64_t blend_start = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+                const std::uint64_t blend_start = qpc_now();
+#endif
                 for (LONG x = 0; x < f.visW; ++x) {
                     const std::uint8_t a = top[x];
                     const std::uint8_t b = bottom[x];
                     // Flat terrain repeats colors: skip the table walk.
                     dst[x] = a == b ? a : g_presentHalfMix[a][b];
                 }
-                blend += QpcNow() - blend_start;
+#ifdef EFPATCH_RENDER_TIMING
+                blend += qpc_now() - blend_start;
+#endif
             }
         }
     }
 
+#ifdef EFPATCH_RENDER_TIMING
     ctx.horizCycles += horiz;
     ctx.blendCycles += blend;
+#endif
 }
 
 // Same band contract as PresentBandRun, but for minification (scale <
@@ -405,7 +413,6 @@ void PresentBandRun(PresentFrameShared& f, int band)
 // two-slot cache: nothing is reused between output rows.
 void PresentBandRunMin(PresentFrameShared& f, int band)
 {
-    PresentBandCtx& ctx = f.ctxs[band];
     const LONG baseRows = f.visH / f.bands;
     const LONG remRows = f.visH % f.bands;
     const LONG y0 = band * baseRows + (band < remRows ? band : remRows);
@@ -413,7 +420,9 @@ void PresentBandRunMin(PresentFrameShared& f, int band)
     if (y0 >= y1) return;
 
     ColorTable<kMinColorShift>* colors = g_minColors;
+#ifdef EFPATCH_RENDER_TIMING
     std::uint64_t minify = 0;
+#endif
     for (LONG y = y0; y < y1; ++y) {
         // Row span (center convention): the source rows the output row's box
         // covers — 1-2 rows, clamped to the crop.
@@ -424,7 +433,9 @@ void PresentBandRunMin(PresentFrameShared& f, int band)
         const std::uint8_t* pA = f.srcRows[row0] + f.cropX;
         const std::uint8_t* pB = f.srcRows[row1] + f.cropX;   // == pA when the span is 1 row
         std::uint8_t* dst = f.dstRows[f.visY + y] + f.visX;
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
         for (LONG x = 0; x < f.visW; ++x) {
             const LONG x0 = g_minCol0[x];
             const LONG x1 = g_minCol1[x];                     // == x0 when the span is 1 col
@@ -436,9 +447,13 @@ void PresentBandRunMin(PresentFrameShared& f, int band)
                 + g_minCellB[pB[x0]] + g_minCellB[pB[x1]] + 2) >> 2;
             dst[x] = colors->get_index_cells(r, g, b);
         }
-        minify += QpcNow() - t0;
+#ifdef EFPATCH_RENDER_TIMING
+        minify += qpc_now() - t0;
+#endif
     }
-    ctx.minifyCycles += minify;
+#ifdef EFPATCH_RENDER_TIMING
+    f.ctxs[band].minifyCycles += minify;
+#endif
 }
 
 // The present's band dispatcher for bandpool::run_parallel (the pool is the
@@ -503,8 +518,9 @@ std::uint32_t ScaleForZoomLevel(int level) {
 void RelocViewportForScale(std::uint32_t targetScale);
 
 // Periodic present-cost report: one line per 500 ms of zoomed frames.
+#ifdef EFPATCH_RENDER_TIMING
 void ReportPresentTiming(std::uint32_t scale) {
-    const std::uint64_t now = QpcNow();
+    const std::uint64_t now = qpc_now();
     if (!g_presentReportTick) {
         g_presentReportTick = now;   // arm the first window
         return;
@@ -536,6 +552,7 @@ void ReportPresentTiming(std::uint32_t scale) {
     g_presentMinifyCycles = 0;
     g_presentReportTick = now;
 }
+#endif   // EFPATCH_RENDER_TIMING
 
 // Presents the composed alt frame into the visible viewport, resampled about the
 // viewport centre: 1:1 at 1x, magnified above, minified below. The engine renders
@@ -580,9 +597,11 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         return;
     }
 
-    // Stage 1 instrumentation: measure the resample work — every path from
+    // Stage 1 instrumentation: measure the resample work - every path from
     // here to Unlock is linear, so the section is fully accounted.
-    const std::uint64_t present_start = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t present_start = qpc_now();
+#endif
     if (scale == kScaleOne) {
         // Identity at 1x: the reloc-coherence invariant sizes the alt surface
         // to the captured viewport at 1x (every viewport change is paired
@@ -623,8 +642,10 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 g_minCol1[x] = static_cast<std::uint16_t>(c1);
             }
         }
+#ifdef EFPATCH_RENDER_TIMING
         for (int b = 0; b < bands; ++b)
             g_presentFrame.ctxs[b].minifyCycles = 0;
+#endif
         g_presentFrame.srcRows = srcRows;
         g_presentFrame.dstRows = dstRows;
         g_presentFrame.cropX = cropX;
@@ -640,8 +661,10 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         g_presentFrame.ctxs = g_presentBandCtxs;
         g_presentFrame.minify = true;
         bandpool::run_parallel({ &PresentBandDispatch, &g_presentFrame, bands });
+#ifdef EFPATCH_RENDER_TIMING
         for (int b = 0; b < bands; ++b)
             g_presentMinifyCycles += g_presentFrame.ctxs[b].minifyCycles;
+#endif
     } else {
         // The screen-x -> crop-x mapping is row-invariant: remap it once per
         // scale into a table (same math the per-pixel loop used) so the row
@@ -728,31 +751,37 @@ void PresentZoomedFrame(RGE_Main_View* view) {
                 for (int b = 0; b < bands; ++b)
                     for (int s = 0; s < 2; ++s)
                         g_presentFrame.ctxs[b].cacheBuf[s] =
-                            g_presentBandBuf.data() + (static_cast<std::size_t>(b) * 2 + s) * visW;
+                        g_presentBandBuf.data() + (static_cast<std::size_t>(b) * 2 + s) * visW;
             }
             for (int b = 0; b < bands; ++b) {
                 g_presentFrame.ctxs[b].cacheSrc[0] = -1;
                 g_presentFrame.ctxs[b].cacheSrc[1] = -1;
                 g_presentFrame.ctxs[b].flip = 0;
+#ifdef EFPATCH_RENDER_TIMING
                 g_presentFrame.ctxs[b].horizCycles = 0;
                 g_presentFrame.ctxs[b].blendCycles = 0;
+#endif
             }
             for (int b = 0; b < bands; ++b) {
                 g_presentFrame.ctxs[b].cacheSrc[0] = -1;
                 g_presentFrame.ctxs[b].cacheSrc[1] = -1;
                 g_presentFrame.ctxs[b].flip = 0;
+#ifdef EFPATCH_RENDER_TIMING
                 g_presentFrame.ctxs[b].horizCycles = 0;
                 g_presentFrame.ctxs[b].blendCycles = 0;
+#endif
             }
             // The main thread participates via bandpool::run_parallel (the
             // calling thread grabs bands with the workers), and the join
             // happens before this function returns because the engine blits
             // the screen surface immediately afterwards.
             bandpool::run_parallel({ &PresentBandDispatch, &g_presentFrame, bands });
+#ifdef EFPATCH_RENDER_TIMING
             for (int b = 0; b < bands; ++b) {
                 g_presentHorizCycles += g_presentFrame.ctxs[b].horizCycles;
                 g_presentBlendCycles += g_presentFrame.ctxs[b].blendCycles;
             }
+#endif
         } else {
             // Everything else: plain nearest sampling through the column LUT —
             // all minification, exact-integer magnification (2x/3x/4x, where
@@ -780,16 +809,19 @@ void PresentZoomedFrame(RGE_Main_View* view) {
         }
     }
 
-    const std::uint64_t present_cycles = QpcNow() - present_start;
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t present_cycles = qpc_now() - present_start;
     g_presentCycles += present_cycles;
     if (present_cycles > g_presentMaxCycles)
         g_presentMaxCycles = present_cycles;
     ++g_presentFrames;
-
+#endif
     // The screen surface stays locked by the enclosing screen draw; only the alt
     // lock is ours to release.
     TDrawArea__Unlock(alt, "zoom::present_alt");
+#ifdef EFPATCH_RENDER_TIMING
     ReportPresentTiming(scale);
+#endif
 }
 
 // Captures the visible viewport extent — and its origin — from the view's

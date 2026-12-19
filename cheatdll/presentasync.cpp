@@ -83,14 +83,10 @@ void tracef(const char* fmt, ...) {
 }
 #endif
 
-// --- QPC (the fence deadline needs a ms-per-count; the timing bridges only
-// exist when the measurement layer is compiled in) ---
-double g_msPerCount = 0.0;
-std::uint64_t qpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
+// --- QPC (counts; every duration math is integer - counts -> microseconds
+// is (delta * 1000000 / qpc_freq()), computed at the read sites; float
+// remains only in report formatting; qpc_now() and the frequency are
+// centralized in common.cpp) ---
 
 // --- trampoline typedefs (thiscall member functions; the engine is 32-bit
 // so every original is reached through a trampoline entry pointer) ---
@@ -110,7 +106,21 @@ tagRECT g_presentRectVal = {};       // rect VALUE copied at nudge (callers pass
 bool g_presentRectNull = false;      // stack addresses that dangle); null = full
 volatile LONG g_presentQueued = 0;   // 1 = at least one blit pending/running
 bool g_presentAsync = true;          // default ON (A/B measured +31.9 fps; /present off reverts)
+#ifdef EFPATCH_RENDER_TIMING
 volatile LONG g_presentLastUs = 0;   // worker's last blit wall (us)
+#endif
+
+#ifdef EFPATCH_RENDER_TIMING
+// [DDRAW-LOCK] acquire-wait telemetry for the worker's blocking lock at the
+// present job (written by the worker only; readers race benignly, matching
+// the g_presentLastUs convention): "how long did the claim wait to ENTER".
+volatile LONG g_ddrawLockWaits = 0;           // acquisitions
+volatile LONG g_ddrawLockWaitLastUs = 0;      // last acquire wait (us)
+volatile std::uint64_t g_ddrawLockWaitTotalUs = 0;
+volatile std::uint64_t g_ddrawLockWaitMaxUs = 0;
+volatile std::uint64_t g_ddrawLockWaitOver1ms = 0;
+volatile LONG g_ddrawLockWaitLogs = 0;        // bounded anomaly log lines
+#endif
 
 // [PRESENT-FENCE] the worker's blit window: raised when the worker claims a
 // kick, dropped when the blit completes - the fence waits on
@@ -129,13 +139,15 @@ int g_presentAutoCount = 0;
 // past this cap the fence disowns the pending blit instead of hanging the
 // main thread (mirrors the engine's own mouse_blit_sync GetBltStatus spin,
 // capped at 100 ms in the WM_PAINT handler).
-constexpr double kFenceGiveupMs = 100.0;
+constexpr std::uint64_t kFenceGiveupMs = 100;
 std::uint64_t g_fenceGiveups = 0;    // lifetime events
 int g_fenceGiveupStreak = 0;         // consecutive (reset by a clean drain)
 int g_fenceGiveupLogs = 0;           // bounded log lines
 volatile std::uint64_t g_nudgeQpc = 0;  // the last present request timestamp (the wake measurement)
+#ifdef EFPATCH_RENDER_TIMING
 volatile LONG g_wakeLastUs = 0;         // the last nudge->claim wall (us; an upper bound - it
                                         // includes any cursor-pass work running at the wake)
+#endif
 
 bool present_gate() {
     return g_presentAutoWindows > 0 ? g_presentAutoOn : g_presentAsync;
@@ -153,18 +165,19 @@ bool present_gate() {
 // straight from the log.
 void join_present(const char* what) {
     if (!g_presentQueued && !(g_presentInFlight && present_gate())) return;
-    const std::uint64_t start = qpcNow();
+    const std::uint64_t start = qpc_now();
     const std::uint64_t deadline =
-        start + static_cast<std::uint64_t>(kFenceGiveupMs / g_msPerCount);
+        start + kFenceGiveupMs * qpc_freq() / 1000;
     bool gave_up = false;
     while (g_presentQueued || (g_presentInFlight && present_gate())) {
-        const std::uint64_t now = qpcNow();
+        const std::uint64_t now = qpc_now();
         if (now >= deadline) { gave_up = true; break; }
         const DWORD remain_ms =
-            static_cast<DWORD>(1.0 + (deadline - now) * g_msPerCount);
+            static_cast<DWORD>((deadline - now) * 1000 / qpc_freq() + 1);
         WaitForSingleObject(g_presentDone, remain_ms);
     }
-    const double waited_ms = (qpcNow() - start) * g_msPerCount;
+    const std::uint64_t waited_counts = qpc_now() - start;
+    const std::uint64_t waited_us = waited_counts * 1000000 / qpc_freq();
     if (gave_up) {
         InterlockedExchange(&g_presentQueued, 0);   // disown: the worker's blit
                                                     // completes (or errors) on
@@ -178,7 +191,7 @@ void join_present(const char* what) {
                           "[RT] present fence GAVE UP after %.1f ms (%s) - worker blit "
                           "stalled (occlusion/mode change/driver); blit disowned, "
                           "lifetime giveups %llu\r\n",
-                          waited_ms, what,
+                          static_cast<double>(waited_us) / 1000.0, what,
                           static_cast<unsigned long long>(g_fenceGiveups));
             presentasync_log(line);
         }
@@ -198,23 +211,26 @@ void join_present(const char* what) {
         char line[128]{};
         std::snprintf(line, sizeof(line),
                       "[PA] fence join %s: waited %.3f ms (queued %ld, inflight %ld)\r\n",
-                      what, waited_ms,
+                      what, static_cast<double>(waited_us) / 1000.0,
                       static_cast<long>(g_presentQueued),
                       static_cast<long>(g_presentInFlight));
         presentasync_log(line);
     }
 #ifdef EFPATCH_RENDER_TIMING
     rendertiming_cm_add(rendertiming::kBucketPresentFence,
-                        static_cast<std::uint64_t>(waited_ms / g_msPerCount), 1);
+                        waited_counts, 1);
 #endif
 }
 
 static unsigned __stdcall present_thread(void*) {
     for (;;) {
-        // Present-only worker: the cursor is baked into the frame by main
-        // (mousepointer's owned draw pass in the handler, engine slots) BEFORE
-        // the nudge - the blit carries it. Nothing cursor-related runs here.
-        const DWORD w = WaitForSingleObject(g_presentKick, INFINITE);
+        // Present job (the cursor is baked into the frame by main's owned draw
+        // pass in the handler, engine slots - the blit carries it), plus OUR
+        // polling: the worker's 12 ms movement-deadline tick runs the owned
+        // Poll cycle on the primary between presents (supersedes the engine's
+        // Poll redraw; movement-gated, in-game).
+        const DWORD timeout = mousepointer_wait_timeout();
+        const DWORD w = WaitForSingleObject(g_presentKick, timeout);
 
         if (w == WAIT_OBJECT_0) {
             // claim: everything pending at this moment coalesces into this blit.
@@ -222,21 +238,57 @@ static unsigned __stdcall present_thread(void*) {
             // (queued || in-flight) condition never shows a gap.
             InterlockedExchange(&g_presentInFlight, 1);
             InterlockedExchange(&g_presentQueued, 0);
-            // the wake measurement: the nudge -> the claim
-            g_wakeLastUs = static_cast<LONG>(
-                static_cast<double>(qpcNow() - g_nudgeQpc) * g_msPerCount * 1000.0);
+
+            // contention telemetry: the acquire wait for the blocking lock
 #ifdef EFPATCH_RENDER_TIMING
-            tracef("[RTT] wrk blit enter\r\n");
+            const std::uint64_t lockWaitStart = qpc_now();
 #endif
-            const std::uint64_t start = qpcNow();
-            reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
-                g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
-            // counts -> MICROSECONDS: counts * (1e6 / QPC freq). The old
-            // "/ 1000" assumed 1 ns counts; QPC runs at 10 MHz on this machine
-            // (100 ns/count), so the reported blit wall was 100x too small -
-            // "blit last 0.03 ms" was really ~3 ms (the fence-join waits match).
-            g_presentLastUs = static_cast<LONG>(
-                static_cast<double>(qpcNow() - start) * g_msPerCount * 1000.0);
+            {
+                DDrawLockGuard ddraw_guard(DDrawLockMode::Blocking);
+#ifdef EFPATCH_RENDER_TIMING
+                const std::uint64_t lockWaitUs =
+                    (qpc_now() - lockWaitStart) * 1000000 / qpc_freq();
+                ++g_ddrawLockWaits;
+                g_ddrawLockWaitLastUs = static_cast<LONG>(lockWaitUs);
+                g_ddrawLockWaitTotalUs += lockWaitUs;
+                if (lockWaitUs > static_cast<std::uint64_t>(g_ddrawLockWaitMaxUs))
+                    g_ddrawLockWaitMaxUs = lockWaitUs;
+                if (lockWaitUs > 1000) {
+                    ++g_ddrawLockWaitOver1ms;
+                    if (g_ddrawLockWaitLogs < 8) {
+                        ++g_ddrawLockWaitLogs;
+                        char line[128]{};
+                        std::snprintf(line, sizeof(line),
+                                      "[PA] ddraw lock acquire waited %llu us "
+                                      "(over-1ms waits %llu)\r\n",
+                                      static_cast<unsigned long long>(lockWaitUs),
+                                      static_cast<unsigned long long>(g_ddrawLockWaitOver1ms));
+                        presentasync_log(line);
+                    }
+                }
+#endif
+
+                // the wake measurement: the nudge -> the claim
+#ifdef EFPATCH_RENDER_TIMING
+                g_wakeLastUs = static_cast<LONG>(
+                    (qpc_now() - g_nudgeQpc) * 1000000 / qpc_freq());
+#endif
+#ifdef EFPATCH_RENDER_TIMING
+                tracef("[RTT] wrk blit enter\r\n");
+#endif
+                const std::uint64_t start = qpc_now();
+                reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(
+                    g_presentSystem, g_presentRectNull ? nullptr : &g_presentRectVal);
+                // counts -> MICROSECONDS: (counts * 1000000) / qpc_freq() - the
+                // integer form of counts * (1e6 / QPC freq). The old "/ 1000"
+                // assumed 1 ns counts; QPC runs at 10 MHz on this machine
+                // (100 ns/count), so the reported blit wall was 100x too small -
+                // "blit last 0.03 ms" was really ~3 ms (the fence-join waits match).
+#ifdef EFPATCH_RENDER_TIMING
+                g_presentLastUs = static_cast<LONG>(
+                    (qpc_now() - start) * 1000000 / qpc_freq());
+#endif
+            }
 #ifdef EFPATCH_RENDER_TIMING
             tracef("[RTT] wrk blit exit %.3f ms\r\n", g_presentLastUs * 0.001);
 #endif
@@ -244,6 +296,11 @@ static unsigned __stdcall present_thread(void*) {
             // the idle pair (queued == 0, in-flight == 0) or keep waiting
             InterlockedExchange(&g_presentInFlight, 0);
             SetEvent(g_presentDone);
+        } else if (w == WAIT_TIMEOUT) {
+            // OUR polling: the owned Poll cycle (restore/save/draw on the
+            // primary, movement-gated, 12 ms cadence) - the between-frames
+            // cursor redraw. Supersedes the engine's Poll redraw branch.
+            mousepointer_poll_tick();
         }
     }
 }
@@ -284,15 +341,16 @@ const char* auto_tick() {
 int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
                           unsigned wparam, int lparam) {
     join_present("wm paint");
-    const std::uint64_t start = qpcNow();
+    const std::uint64_t start = qpc_now();
 #ifdef EFPATCH_RENDER_TIMING
     tracef("[RTT] main wm paint enter\r\n");
 #endif
     const int result = reinterpret_cast<Fn_WmPaint>(g_tr_wmPaint)(
         game, wnd, msg, wparam, lparam);
 #ifdef EFPATCH_RENDER_TIMING
-    tracef("[RTT] main wm paint exit %.2f ms\r\n", (qpcNow() - start) * g_msPerCount);
-    rendertiming_cm_add(rendertiming::kBucketWmPaint, qpcNow() - start, 1);
+    tracef("[RTT] main wm paint exit %.2f ms\r\n",
+           static_cast<double>((qpc_now() - start) * 1000 / qpc_freq()) / 1000.0);
+    rendertiming_cm_add(rendertiming::kBucketWmPaint, qpc_now() - start, 1);
 #endif
     return result;
 }
@@ -303,15 +361,15 @@ int __fastcall RT_WmPaint(RGE_Base_Game* game, void*, HWND wnd, unsigned msg,
 // handler tail, engine slot) BEFORE the nudge - the blit carries it.
 void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (!present_gate()) {
-        const std::uint64_t start = qpcNow();
+        const std::uint64_t start = qpc_now();
 #ifdef EFPATCH_RENDER_TIMING
         tracef("[RTT] main present inline enter\r\n");
 #endif
         reinterpret_cast<Fn_DrawSystemPaint>(g_tr_drawSystemPaint)(system, rect);
 #ifdef EFPATCH_RENDER_TIMING
         tracef("[RTT] main present inline exit %.3f ms\r\n",
-               (qpcNow() - start) * g_msPerCount);
-        rendertiming_cm_add(rendertiming::kBucketPresent, qpcNow() - start, 1);
+               static_cast<double>((qpc_now() - start) * 1000 / qpc_freq()) / 1000.0);
+        rendertiming_cm_add(rendertiming::kBucketPresent, qpc_now() - start, 1);
 #endif
         return;
     }
@@ -323,7 +381,7 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
     if (rect) { g_presentRectVal = *rect; g_presentRectNull = false; }
     else      { g_presentRectNull = true; }
     g_presentSystem = system;
-    g_nudgeQpc = qpcNow();
+    g_nudgeQpc = qpc_now();
     InterlockedExchange(&g_presentQueued, 1);
     SetEvent(g_presentKick);
 }
@@ -336,11 +394,6 @@ void __fastcall RT_DrawSystemPaint(TDrawSystem* system, void*, tagRECT* rect) {
 
 // --- installer ---
 bool installHooks() {
-    if (!g_msPerCount) {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        g_msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
-    }
     struct HookRow {
         std::uintptr_t target;
         std::size_t stolen;
@@ -558,28 +611,52 @@ bool presentasync_present_async() { return g_presentAsync; }
 
 int presentasync_write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "present: async %s, queued %ld, in-flight %ld, last blit %.3f ms, "
-                         "blit wake %.3f ms, fence giveups %llu",
+    int written = std::snprintf(out, static_cast<size_t>(cap),
+                         "present: async %s, queued %ld, in-flight %ld, fence giveups %llu",
                          present_gate() ? "on" : "off",
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
-                         g_presentLastUs * 0.001,
-                         g_wakeLastUs * 0.001,
                          static_cast<unsigned long long>(g_fenceGiveups));
+#ifdef EFPATCH_RENDER_TIMING
+    if (written > 0 && written < cap) {
+        written += std::snprintf(out + written, static_cast<size_t>(cap - written),
+                         ", last blit %.3f ms, blit wake %.3f ms",
+                         g_presentLastUs * 0.001,
+                         g_wakeLastUs * 0.001);
+    }
+    if (written > 0 && written < cap) {
+        const unsigned long waits = static_cast<unsigned long>(g_ddrawLockWaits);
+        const std::uint64_t avgUs = waits ? g_ddrawLockWaitTotalUs / waits : 0;
+        written += std::snprintf(out + written, static_cast<size_t>(cap - written),
+                         ", ddraw lock: waits %lu, last %ld us, avg %llu us, max %llu us, >1ms %llu",
+                         waits,
+                         static_cast<long>(g_ddrawLockWaitLastUs),
+                         static_cast<unsigned long long>(avgUs),
+                         static_cast<unsigned long long>(g_ddrawLockWaitMaxUs),
+                         static_cast<unsigned long long>(g_ddrawLockWaitOver1ms));
+    }
+#endif
+    return written;
 }
 
 int presentasync_write_fence_line(char* out, int cap) {
     if (!out || cap <= 0) return 0;
-    return std::snprintf(out, static_cast<size_t>(cap),
-                         "async %s, blit last %.3f ms, wake %.3f ms, queued %ld, in-flight %ld, "
+    int written = std::snprintf(out, static_cast<size_t>(cap),
+                         "async %s, queued %ld, in-flight %ld, "
                          "giveups %llu",
                          present_gate() ? "on" : "off",
-                         g_presentLastUs * 0.001,
-                         g_wakeLastUs * 0.001,
                          static_cast<long>(g_presentQueued),
                          static_cast<long>(g_presentInFlight),
                          static_cast<unsigned long long>(g_fenceGiveups));
+#ifdef EFPATCH_RENDER_TIMING
+    if (written > 0 && written < cap) {
+        written += std::snprintf(out + written, static_cast<size_t>(cap - written),
+                         ", blit last %.3f ms, wake %.3f ms",
+                         g_presentLastUs * 0.001,
+                         g_wakeLastUs * 0.001);
+    }
+#endif
+    return written;
 }
 
 #ifdef EFPATCH_RENDER_TIMING

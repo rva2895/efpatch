@@ -814,9 +814,10 @@ bool check_chat_command(const char* str)
                  "full-row diff, watches gb-compose.log; OFF for perf runs)",
                  compose::verify_armed() ? "armed" : "off");
         }
+#ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
-            // /compose auto [windows-per-phase] — [COMPOSE-AUTO]: flips ONLY
+            // /compose auto [windows-per-phase] - [COMPOSE-AUTO]: flips ONLY
             // the compose gate on/off every N rendertiming windows with P1
             // MT fixed (keep /p1 auto, ab and verify OFF); rendertiming
             // stamps "[RT]   compose phase: on|off" per window and
@@ -832,6 +833,7 @@ bool check_chat_command(const char* str)
             else
                 chat("compose auto: off (manual /compose on|off)");
         }
+#endif
         else if (!_stricmp(arg, "stats"))
         {
             char buf[192];
@@ -878,6 +880,7 @@ bool check_chat_command(const char* str)
                  "mask A/B, watches gb-clipmask.log; OFF for perf runs)",
                  clipmask::verify_armed() ? "armed" : "off");
         }
+#ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
             // /clipmask auto [windows-per-phase] - [CM-AUTO]: flips ONLY the
@@ -896,6 +899,7 @@ bool check_chat_command(const char* str)
             else
                 chat("clipmask auto: off (manual /clipmask on|off)");
         }
+#endif
         else if (!_stricmp(arg, "stats"))
         {
             char buf[256];
@@ -1041,9 +1045,10 @@ bool check_chat_command(const char* str)
                  "watches gb-p1replay.log; run on /p1 OFF frames so the engine path executes)",
                  spritereplay::gdi_verify_armed() ? "armed" : "off");
         }
+#ifdef EFPATCH_RENDER_TIMING
         else if (strstr(arg, "auto") == arg)
         {
-            // /p1 auto [windows-per-phase] — 2-phase baseline rotation
+            // /p1 auto [windows-per-phase] - 2-phase baseline rotation
             // seq <-> plain-P1-MT, N rendertiming windows (~1 s) each; every
             // window is stamped with its phase
             const char* num = arg + strlen("auto");
@@ -1057,6 +1062,7 @@ bool check_chat_command(const char* str)
             else
                 chat("P1 auto: off (manual /p1 on|off)");
         }
+#endif
         else if (!_stricmp(arg, "fast"))
         {
             spritereplay::set_fast(!spritereplay::fast());

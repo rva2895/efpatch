@@ -99,9 +99,11 @@ void set_enabled(bool on);
 bool enabled();
 void set_ab_mode(int mode);   // 0 off / 1 same-impl / 2 cross-impl
 int ab_mode();
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase);   // 0 = off; N >= 2 rotates seq/MT/MTF
                                         // every N rendertiming windows (~N s each)
 int auto_windows_per_phase();
+#endif
 void set_fast(bool on);       // [P1-FAST] compact spec snapshots + per-band
                               // partitioned journal lists (default on)
 bool fast();
@@ -133,6 +135,8 @@ void spec_verify_end(DClipInfo_Node* node, const void* slp, int x, int y, int wi
 // [P1-AUTO] window rollover hook (rendertiming calls it once per report
 // window): stamps the completed window and advances the seq -> MT -> MTF
 // rotation. See set_auto.
+#ifdef EFPATCH_RENDER_TIMING
 const char* auto_window_tick();
+#endif
 
 } // namespace spritereplay

@@ -77,12 +77,6 @@ namespace {
         lstrcpyA(name, "gb-p1replay.log");
     }
 
-    std::uint64_t QpcNow() {
-        LARGE_INTEGER c;
-        QueryPerformanceCounter(&c);
-        return static_cast<std::uint64_t>(c.QuadPart);
-    }
-
     // ---------------------------------------------------------------------------
     // Config.
 
@@ -141,7 +135,9 @@ namespace {
     std::vector<Entry> g_journal;
     bool g_capturing = false;
 
-    // counters (render thread only; read by write_stats)
+    // counters (render thread only; read by write_stats) — timing telemetry,
+    // gated: without the measurement layer nothing reads these
+#ifdef EFPATCH_RENDER_TIMING
     std::uint64_t g_framesJoined = 0;
     std::uint64_t g_spritesJournaled = 0;
     std::uint64_t g_specJournaled = 0;
@@ -151,6 +147,7 @@ namespace {
     std::uint64_t g_bandSkips[bandpool::kMaxWorkers + 1] = {};
     std::uint64_t g_bandCycles = 0;       // fork-join wall (QPC)
     std::uint64_t g_mainCycles = 0;       // main-list replay wall (QPC)
+#endif
     // [P1-FAST] per-band entry index lists (painter order; rebuilt every
     // joined frame; cleared per frame — capacity retained)
     std::vector<int> g_bandLists[bandpool::kMaxWorkers + 1];
@@ -290,7 +287,9 @@ namespace {
                 p1_paint_entry(e, y0, y1, scratch);
             }
         }
+#ifdef EFPATCH_RENDER_TIMING
         g_bandSkips[band < bandpool::kMaxWorkers + 1 ? band : bandpool::kMaxWorkers] = skipped;
+#endif
     }
 
     // ---------------------------------------------------------------------------
@@ -662,7 +661,7 @@ namespace {
         return h;
     }
 
-    void ab_diff(const Entry* entries, int count, double msPerCount) {
+    void ab_diff(const Entry* entries, int count) {
         // seed the scratch surface with the base state, then sequential-replay
         // the sprites AND spec draws (bands = 1 semantics: no skips, painter
         // order, FULL draws with raw args). Cross mode flips the impl per
@@ -767,10 +766,10 @@ namespace {
 
         // window summary (~500 ms of frames). QPC deltas are counts; the
         // threshold in counts = 500 ms * counts-per-ms = 500 / ms-per-count.
-        if (!g_ab.windowStart) g_ab.windowStart = QpcNow();
-        const std::uint64_t now = QpcNow();
-        const std::uint64_t window_counts = msPerCount > 0.0
-            ? static_cast<std::uint64_t>(500.0 / msPerCount) : 0;
+#ifdef EFPATCH_RENDER_TIMING
+        if (!g_ab.windowStart) g_ab.windowStart = qpc_now();
+        const std::uint64_t now = qpc_now();
+        const std::uint64_t window_counts = 500 * qpc_freq() / 1000;
         if (window_counts && now - g_ab.windowStart >= window_counts) {
             char line[224];
             std::snprintf(line, sizeof(line),
@@ -789,6 +788,7 @@ namespace {
             g_ab.raceFrames = 0;
             g_ab.windowStart = now;
         }
+#endif
     }
 
 } // namespace
@@ -813,6 +813,7 @@ int ab_mode() { return g_abMode; }
 void set_fast(bool on) { g_fastPath = on; }
 bool fast() { return g_fastPath; }
 
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase) {
     g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
     g_autoCount = 0;
@@ -854,6 +855,7 @@ const char* auto_window_tick() {
     }
     return stamp;
 }
+#endif   // EFPATCH_RENDER_TIMING - the A/B timing rotation compiles out
 void arm_gdi_verify(bool on) { g_gdivArmed = on; }
 bool gdi_verify_armed() { return g_gdivArmed; }
 
@@ -963,7 +965,9 @@ bool journal_sprite(const void* slp, int x, int y, int width, int height,
     e.x = x; e.y = y; e.w = width; e.h = height;
     e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
     e.view = nullptr; e.node = nullptr; e.area = nullptr;
+#ifdef EFPATCH_RENDER_TIMING
     ++g_spritesJournaled;
+#endif
     return true;   // handled — the wrapper must NOT run the vanilla draw
 }
 
@@ -999,7 +1003,9 @@ bool journal_special(DClipInfo_Node* node, const void* slp, int x, int y, int wi
     e.x = x; e.y = y; e.w = width; e.h = height;
     e.data_off = data_offset; e.outline_off = outline_offset; e.fog = fog;
     e.view = nullptr; e.node = nullptr; e.area = nullptr;
+#ifdef EFPATCH_RENDER_TIMING
     ++g_specJournaled;
+#endif
     return true;
 }
 
@@ -1028,7 +1034,9 @@ bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area) {
     e.slp = nullptr;
     e.x = e.y = e.w = e.h = e.data_off = e.outline_off = e.fog = 0;
     e.view = view; e.node = node; e.area = area;
+#ifdef EFPATCH_RENDER_TIMING
     ++g_gdiJournaled;
+#endif
     return true;
 }
 
@@ -1039,12 +1047,6 @@ bool journal_gdi(RGE_View* view, DClipInfo_Node* node, TDrawArea* area) {
 bool stage8_end() {
     if (!g_capturing) return false;
     g_capturing = false;
-    LARGE_INTEGER f;
-    static double msPerCount = 0.0;
-    if (!msPerCount) {
-        if (QueryPerformanceFrequency(&f) && f.QuadPart > 0)
-            msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
-    }
 
     const int count = static_cast<int>(g_journal.size());
     const Entry* entries = g_journal.data();
@@ -1101,12 +1103,16 @@ bool stage8_end() {
         ab_copy_rows(g_ab.base, e0->ctx);
     }
 
-    const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t t0 = qpc_now();
+#endif
     BandArgs args{ entries, count, bands, rows, use_lists,
                    use_lists ? listsPtrs : nullptr,
                    use_lists ? listsCounts : nullptr };
     bandpool::run_parallel({ &p1_band_fn, &args, args.bands });
-    const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t t1 = qpc_now();
+#endif
 
     // [A/B] banded state: the rows after the band replay (sprites + spec +
     // GDI all painted in-chain; the scratch replays the same three kinds).
@@ -1122,14 +1128,16 @@ bool stage8_end() {
     // primitives) all replay IN-CHAIN inside the band walk, so painter order
     // holds per band exactly as vanilla. RGE_View__Draw_GDI_Object /
     // TDrawArea__DrawLine are no longer invoked in MT frames.
-    const std::uint64_t t2 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t t2 = qpc_now();
 
     ++g_framesJoined;
     g_bandCycles += t1 - t0;
     g_mainCycles += t2 - t1;
+#endif
 
     if (g_abMode)
-        ab_diff(entries, count, msPerCount);
+        ab_diff(entries, count);
 
     g_journal.clear();
     return true;
@@ -1228,11 +1236,9 @@ void gdi_verify_end(DClipInfo_Node* node) {
 }
 
 int write_stats(char* out, int cap) {
+#ifdef EFPATCH_RENDER_TIMING
     if (!out || cap <= 0) return 0;
-    double msPerCount = 0.0;
-    LARGE_INTEGER f;
-    if (QueryPerformanceFrequency(&f) && f.QuadPart > 0)
-        msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
+    double msPerCount = 1000.0 / static_cast<double>(qpc_freq());
     const double bandMs = g_framesJoined
         ? static_cast<double>(g_bandCycles) * msPerCount / static_cast<double>(g_framesJoined)
         : 0.0;
@@ -1254,6 +1260,13 @@ int write_stats(char* out, int cap) {
                          static_cast<unsigned long long>(g_gdiJournaled),
                          skips,
                          bandMs, mainMs);
+#else
+    if (!out || cap <= 0) return 0;
+    return std::snprintf(out, static_cast<size_t>(cap),
+                         "P1 stage8: %s, pool %d worker(s), AB %d, fast %d\n",
+                         g_enabled ? "armed" : "off",
+                         bandpool::worker_count(), g_abMode, g_fastPath ? 1 : 0);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,10 +1289,12 @@ void initializeSpritereplay(HMODULE module) {
         g_sverArmed = _stricmp(env, "1") == 0;
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_FAST") && len > 0)
         g_fastPath = _stricmp(env, "1") == 0 || _stricmp(env, "on") == 0;
+#ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_P1_AUTO") && len > 0) {
         const int v = atoi(env);
         g_autoWindows = v >= 2 ? v : 0;
     }
+#endif
 
     char line[160];
     std::snprintf(line, sizeof(line),

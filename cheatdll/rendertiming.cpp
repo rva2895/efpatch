@@ -329,12 +329,6 @@ std::uint64_t g_mergeReturn = 0;       // stage-5 bracket anchor (Merge_n_Align 
 std::uint64_t g_s5AnchorClamps = 0;    // [P4] stale-anchor attributions clamped out
 int g_s5AnchorClampLogs = 0;
 
-std::uint64_t QpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
-
 void bucket_add(int b, std::uint64_t cycles) {
     const int slot = bandpool::this_thread_slot();
     if (slot >= 0) {
@@ -554,17 +548,17 @@ void* g_tr_screenPaint;
 // the ASM callee, so the wrapper keeps the caller's stack contract exactly.
 int __cdecl RT_Stage4Normal(void* slp, int x, int y, int width, int height,
                             int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage4Normal, QpcNow() - start);
+    bucket_add(B_Stage4Normal, qpc_now() - start);
     return result;
 }
 
 int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
                          int data_offset, int outline_offset, int fog) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-    bucket_add(B_Stage4Fog, QpcNow() - start);
+    bucket_add(B_Stage4Fog, qpc_now() - start);
     return result;
 }
 #endif // EFPATCH_RENDER_TIMING
@@ -576,18 +570,18 @@ int __cdecl RT_Stage4Fog(void* slp, int x, int y, int width, int height,
 int __cdecl RT_Stage8Sprite(void* slp, int x, int y, int width, int height,
                             int data_offset, int outline_offset, int fog) {
 #ifdef EFPATCH_RENDER_TIMING
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
 #endif
     if (spritereplay::journal_sprite(slp, x, y, width, height,
                                      data_offset, outline_offset, fog)) {
 #ifdef EFPATCH_RENDER_TIMING
-        bucket_add(B_Stage8Sprite, QpcNow() - start);
+        bucket_add(B_Stage8Sprite, qpc_now() - start);
 #endif
         return 0;
     }
     const int result = slpblit::DispatchDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
 #ifdef EFPATCH_RENDER_TIMING
-    bucket_add(B_Stage8Sprite, QpcNow() - start);
+    bucket_add(B_Stage8Sprite, qpc_now() - start);
 #endif
     return result;
 }
@@ -611,10 +605,10 @@ extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int
     static unsigned int journal_seq = 0;   // render thread only
     const bool sample = (++journal_seq & 15u) == 0u;
     if (sample) {
-        const std::uint64_t jstart = QpcNow();
+        const std::uint64_t jstart = qpc_now();
         const bool journaled = spritereplay::journal_special(node, slp, x, y, width, height,
                                                              data_offset, outline_offset, fog);
-        const std::uint64_t jcost = QpcNow() - jstart;
+        const std::uint64_t jcost = qpc_now() - jstart;
         if (journaled) {
             // 16x the sampled journal cost ≈ the unsampled calls' share; the
             // clock-read latency rides in both paths, so the avg stays honest
@@ -623,10 +617,10 @@ extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int
         }
         // sequential: the journal attempt is tiny and the dispatch is the
         // real cost — time both exactly
-        const std::uint64_t start = QpcNow();
+        const std::uint64_t start = qpc_now();
         const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height,
                                                                data_offset, outline_offset, fog);
-        bucket_add(B_Stage8Special, jcost + (QpcNow() - start));
+        bucket_add(B_Stage8Special, jcost + (qpc_now() - start));
         return result;
     }
     if (spritereplay::journal_special(node, slp, x, y, width, height,
@@ -638,12 +632,12 @@ extern "C" int __cdecl RT_Stage8SpecialImpl(DClipInfo_Node* node, void* slp, int
     // ground-truth the ring-derived replay (see spritereplay)
     const bool sver = spritereplay::spec_verify_begin(node, slp, x, y, width, height,
                                                       data_offset, outline_offset, fog);
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = slpblit::DispatchSpecialDraw_Sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
     if (sver)
         spritereplay::spec_verify_end(node, slp, x, y, width, height,
                                       data_offset, outline_offset, fog);
-    bucket_add(B_Stage8Special, QpcNow() - start);
+    bucket_add(B_Stage8Special, qpc_now() - start);
     return result;
 #else
     if (spritereplay::journal_special(node, slp, x, y, width, height,
@@ -708,9 +702,9 @@ __declspec(naked) void __cdecl RT_Stage8Special(void) {
 void __fastcall RT_ViewDraw(RGE_View* view, void*) {
     spritereplay::frame_reset();   // drop a leaked P1 capture before the frame
 #ifdef EFPATCH_RENDER_TIMING
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_ViewDraw>(g_tr_viewDraw)(view);
-    const std::uint64_t cycles = QpcNow() - start;
+    const std::uint64_t cycles = qpc_now() - start;
     bucket_add(B_FrameDraw, cycles);
     g_frameCycles += cycles;
     g_lifeFrameCycles += cycles;
@@ -726,15 +720,15 @@ void __fastcall RT_ViewDraw(RGE_View* view, void*) {
 
 #ifdef EFPATCH_RENDER_TIMING
 void __fastcall RT_ViewUpdate(RGE_View* view, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_ViewUpdate>(g_tr_viewUpdate)(view);
-    bucket_add(B_Update, QpcNow() - start);
+    bucket_add(B_Update, qpc_now() - start);
 }
 
 void __fastcall RT_DrawView(RGE_View* view, void*, unsigned __int8 mode, TDrawArea* area) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_DrawView>(g_tr_drawView)(view, mode, area);
-    bucket_add(mode == 0xA ? B_DrawViewWorld : B_DrawViewPick, QpcNow() - start);
+    bucket_add(mode == 0xA ? B_DrawViewWorld : B_DrawViewPick, qpc_now() - start);
 }
 
 // The 16-byte tagRECT travels as a raw stack block (the caller writes it with
@@ -752,80 +746,80 @@ int __fastcall RT_Vft(RGE_View* view, void*, unsigned __int8 mode,
     // clear path), and the previous frame's anchor would then attribute a
     // whole frame period into B_Stage5Region. Merge_n_Align re-stamps it.
     g_mergeReturn = 0;
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = reinterpret_cast<Fn_Vft>(g_tr_vft)(view, mode, rect);
-    bucket_add(B_Vft, QpcNow() - start);
+    bucket_add(B_Vft, qpc_now() - start);
     return result;
 }
 
 int __fastcall RT_DrawTile(RGE_View* view, void*, RGE_Tile* tile, unsigned __int8 terrain_type,
                            int x, int y, int map_col, int map_row, unsigned __int8 visible,
                            int norm_draw, int fog_draw) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = reinterpret_cast<Fn_DrawTile>(g_tr_drawTile)(
         view, tile, terrain_type, x, y, map_col, map_row, visible, norm_draw, fog_draw);
-    bucket_add(B_DrawTile, QpcNow() - start);
+    bucket_add(B_DrawTile, qpc_now() - start);
     return result;
 }
 
 void __fastcall RT_TerrainShape(RGE_View* view, void*, int x, int y, TShape* shape, int index,
                                 unsigned __int8 visible, unsigned __int8 draw_attribute,
                                 int draw_normal, int draw_fog) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_TerrainShape>(g_tr_terrainShape)(
         view, x, y, shape, index, visible, draw_attribute, draw_normal, draw_fog);
-    bucket_add(B_TerrainShape, QpcNow() - start);
+    bucket_add(B_TerrainShape, qpc_now() - start);
 }
 
 bool __fastcall RT_ShapeDraw(TShape* shape, void*, TDrawArea* area, int x, int y, int shape_num,
                              unsigned __int8* color_table) {
     const bool capture = *g_sdiCaptureInfo != 0;
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const bool result = reinterpret_cast<Fn_ShapeDraw>(g_tr_shapeDraw)(
         shape, area, x, y, shape_num, color_table);
-    bucket_add(capture ? B_ShapeDrawCapture : B_ShapeDrawBlit, QpcNow() - start);
+    bucket_add(capture ? B_ShapeDrawCapture : B_ShapeDrawBlit, qpc_now() - start);
     return result;
 }
 
 bool __fastcall RT_ShapeMirror(TShape* shape, void*, TDrawArea* area, int x, int y, int shape_num,
                                unsigned __int8* color_table) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const bool result = reinterpret_cast<Fn_ShapeDraw>(g_tr_shapeMirror)(
         shape, area, x, y, shape_num, color_table);
-    bucket_add(B_ShapeMirror, QpcNow() - start);
+    bucket_add(B_ShapeMirror, qpc_now() - start);
     return result;
 }
 
 void __fastcall RT_OLDraw(RGE_Map* map, void*, RGE_Tile* tile, TDrawArea* area, __int16 x, __int16 y,
                           DClipInfo_List* list, unsigned __int8 fog_flag) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_OLDraw>(g_tr_olDraw)(map, tile, area, x, y, list, fog_flag);
-    bucket_add(B_OLDraw, QpcNow() - start);
+    bucket_add(B_OLDraw, qpc_now() - start);
 }
 
 void __fastcall RT_CacheTile(RGE_Map* map, void*, RGE_Tile* tile) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_CacheTile>(g_tr_cacheTile)(map, tile);
-    bucket_add(B_CacheTile, QpcNow() - start);
+    bucket_add(B_CacheTile, qpc_now() - start);
 }
 
 bool __fastcall RT_NonAlphaBlend(RGE_View* view, void*, TShape* dest, int dest_index,
                                  TShape* src1, int src_index1, TShape* src2, int src_index2,
                                  int index, int blend_to_use, int side_variant) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const bool result = reinterpret_cast<Fn_BlendTiles>(g_tr_nonAlphaBlend)(
         view, dest, dest_index, src1, src_index1, src2, src_index2, index, blend_to_use, side_variant);
-    bucket_add(B_NonAlphaBlend, QpcNow() - start);
+    bucket_add(B_NonAlphaBlend, qpc_now() - start);
     return result;
 }
 
 bool __fastcall RT_AlphaBlend(RGE_View* view, void*, TShape* dest, int dest_index,
                               TShape* src1, int src_index1, TShape* src2, int src_index2,
                               int index, int blend_to_use, int side_variant) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const bool result = reinterpret_cast<Fn_BlendTiles>(g_tr_alphaBlend)(
         view, dest, dest_index, src1, src_index1, src2, src_index2, index, blend_to_use, side_variant);
-    bucket_add(B_AlphaBlend, QpcNow() - start);
+    bucket_add(B_AlphaBlend, qpc_now() - start);
     return result;
 }
 #endif // EFPATCH_RENDER_TIMING
@@ -842,7 +836,7 @@ bool __fastcall RT_AlphaBlend(RGE_View* view, void*, TShape* dest, int dest_inde
 void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest_x, int dest_y,
                                tagRECT* src_rect, unsigned __int8** span_ptrs) {
 #ifdef EFPATCH_RENDER_TIMING
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     // stage-5 bracket: everything between Merge_n_Align's return and this
     // call — the futur-vs-prior occlusion compare loops and the master-mask
     // span building — is the prime suspect for the super-linear walk
@@ -886,29 +880,29 @@ void __fastcall RT_PtrSpanCopy(TDrawArea* area, void*, TDrawArea* dest, int dest
         reinterpret_cast<Fn_PtrSpanCopy>(g_tr_ptrSpanCopy)(area, dest, dest_x, dest_y, src_rect, span_ptrs);
     }
 #ifdef EFPATCH_RENDER_TIMING
-    bucket_add(B_PtrSpanCopy, QpcNow() - start);
+    bucket_add(B_PtrSpanCopy, qpc_now() - start);
 #endif
 }
 
 #ifdef EFPATCH_RENDER_TIMING
 void __fastcall RT_UpdateRenderPtrs(RGE_View* view, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_UpdateRenderPtrs>(g_tr_updateRenderPtrs)(view);
-    bucket_add(B_UpdateRenderPtrs, QpcNow() - start);
+    bucket_add(B_UpdateRenderPtrs, qpc_now() - start);
 }
 
 void __fastcall RT_OverlayMemCopy(TDrawArea* area, void*, tagRECT* src_rect, tagRECT* dest_rect,
                                   int x_delta, int y_delta, int x_offset, int y_offset) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_OverlayMemCopy>(g_tr_overlayMemCopy)(
         area, src_rect, dest_rect, x_delta, y_delta, x_offset, y_offset);
-    bucket_add(B_OverlayMemCopy, QpcNow() - start);
+    bucket_add(B_OverlayMemCopy, qpc_now() - start);
 }
 
 void __fastcall RT_QueuedBlit(RGE_View* view, void*, int wait_if_busy) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_QueuedBlit>(g_tr_queuedBlit)(view, wait_if_busy);
-    bucket_add(B_QueuedBlit, QpcNow() - start);
+    bucket_add(B_QueuedBlit, qpc_now() - start);
 }
 
 DClipInfo_Node* __fastcall RT_AddDrawNode(DClipInfo_List* list, void*, void* shape_base,
@@ -916,11 +910,11 @@ DClipInfo_Node* __fastcall RT_AddDrawNode(DClipInfo_List* list, void*, void* sha
                                           int draw_flags, unsigned __int8* color_table,
                                           int xform_mask, int draw_level, int object_id,
                                           TShape* shape_class, int frame_num) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     DClipInfo_Node* node = reinterpret_cast<Fn_AddDrawNode>(g_tr_addDrawNode)(
         list, shape_base, shape, sort_line, x, y, draw_flags, color_table,
         xform_mask, draw_level, object_id, shape_class, frame_num);
-    bucket_add(B_AddDrawNode, QpcNow() - start);
+    bucket_add(B_AddDrawNode, qpc_now() - start);
     return node;
 }
 #endif // EFPATCH_RENDER_TIMING
@@ -929,12 +923,12 @@ DClipInfo_Node* __fastcall RT_AddDrawNode(DClipInfo_List* list, void*, void* sha
 // stage-5 bracket anchor. Stays in production builds, its timing compiles out.
 void __fastcall RT_MergeAlign(TSpan_List_Manager* mask, void*, TSpan_List_Manager* a1, TSpan_List_Manager* a2) {
 #ifdef EFPATCH_RENDER_TIMING
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
 #endif
     reinterpret_cast<Fn_MergeAlign>(g_tr_mergeAlign)(mask, a1, a2);
     g_masterMask = mask;   // the compose bounds its walk by this manager's region
 #ifdef EFPATCH_RENDER_TIMING
-    g_mergeReturn = QpcNow();
+    g_mergeReturn = qpc_now();
     bucket_add(B_MergeAlign, g_mergeReturn - start);
 #endif
 }
@@ -948,20 +942,20 @@ void __fastcall RT_MergeAlign(TSpan_List_Manager* mask, void*, TSpan_List_Manage
 void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawArea* area) {
     if (spritereplay::journal_gdi(view, node, area)) {
 #ifdef EFPATCH_RENDER_TIMING
-        const std::uint64_t jstart = QpcNow();
-        bucket_add(B_Stage8Gdi, QpcNow() - jstart);
+        const std::uint64_t jstart = qpc_now();
+        bucket_add(B_Stage8Gdi, qpc_now() - jstart);
 #endif
         return;
     }
 #ifdef EFPATCH_RENDER_TIMING
     const bool verify = spritereplay::gdi_verify_begin(node);
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
 #endif
     RGE_View__Draw_GDI_Object(view, node, area);
 #ifdef EFPATCH_RENDER_TIMING
     if (verify)
         spritereplay::gdi_verify_end(node);
-    bucket_add(B_Stage8Gdi, QpcNow() - start);
+    bucket_add(B_Stage8Gdi, qpc_now() - start);
 #endif
 }
 
@@ -972,10 +966,10 @@ void __fastcall RT_Stage8Gdi(RGE_View* view, void*, DClipInfo_Node* node, TDrawA
 // stays in production builds, its timing compiles out.
 void __fastcall RT_Stage8Unlock(TDrawArea* area, void*, const char* caller_name) {
 #ifdef EFPATCH_RENDER_TIMING
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const bool joined = spritereplay::stage8_end();
     if (joined)
-        bucket_add(B_Stage8Mt, QpcNow() - start);
+        bucket_add(B_Stage8Mt, qpc_now() - start);
 #else
     spritereplay::stage8_end();
 #endif
@@ -984,9 +978,9 @@ void __fastcall RT_Stage8Unlock(TDrawArea* area, void*, const char* caller_name)
 
 #ifdef EFPATCH_RENDER_TIMING
 int __fastcall RT_PickTile(RGE_View* view, void*, int x, int y, int* tile_x, int* tile_y) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = RGE_View__Pick_Tile(view, x, y, tile_x, tile_y);
-    bucket_add(B_PickTile, QpcNow() - start);
+    bucket_add(B_PickTile, qpc_now() - start);
     return result;
 }
 
@@ -994,18 +988,18 @@ unsigned __int8 __fastcall RT_Pick1(RGE_Main_View* view, void*, unsigned __int8 
                                     unsigned __int8 select_level, int x, int y,
                                     RGE_Pick_Info* pick_info, RGE_Static_Object* last_picked,
                                     int pick_dopples) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const unsigned __int8 result = RGE_Main_View__pick1(
         view, pick_mode, select_level, x, y, pick_info, last_picked, pick_dopples);
-    bucket_add(B_Pick1, QpcNow() - start);
+    bucket_add(B_Pick1, qpc_now() - start);
     return result;
 }
 
 int __fastcall RT_PickTouched(RGE_View* view, void*, DClipInfo_List* list, int x, int y,
                               int min_level, int max_level, int* touched_id) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = RGE_View__pick_touched_object(view, list, x, y, min_level, max_level, touched_id);
-    bucket_add(B_PickTouched, QpcNow() - start);
+    bucket_add(B_PickTouched, qpc_now() - start);
     return result;
 }
 #endif // EFPATCH_RENDER_TIMING
@@ -1013,9 +1007,9 @@ int __fastcall RT_PickTouched(RGE_View* view, void*, DClipInfo_List* list, int x
 #ifdef EFPATCH_RENDER_TIMING
 void __fastcall RT_AddShapeAlign(TSpan_List_Manager* mask, void*, unsigned __int8* shape_base,
                                  Shape_Info* shape, int x, int y, int mirror) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_AddShapeAlign>(g_tr_addShapeAlign)(mask, shape_base, shape, x, y, mirror);
-    bucket_add(B_AddShapeAlign, QpcNow() - start);
+    bucket_add(B_AddShapeAlign, qpc_now() - start);
 }
 
 // [P4-split] stage5-region mask-add call-site wrappers (see kS5AddSpanA..):
@@ -1027,41 +1021,41 @@ void __fastcall RT_AddShapeAlign(TSpan_List_Manager* mask, void*, unsigned __int
 // rect-fill loops run per line, so their ~60 ns/call QPC pair can add up on
 // tall fills; read the avg column with that in mind.
 void __fastcall RT_S5AddSpan(TSpan_List_Manager* mask, void*, int left_px, int right_px, int line) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     TSpan_List_Manager__AddSpan(mask, left_px, right_px, line);
-    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
+    bucket_add(B_Stage5MaskAdd, qpc_now() - start);
 }
 
 void __fastcall RT_S5AddShape(TSpan_List_Manager* mask, void*, unsigned __int8* shape_base,
                               Shape_Info* shape, int x, int y, int mirror) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_AddShapeAlign>(g_tr_addShapeAlign)(mask, shape_base, shape, x, y, mirror);
-    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
+    bucket_add(B_Stage5MaskAdd, qpc_now() - start);
 }
 
 void __fastcall RT_S5AddGdi(RGE_View* view, void*, DClipInfo_Node* sdi, TSpan_List_Manager* clip_mask) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     RGE_View__Add_GDI_Clip_Mask(view, sdi, clip_mask);
-    bucket_add(B_Stage5MaskAdd, QpcNow() - start);
+    bucket_add(B_Stage5MaskAdd, qpc_now() - start);
 }
 
 void __fastcall RT_AddMiniList(TSpan_List_Manager* mask, void*, VSpanMiniList* list, int x, int y) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_MiniList>(g_tr_addMiniList)(mask, list, x, y);
-    bucket_add(B_AddMiniList, QpcNow() - start);
+    bucket_add(B_AddMiniList, qpc_now() - start);
 }
 
 void __fastcall RT_SubMiniList(TSpan_List_Manager* mask, void*, VSpanMiniList* list, int x, int y) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_MiniList>(g_tr_subMiniList)(mask, list, x, y);
-    bucket_add(B_SubMiniList, QpcNow() - start);
+    bucket_add(B_SubMiniList, qpc_now() - start);
 }
 
 void __fastcall RT_Particles(RGE_Sprite_Particle_System* system, void*, RGE_Sprite_Particle* particle,
                              int x, int y, TDrawArea* area, unsigned __int8 map_vis) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_Particles>(g_tr_particles)(system, particle, x, y, area, map_vis);
-    bucket_add(B_Particles, QpcNow() - start);
+    bucket_add(B_Particles, qpc_now() - start);
 }
 
 // add_to_timing is engine-measured milliseconds (timeGetTime deltas), not
@@ -1082,58 +1076,58 @@ RGE_Static_Object* __fastcall RT_PickBestTarget(RGE_Main_View* view, void*, int 
                                                 int* attacking_in, __int16 action_type,
                                                 int ignore_task, RGE_Master_Action_Object* master_override,
                                                 RGE_Action_Object* object_override, int alt_task) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     RGE_Static_Object* result = reinterpret_cast<Fn_PickBestTarget>(g_tr_pickBestTarget)(
         view, x, y, attacking_in, action_type, ignore_task, master_override, object_override, alt_task);
-    bucket_add(B_PickBestTarget, QpcNow() - start);
+    bucket_add(B_PickBestTarget, qpc_now() - start);
     return result;
 }
 
 void __fastcall RT_UpdateDispSel(RGE_View* view, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_UpdateDispSel>(g_tr_updateDispSel)(view);
-    bucket_add(B_UpdateDispSel, QpcNow() - start);
+    bucket_add(B_UpdateDispSel, qpc_now() - start);
 }
 
 int __fastcall RT_TileMaskNum(RGE_View* view, void*, int map_col, int map_row, int map_width,
                               int map_height, unsigned int visible_mask, bool set_edges) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = reinterpret_cast<Fn_TileMaskNum>(g_tr_tileMaskNum)(
         view, map_col, map_row, map_width, map_height, visible_mask, set_edges);
-    bucket_add(B_TileMaskNum, QpcNow() - start);
+    bucket_add(B_TileMaskNum, qpc_now() - start);
     return result;
 }
 
 TShape* __fastcall RT_TileCreate(TShape* shape, void*, SLP_Template* tmpl) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     TShape* result = reinterpret_cast<Fn_TileCreate>(g_tr_tileCreate)(shape, tmpl);
-    bucket_add(B_TileCreate, QpcNow() - start);
+    bucket_add(B_TileCreate, qpc_now() - start);
     return result;
 }
 
 void __fastcall RT_ObjectOutline(RGE_Main_View* view, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     reinterpret_cast<Fn_ObjectOutline>(g_tr_objectOutline)(view);
-    bucket_add(B_ObjectOutline, QpcNow() - start);
+    bucket_add(B_ObjectOutline, qpc_now() - start);
 }
 
 unsigned __int8 __fastcall RT_PickWalk(RGE_View* view, void*, unsigned int pick_mode,
                                        unsigned __int8 select_level, int x, int y,
                                        RGE_Pick_Info* pick_info, RGE_Static_Object* last_picked) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const unsigned __int8 result = reinterpret_cast<Fn_PickWalk>(g_tr_pickWalk)(
         view, pick_mode, select_level, x, y, pick_info, last_picked);
-    bucket_add(B_PickWalk, QpcNow() - start);
+    bucket_add(B_PickWalk, qpc_now() - start);
     return result;
 }
 
 DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type, int sort_line,
                                        int x1, int y1, int x2, int y2, int x3, int y3,
                                        int x4, int y4, int draw_level, int draw_color, int object_id) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     DClipInfo_Node* node = reinterpret_cast<Fn_GdiNodes>(g_tr_gdiNodes)(
         list, gdi_type, sort_line, x1, y1, x2, y2, x3, y3, x4, y4, draw_level, draw_color, object_id);
-    bucket_add(B_GdiNodes, QpcNow() - start);
+    bucket_add(B_GdiNodes, qpc_now() - start);
     return node;
 }
 
@@ -1143,16 +1137,16 @@ DClipInfo_Node* __fastcall RT_GdiNodes(DClipInfo_List* list, void*, int gdi_type
 // hooks the report can decompose the frame period into
 // idle = paint + engine-update + residual (message pump, present, misc).
 int __fastcall RT_GameIdle(TRIBE_Game* game, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = reinterpret_cast<Fn_GameIdle>(g_tr_gameIdle)(game);
-    bucket_add(B_GameIdle, QpcNow() - start);
+    bucket_add(B_GameIdle, qpc_now() - start);
     return result;
 }
 
 int __fastcall RT_ScreenPaint(TRIBE_Screen_Game* screen, void*) {
-    const std::uint64_t start = QpcNow();
+    const std::uint64_t start = qpc_now();
     const int result = reinterpret_cast<Fn_ScreenPaint>(g_tr_screenPaint)(screen);
-    bucket_add(B_ScreenPaint, QpcNow() - start);
+    bucket_add(B_ScreenPaint, qpc_now() - start);
     return result;
 }
 #endif // EFPATCH_RENDER_TIMING
@@ -1432,10 +1426,10 @@ void Report() {
 // thread is the only writer, so this is safe mid-frame).
 void TickReport() {
     if (!g_nextReport) {
-        g_nextReport = QpcNow() + g_reportInterval;
+        g_nextReport = qpc_now() + g_reportInterval;
         return;
     }
-    if (QpcNow() < g_nextReport) return;
+    if (qpc_now() < g_nextReport) return;
     // [REPORT-IO] snapshot the PREVIOUS tick's log traffic for Report's
     // "report io" row, zero the live counters, then arm the batch: everything
     // Report() and the phase stamps below Log() is buffered and issued as ONE
@@ -1450,7 +1444,7 @@ void TickReport() {
     g_tickLogCycles = 0;
     g_tickLogMax = 0;
     g_tickLogBytes = 0;
-    const std::uint64_t tickStart = QpcNow();
+    const std::uint64_t tickStart = qpc_now();
     g_logBatchArmed = true;
     g_logBatchLen = 0;
     ++g_windows;
@@ -1506,7 +1500,7 @@ void TickReport() {
     // then book the wall the frame just paid (printed by the NEXT tick's
     // "report io" row - the wrap must span Report + stamps + flush + resets).
     LogFlush();
-    g_nextReport = QpcNow() + g_reportInterval;
+    g_nextReport = qpc_now() + g_reportInterval;
     g_frames = 0;
     g_frameCycles = 0;
     g_frameMaxCycles = 0;
@@ -1520,7 +1514,7 @@ void TickReport() {
         b.calls = 0;
         b.max_cycles = 0;
     }
-    const std::uint64_t wall = QpcNow() - tickStart;
+    const std::uint64_t wall = qpc_now() - tickStart;
     g_reportWallLast = wall;
     g_reportWallSum += wall;
     if (wall > g_reportWallMax) g_reportWallMax = wall;
@@ -1532,13 +1526,9 @@ void TickReport() {
 // Installation.
 
 bool installHooks() {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
 #ifdef EFPATCH_RENDER_TIMING
-    g_msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
-    g_reportInterval = static_cast<std::uint64_t>(f.QuadPart);   // ~1000 ms
-#else
-    (void)f;
+    g_msPerCount = 1000.0 / static_cast<double>(qpc_freq());
+    g_reportInterval = qpc_freq();   // ~1000 ms
 #endif
 
     // The single pairing table (see hooktramp.h): one row per entry hook.

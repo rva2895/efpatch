@@ -417,6 +417,7 @@ int write_stats(char* out, int cap) {
 // boundary — frame-aligned, so every window is a pure sample (the same
 // contract as spritereplay::auto_window_tick). With auto off, the stamp is
 // the current manual gate state.
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase) {
     g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
     g_autoCount = 0;
@@ -440,6 +441,7 @@ const char* auto_window_tick() {
     }
     return stamp;
 }
+#endif
 
 void initializeCompose(HMODULE module) {
     SetLogPath(module);
@@ -450,10 +452,12 @@ void initializeCompose(HMODULE module) {
         g_mtOn = !(_stricmp(env, "0") == 0 || _stricmp(env, "off") == 0);
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_VERIFY") && len > 0)
         g_verifyArmed = _stricmp(env, "1") == 0;
+#ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_COMPOSE_AUTO") && len > 0) {
         const int v = atoi(env);
         set_auto(v >= 2 ? v : 0);
     }
+#endif
 
     char line[160];
     std::snprintf(line, sizeof(line),

@@ -134,8 +134,10 @@ int write_stats(char* out, int cap);
 // stage-8 costs identical across both since P1 stays MT the whole run).
 // Overrides the manual kill switch while armed; /p1 auto must stay OFF
 // (it rotates P1 phases and would confound stage8 across compose windows).
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase);   // 0 = off; N >= 2 arms the rotation
 int auto_windows_per_phase();
 const char* auto_window_tick();         // stamp of the COMPLETED window, then flips
+#endif
 
 } // namespace compose

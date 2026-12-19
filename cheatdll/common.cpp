@@ -199,6 +199,31 @@ unsigned int get_worldtime()
         return 0;
 }
 
+// QPC counts per second, queried once and cached (QueryPerformanceFrequency
+// is a per-boot constant - the per-module independent queries across the
+// patch's modules collapsed into this single accessor). The fallback covers
+// the theoretical QPF failure; 10 MHz is the documented value on this setup.
+std::uint64_t qpc_freq()
+{
+    static std::uint64_t freq = 0;
+    if (!freq) {
+        LARGE_INTEGER f;
+        if (QueryPerformanceFrequency(&f) && f.QuadPart > 0)
+            freq = static_cast<std::uint64_t>(f.QuadPart);
+        else
+            freq = 10000000ULL;
+    }
+    return freq;
+}
+
+// Current QPC timestamp in counts (see qpc_freq).
+std::uint64_t qpc_now()
+{
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<std::uint64_t>(c.QuadPart);
+}
+
 bool __stdcall file_exists(const char* filename)
 {
     FILE* f = _wfopen(UTF8ToWide_c_str(filename), L"rb");

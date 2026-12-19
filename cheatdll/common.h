@@ -69,6 +69,14 @@ HMODULE __stdcall efpatch_LoadStringTable(LPCWSTR lpLibFileName);
 
 unsigned int get_worldtime();
 
+// QPC counts per second - queried once, cached; every module converts its
+// own QPC deltas through this instead of querying the frequency itself.
+std::uint64_t qpc_freq();
+
+// Current QPC timestamp in counts - the single QpcNow across the patch's
+// modules; pair deltas with qpc_freq() to convert to ms/us.
+std::uint64_t qpc_now();
+
 struct BYTE_ASSIGN
 {
     DWORD  addr;

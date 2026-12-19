@@ -99,16 +99,11 @@ constexpr unsigned kDrawThrottleMs = 12;
 constexpr unsigned kPollThrottleMs = 34;
 constexpr unsigned kPollTickMs = 12;
 
-// --- QPC (the worker's deadline needs a ms-per-count; initialized by
-// mousepointer_install_hooks before the worker loop starts) ---
-double g_msPerCount = 0.0;
-std::uint64_t qpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
-std::uint64_t msToCounts(double ms) {
-    return static_cast<std::uint64_t>(ms / g_msPerCount);
+// --- QPC (deadline arithmetic in integer counts; converted to milliseconds
+// only once, at the WaitForSingleObject boundary - no float math; qpc_now()
+// and the frequency are centralized in common.cpp) ---
+std::uint64_t msToCounts(std::uint64_t ms) {
+    return ms * qpc_freq() / 1000;
 }
 
 // --- the worker's next poll deadline ---
@@ -951,11 +946,6 @@ int __fastcall MP_GetDDBltError(TMousePointer* mp, void*, int theError) {
 // --- public API ---
 
 void mousepointer_install_hooks() {
-    if (!g_msPerCount) {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        g_msPerCount = 1000.0 / static_cast<double>(f.QuadPart);
-    }
     InitializeCriticalSectionAndSpinCount(&g_cursorCs, 400);
     struct HookRow {
         std::uintptr_t target;
@@ -1033,25 +1023,28 @@ DWORD mousepointer_wait_timeout() {
     if (!mp || g_dead || mp->Shutdown || !mp->active || !mp->custom_draw
         || !presentasync_present_async())
         return INFINITE;
-    const double remain_ms = (g_nextTick - qpcNow()) * g_msPerCount;
-    return remain_ms > 0 ? static_cast<DWORD>(remain_ms + 1.0) : 0;
+
+    const std::uint64_t now = qpc_now();
+    if (now >= g_nextTick) return 0;
+    const std::uint64_t remain_counts = g_nextTick - now;
+    return static_cast<DWORD>(remain_counts * 1000 / qpc_freq()) + 1;
 }
 
 void mousepointer_poll_tick() {
     // our polling: the gates + the shared bookkeeping under the cursor lock
     // (main's owned draw hook takes the same lock; writes land between)
-    if (!g_mp || g_dead) { arm_next_tick(qpcNow()); return; }
+    if (!g_mp || g_dead) { arm_next_tick(qpc_now()); return; }
     if (g_mp->Shutdown || !g_mp->active || !g_mp->custom_draw) {
-        arm_next_tick(qpcNow());
+        arm_next_tick(qpc_now());
         return;
     }
     EnterCriticalSection(&g_cursorCs);
     if (g_dead || g_mp->Shutdown || !g_mp->active || !g_mp->custom_draw) {
         LeaveCriticalSection(&g_cursorCs);
-        arm_next_tick(qpcNow());
+        arm_next_tick(qpc_now());
         return;
     }
     owned_poll_body(g_mp);
-    arm_next_tick(qpcNow());
+    arm_next_tick(qpc_now());
     LeaveCriticalSection(&g_cursorCs);
 }

@@ -90,9 +90,11 @@ bool verify_armed();
 void arm_verify(bool on);
 
 // [CM-AUTO] MT on/off rotation, one stamp per rendertiming window.
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase);   // 0 = off; N >= 2 arms the rotation
 int auto_windows_per_phase();
 const char* auto_window_tick();
+#endif
 
 // One-line status for chat /clipmask stats.
 int write_stats(char* out, int cap);

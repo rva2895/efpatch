@@ -287,13 +287,8 @@ VerifyEntry g_vEntry;
 // mix and run-length distribution that drove opt-1/opt-2 are recorded in
 // docs §7.6.1); re-add behind a diagnostic knob if profiling is ever needed
 // again — the bench harness measures timing without them.
+#ifdef EFPATCH_RENDER_TIMING
 double g_countsPerMs = 0.0;
-
-std::uint64_t QpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
 
 enum TimeSlot {
     T_ASM = 0,        // vanilla blit (AB mode's asm call + asm mode)
@@ -348,6 +343,7 @@ constexpr int kRatioRing = 4096;
 std::uint16_t g_refabRatio[kRatioRing] = {};
 std::uint32_t g_refabRatioIdx = 0;
 std::uint64_t g_refabRatioSamples = 0;
+#endif   // EFPATCH_RENDER_TIMING - the timing subsystem compiles out
 
 // --- ASM entry points (fallback path) ---
 using AsmDrawFn = int(__cdecl*)(const void*, int, int, int, int, int, int, int);
@@ -2118,19 +2114,30 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
     const int w = box.c1 - box.c0 + 1;
     const int hgt = box.r1 - box.r0 + 1;
 
-    std::uint64_t tc0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    std::uint64_t tc0 = qpc_now();
+#endif
     CopyRegion(box, c, g_before);                                   // before
-    const std::uint64_t ta0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t ta0 = qpc_now();
+#endif
     const int result = asm_fn(slp, x, y, width, height, data_offset, outline_offset, fog);
-    const std::uint64_t ta1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t ta1 = qpc_now();
+#endif
     CopyRegion(box, c, g_afterA);                                   // ASM result
     RestoreRegion(box, c, g_before);                                // rewind
-    const std::uint64_t tb0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tb0 = qpc_now();
+#endif
     ctx_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
-    const std::uint64_t tb1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tb1 = qpc_now();
+#endif
     CopyRegion(box, c, g_afterB);                                   // ctx result
     RestoreRegion(box, c, g_afterA);                                // continue with the ASM result
-    const std::uint64_t tc1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tc1 = qpc_now();
 
     g_time[T_AB_ASM].counts += ta1 - ta0; ++g_time[T_AB_ASM].calls;
     if (ta1 - ta0 > g_time[T_AB_ASM].max_counts) g_time[T_AB_ASM].max_counts = ta1 - ta0;
@@ -2139,6 +2146,7 @@ int ABDraw(AsmDrawFn asm_fn, int (*ctx_fn)(const BlitContext&, const void*, int,
     g_time[T_AB_COPIES].counts += (ta0 - tc0) + (tb0 - ta1) + (tc1 - tb1);
     ++g_time[T_AB_COPIES].calls;
     if (tc1 - tc0 > g_time[T_AB_COPIES].max_counts) g_time[T_AB_COPIES].max_counts = tc1 - tc0;
+#endif
 
     // the 99.99% clean case: one memcmp instead of the full byte walk
     if (memcmp(&g_afterA[0], &g_afterB[0], static_cast<size_t>(w) * static_cast<size_t>(hgt)) == 0)
@@ -2293,19 +2301,30 @@ int RefABDraw(int (*ref_fn)(const BlitContext&, const void*, int, int, int,
     const int w = box.c1 - box.c0 + 1;
     const int hgt = box.r1 - box.r0 + 1;
 
-    std::uint64_t tc0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    std::uint64_t tc0 = qpc_now();
+#endif
     CopyRegion(box, c, g_before);                                   // before
-    const std::uint64_t tr0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tr0 = qpc_now();
+#endif
     const int result = ref_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
-    const std::uint64_t tr1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tr1 = qpc_now();
+#endif
     CopyRegion(box, c, g_afterA);                                   // REF result
     RestoreRegion(box, c, g_before);                                // rewind
-    const std::uint64_t to0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t to0 = qpc_now();
+#endif
     opt_fn(c, slp, x, y, width, height, data_offset, outline_offset, fog);
-    const std::uint64_t to1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t to1 = qpc_now();
+#endif
     CopyRegion(box, c, g_afterB);                                   // OPT result
     RestoreRegion(box, c, g_afterA);                                // continue with REF
-    const std::uint64_t tc1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+    const std::uint64_t tc1 = qpc_now();
 
     g_time[T_REFAB_REF].counts += tr1 - tr0; ++g_time[T_REFAB_REF].calls;
     if (tr1 - tr0 > g_time[T_REFAB_REF].max_counts) g_time[T_REFAB_REF].max_counts = tr1 - tr0;
@@ -2322,6 +2341,7 @@ int RefABDraw(int (*ref_fn)(const BlitContext&, const void*, int, int, int,
     g_refabRatio[g_refabRatioIdx & (kRatioRing - 1)] = static_cast<std::uint16_t>(ratio);
     ++g_refabRatioIdx;
     ++g_refabRatioSamples;
+#endif
 
     // the clean case: one memcmp
     if (memcmp(&g_afterA[0], &g_afterB[0], static_cast<size_t>(w) * static_cast<size_t>(hgt)) == 0)
@@ -2562,15 +2582,19 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
     }
     switch (g_mode) {
     case BLIT_MODE_CTX: {
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
         BlitContext c;
         SnapshotGlobals(c);
         const int r = g_impl ? CtxDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
                              : CtxDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
-        const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t1 = qpc_now();
         TimeAcc& a = time_acc(g_impl ? T_CTXOPT : T_CTXREF);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+#endif
         return r;
     }
     case BLIT_MODE_REFAB:
@@ -2580,12 +2604,16 @@ int __cdecl DispatchDraw_Sprite(void* slp, int x, int y, int width, int height,
         return ABDraw(asmdraw_sprite, &CtxDraw_Sprite, slp, x, y, width, height,
                       data_offset, outline_offset, fog, "draw", false);
     default: {
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
         const int r = asmdraw_sprite(slp, x, y, width, height, data_offset, outline_offset, fog);
-        const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t1 = qpc_now();
         TimeAcc& a = time_acc(T_ASM);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+#endif
         return r;
     }
     }
@@ -2600,15 +2628,19 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
     }
     switch (g_mode) {
     case BLIT_MODE_CTX: {
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
         BlitContext c;
         SnapshotGlobals(c);
         const int r = g_impl ? CtxSpecialDraw_SpriteOpt(c, slp, x, y, width, height, data_offset, outline_offset, fog)
                              : CtxSpecialDraw_SpriteRef(c, slp, x, y, width, height, data_offset, outline_offset, fog);
-        const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t1 = qpc_now();
         TimeAcc& a = time_acc(g_impl ? T_CTXOPT : T_CTXREF);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+#endif
         return r;
     }
     case BLIT_MODE_REFAB:
@@ -2618,13 +2650,17 @@ int __cdecl DispatchSpecialDraw_Sprite(void* slp, int x, int y, int width, int h
         return ABDraw(asmspecial_draw_sprite, &CtxSpecialDraw_Sprite, slp, x, y, width,
                       height, data_offset, outline_offset, fog, "spec", true);
     default: {
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
         const int r = asmspecial_draw_sprite(slp, x, y, width, height, data_offset,
                                              outline_offset, fog);
-        const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t1 = qpc_now();
         TimeAcc& a = time_acc(T_ASM);
         a.counts += t1 - t0; ++a.calls;
         if (t1 - t0 > a.max_counts) a.max_counts = t1 - t0;
+#endif
         return r;
     }
     }
@@ -2645,6 +2681,7 @@ uint64_t refab_calls() { return g_refabCalls; }
 uint64_t refab_mismatches() { return g_refabMismatches; }
 
 int write_stats(char* out, int cap) {
+#ifdef EFPATCH_RENDER_TIMING
     if (!out || cap <= 0) return 0;
     // merge the pool-worker timing rows first (chat commands run on the render
     // thread between frames — every worker is parked behind the join barrier)
@@ -2699,6 +2736,10 @@ int write_stats(char* out, int cap) {
             static_cast<unsigned long long>(g_abMismatches));
     }
     return off;
+#else
+    (void)out; (void)cap;
+    return 0;
+#endif
 }
 
 void initializeSlpBlit(HMODULE module) {
@@ -2731,9 +2772,9 @@ void initializeSlpBlit(HMODULE module) {
 
     // timing base (QPC — the rendertiming.cpp source). g_countsPerMs holds
     // COUNTS per millisecond (divide QPC deltas by it to get ms).
-    LARGE_INTEGER f;
-    if (QueryPerformanceFrequency(&f) && f.QuadPart > 0)
-        g_countsPerMs = static_cast<double>(f.QuadPart) / 1000.0;
+#ifdef EFPATCH_RENDER_TIMING
+    g_countsPerMs = static_cast<double>(qpc_freq()) / 1000.0;
+#endif
 
     // collision check: refuse if another patch already redirected these calls
     // (rendertiming hooks the shape_draw/mirror ENTRIES — the internal call

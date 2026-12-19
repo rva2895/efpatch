@@ -119,12 +119,6 @@ static void cm_tail_thunk();
 
 // Render-thread QPC (rendertiming's QpcNow is inside its anonymous
 // namespace; the bracket/phase timings here use the same clock).
-inline std::uint64_t QpcNow() {
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<std::uint64_t>(c.QuadPart);
-}
-
 namespace {
 
     // -----------------------------------------------------------------------
@@ -556,7 +550,9 @@ namespace {
         DClipInfo_List* futur = view->futur_objs;
         DClipInfo_List* prior = view->prior_objs;
         if (futur && prior && futur->YLine_Size > 0) {
-            const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+            const std::uint64_t t0 = qpc_now();
+#endif
             unsigned adds = 0;
             DClipInfo_Node** const fheads = futur->Draw_Clip_Nodes;
             DClipInfo_Node** const pheads = prior->Draw_Clip_Nodes;
@@ -599,7 +595,9 @@ namespace {
                     }
                 }
             }
-            rendertiming_cm_add(rendertiming::kCmMaskAdd, QpcNow() - t0, adds);
+#ifdef EFPATCH_RENDER_TIMING
+            rendertiming_cm_add(rendertiming::kCmMaskAdd, qpc_now() - t0, adds);
+#endif
         }
     }
 
@@ -781,15 +779,19 @@ namespace {
         TSpan_List_Manager* mask = view->Master_Clip_Mask;
         DClipInfo_List* futur = view->futur_objs;
         DClipInfo_List* prior = view->prior_objs;
-        const std::uint64_t t0 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t0 = qpc_now();
+#endif
 
         // phase 1: compares + deferral (bands over futur lines)
         P1Job j1{ futur, prior, futur->YLine_Size, 0 };
         j1.bands = bandpool::worker_count() >= 2 && j1.lines >= 32
             ? bandpool::worker_count() + 1 : 1;
         bandpool::run_parallel({ &p1_band_fn, &j1, j1.bands });
-        const std::uint64_t t1 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t1 = qpc_now();
         rendertiming_cm_add(rendertiming::kCmPhase1, t1 - t0, 1);
+#endif
 
         // phase 2: expansion + sort (main thread)
         expand_all(view);
@@ -808,9 +810,11 @@ namespace {
         j3.bands = bandpool::worker_count() >= 2 && g_window_rows >= 32 && g_spanbuf.count >= 64
             ? bandpool::worker_count() + 1 : 1;
         bandpool::run_parallel({ &p3_band_fn, &j3, j3.bands });
-        const std::uint64_t t3 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t3 = qpc_now();
         rendertiming_cm_add(rendertiming::kCmApply, t3 - t1, 1);
         rendertiming_cm_add(rendertiming::kCmMaskAdd, t3 - t1, shapes + g_spanbuf.count);
+#endif
 
         // tail: GDI items through the ORIGINAL function (rare — selection
         // boxes, ghosts, rally lines; keeps the line-Bresenham transcription
@@ -822,9 +826,11 @@ namespace {
                     RGE_View__Add_GDI_Clip_Mask(view, buf.data[i].sdi, mask);
             }
         }
-        const std::uint64_t t4 = QpcNow();
+#ifdef EFPATCH_RENDER_TIMING
+        const std::uint64_t t4 = qpc_now();
         rendertiming_cm_add(rendertiming::kCmGdi, t4 - t3, gdis);
         rendertiming_cm_add(rendertiming::kCmMaskAdd, t4 - t3, gdis);
+#endif
         ++g_mtRegions;
     }
 
@@ -1123,6 +1129,7 @@ void arm_verify(bool on) {
     Log(line);
 }
 
+#ifdef EFPATCH_RENDER_TIMING
 void set_auto(int windows_per_phase) {
     g_autoWindows = windows_per_phase < 0 ? 0 : windows_per_phase;
     g_autoCount = 0;
@@ -1146,6 +1153,7 @@ const char* auto_window_tick() {
     }
     return stamp;
 }
+#endif
 
 int write_stats(char* out, int cap) {
     if (!out || cap <= 0) return 0;
@@ -1190,10 +1198,12 @@ void initializeClipmask(HMODULE module) {
         g_verifyArmed = true;
         g_verifyCount = 0;
     }
+#ifdef EFPATCH_RENDER_TIMING
     if (!getenv_s(&len, env, sizeof(env), "EFPATCH_CLIPMASK_AUTO") && len > 0) {
         const int v = atoi(env);
         set_auto(v >= 2 ? v : 0);
     }
+#endif
 
     // Byte verification at both patch points (the listing is the ground
     // truth; refuse anything else instead of corrupting an unknown build).
