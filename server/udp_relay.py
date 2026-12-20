@@ -31,6 +31,7 @@ import time
 import sys
 import os
 import errno
+import argparse
 
 CREATE_NO_WINDOW = 0x08000000      # keep wsl.exe console flashes invisible
 
@@ -140,7 +141,92 @@ def no_reset(s):
         pass
 
 
+# ---------------------------------------------------------------------------
+# Forced-loss injection (experiment lever, docs/server-relay-design.md §11):
+# deterministically drop SR_T_DATA datagrams so the engine's RESEND recovery
+# engages while the shim and efserver stay healthy. Dropping DATA only (never
+# control frames) keeps the session alive: the shim sees a clean relay stream
+# with holes, and the receiving engine's serial-gap logic (TXResendRequest ->
+# TXResendReply / SendStoredMessages, all DP-direct) fills them. The client
+# shim logs then show, per frame serial, which path delivered: inject origin=N
+# (relay) vs RESEND txrpl/txstore on the sender with no inject on the receiver
+# (DP RESEND recovery). Wire header: [u32 magic][u32 token][u8 type]...
+# ('SRGB' little-endian at 0, SR_T_DATA = 3 at byte 8, origin member id at 9).
+# ---------------------------------------------------------------------------
+SR_MAGIC = 0x53524742      # 'SRGB'
+SR_T_DATA = 3
+
+_drop_cfg = None           # argparse namespace, None = disabled
+
+
+def drop_should_drop(data, client_ep, direction, now):
+    """True if this datagram is a configured loss. Deterministic every-Kth
+    per (client, direction) counter; control frames always pass."""
+    if not _drop_cfg or not _drop_cfg.drop_every:
+        return False
+    if now - _drop_cfg.t0 < _drop_cfg.drop_after:
+        return False
+    if _drop_cfg.drop_dir not in ("both", direction):
+        return False
+    if _drop_cfg.drop_peer and client_ep[1] != _drop_cfg.drop_peer:
+        # --drop-peer N selects the local UDP port the game shim took (stable
+        # across relay restarts of a given game instance); 0 = all clients.
+        return False
+    if len(data) >= 12:
+        magic = int.from_bytes(data[0:4], "little")
+        dtype = data[8]
+        if magic == SR_MAGIC and dtype != SR_T_DATA:
+            return False                    # control frames always pass
+        if magic != SR_MAGIC:
+            return False                    # never touch foreign datagrams
+    key = (client_ep, direction)
+    n = _drop_cfg.counts.get(key, 0) + 1
+    _drop_cfg.counts[key] = n
+    if n <= _drop_cfg.drop_skip:
+        return False
+    hit = (n % _drop_cfg.drop_every) == 0
+    if hit:
+        origin = data[9] if len(data) >= 12 else "?"
+        log(f"DROP #{n} dir={direction} client={client_ep[1]} origin={origin} "
+            f"(every {_drop_cfg.drop_every})")
+    return hit
+
+
+def parse_drop_args(argv):
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--drop-every", type=int, default=0, metavar="K",
+                   help="drop every Kth game DATA datagram (0 = off, default)")
+    p.add_argument("--drop-dir", choices=("down", "up", "both"), default="down",
+                   help="down = efserver->client (receiver-side loss), "
+                        "up = client->efserver (sender-side loss)")
+    p.add_argument("--drop-after", type=float, default=20.0, metavar="S",
+                   help="arm the loss only S seconds after relay start")
+    p.add_argument("--drop-skip", type=int, default=0, metavar="N",
+                   help="start counting after N matching datagrams (skip warmup)")
+    p.add_argument("--drop-peer", type=int, default=0, metavar="PORT",
+                   help="only the shim on this local UDP port (0 = all)")
+    p.add_argument("--listen-port", type=int, default=4380, metavar="P",
+                   help="local UDP port to serve (default 4380; a second "
+                        "instance with different drop options can serve "
+                        "another port alongside the standing relay)")
+    args, _ = p.parse_known_args(argv)
+    return args
+
+
 def main():
+    global _drop_cfg
+    drop_args = parse_drop_args(sys.argv[1:])
+    if drop_args.drop_every:
+        drop_args.t0 = time.time()
+        drop_args.counts = {}
+        _drop_cfg = drop_args
+        log(f"forced-loss injection armed: every {drop_args.drop_every} DATA "
+            f"dir={drop_args.drop_dir} after {drop_args.drop_after:g}s "
+            f"skip={drop_args.drop_skip} peer={drop_args.drop_peer or 'all'}")
+    elif any(a.startswith("--drop") for a in sys.argv[1:]):
+        log("drop options present but --drop-every is 0 - loss injection off")
+    listen_port = drop_args.listen_port
+
     t = threading.Thread(target=resolver_thread, name="wsl-resolver", daemon=True)
     t.start()
 
@@ -152,14 +238,19 @@ def main():
     wsl_ip = current_wsl_ip()
 
     listen = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    listen.bind(LISTEN_ADDR)
+    try:
+        listen.bind(("127.0.0.1", listen_port))
+    except OSError as exc:
+        log(f"efserver relay: bind 127.0.0.1:{listen_port} failed ({exc}) - "
+            f"another relay instance owns the port?")
+        return
     listen.setblocking(False)
     no_reset(listen)
 
     mappings = {}          # client_ep -> uplink socket (connected to WSL:4380)
     uplink_by_fd = {}      # uplink fileno -> client_ep
     last_seen = {}         # client_ep -> monotonic time
-    log(f"efserver relay: 127.0.0.1:4380 -> {wsl_ip}:4380")
+    log(f"efserver relay: 127.0.0.1:{listen_port} -> {wsl_ip}:4380")
 
     while True:
         now = time.time()
@@ -202,10 +293,11 @@ def main():
                         uplink_by_fd[up.fileno()] = ep
                         log(f"efserver relay: new client {ep}")
                     last_seen[ep] = now
-                    try:
-                        up.send(data)
-                    except OSError:
-                        pass                            # efserver hiccup; GTD/relay retry logic handles it
+                    if not drop_should_drop(data, ep, "up", now):
+                        try:
+                            up.send(data)
+                        except OSError:
+                            pass                            # efserver hiccup; GTD/relay retry logic handles it
                 else:
                     ep = uplink_by_fd.get(sock.fileno())
                     if ep is None:
@@ -216,6 +308,8 @@ def main():
                     except (ConnectionResetError, ConnectionAbortedError):
                         continue
                     if data:
+                        if drop_should_drop(data, ep, "down", now):
+                            continue
                         try:
                             listen.sendto(data, ep)
                         except OSError:
