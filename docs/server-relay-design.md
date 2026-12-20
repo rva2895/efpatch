@@ -146,6 +146,21 @@ The turn duration is **not a constant**: it is a buffer model driven by `RGE_Com
 | `0x4383EE nop`, `0x4383FA ← 8` | `SendSpeedChange`: the `'S'` frame's buffer-count byte forced to 8 |
 | `0x4494BA ← 60` | **Sync ctor: `mChecksumTurnIncrement` 40 → 60** — OOS validation cadence ~60 turns (≈33 s at 1.8 tps; vanilla ≈22 s) |
 
+**Who originates pace changes — the host, exclusively (verified 2026-12-21):** DoCycle's turn-advance path is `MeHost`-gated for the analysis call:
+
+```
+ReloadBufferFrames();
+if (MeHost) AnalyzeGameSpeed(&NewGranularity, &NewBufferFrames, ChangeAlso=1);
+current_turn++;
+turnMissedArray[counter] = timeGetTime() - bufferFramesZeroTime;   // the JUST-COMPLETED turn's wall duration
+```
+
+`AnalyzeGameSpeed` steers toward a **250 ms target turn duration** (its tail computes `abs(measured − 250)`, tolerance 250 ms, caps 2000 ms, patched granularity floors) and, **only when the computed depth/granularity differ from current**, applies `SetFutureSpeedChange` locally and broadcasts `'S'` (`SendSpeedChange(v12, v11, 0)` — ExecTurn 0 = applied at the next reload). `SendSpeedChange` has exactly one call site — inside `AnalyzeGameSpeed`. So:
+
+- the **host** is the sole `'S'` originator; every other client only receives and applies;
+- every client nevertheless contributes **measurements** (its own per-turn durations into `turnMissedArray`, announce-carried `SetPlayerTurnSpeed` hints, `SetActualLatency` pings — H3-substituted with server RTT);
+- empirically: the forced-loss session logged **157 `'S'` stores on the host** (the adaptive loop chasing relay-induced turn misses — re-scheduling the budget ~every 2.5 s); the stage-2 session logged **zero** (grants eliminated the misses, so the host's pacer never re-scheduled). The host steers toward 250 ms, but the achieved pace in both sessions was ~550 ms/turn — the difference is the gate waiting on the delayed client's execution; the host's budget adaptation absorbs the lag instead of dropping frames.
+
 **Implications for the design:**
 
 1. **τ is live and quantized.** Turn duration comes from the buffer model (bounds after patching: granularity ≥ 17 ms, buffer frames ≥ 2, ≤ 2000 ms). Our stage-2 `turn_ms` EWMA (DATA-gap estimate) tracks this automatically — the AUTO grant is pace-adaptive by construction. The experiment's `turn ~145–414 ms` swings were this estimate chasing the buffer model through the shim's flush quantization (~100 ms) — the known τ-accuracy weakness. Upgrade path: shim-reported `turn_ms` (computed locally from `world:` turn deltas — exact, 1-turn resolution) piggybacked on the up-channel, replacing the efserver-side gap estimate.
