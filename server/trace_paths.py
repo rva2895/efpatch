@@ -7,11 +7,13 @@ for each GTD frame serial, was it delivered by the RELAY (inject origin=N
 serial=S) or by the engine's DP RESEND recovery (an rx line with no inject +
 the peer's RESEND txrpl), and did the world keep advancing through it.
 
-Event vocabulary (all prefixed "serverrelay:" in the log):
-  msg t=X len=L to=P via=SERVER|DP      H1 routing decision (sender)
+Event vocabulary (all prefixed "serverrelay:" in the log; message type is
+always written t=X(0xNN) - char first, hex companion):
+  divert t=X(0xNN) len=L serial=S       H1 divert decision (sender, with serial)
+  msg t=X len=L to=P via=SERVER|DP      H1 routing decision incl. passthrough
   RESENDER store serial=S               H4: S stored in the repair store (sender)
-  inject origin=N serial=S              RELAY-delivered S (receiver, shim pump)
-  rx type0=T len=L from=F recv=R hold=H serial=S
+  inject origin=N t=X(0xNN) serial=S    RELAY-delivered S (receiver, shim pump)
+  rx t=X(0xNN) len=L from=F recv=R hold=H serial=S
                                         engine-native delivery: hold=0 fresh
                                         (DP mesh incl. RESEND-recovered frames),
                                         hold=1 hold-ring replay (network4)
@@ -36,6 +38,9 @@ is normal and not a recovery.
 Usage:
   python trace_paths.py                # the two newest logs (sender+receiver)
   python trace_paths.py LOG [LOG ...]  # explicit logs
+
+NOTE: logs from builds before 2026-12-20 wrote the type as `type0=NN` (hex,
+no char); this tool only parses the standardized t=X(0xNN) format.
 """
 import glob
 import os
@@ -45,10 +50,10 @@ import sys
 sys.stdout.reconfigure(errors="replace")
 
 gamedir = r"C:\Games\Star Wars Galactic Battlegrounds\Game\Logs"
-LOCKSTEP_TYPES = {ord('>'), ord('D'), ord('M')}
+LOCKSTEP_TYPES = {'>', 'D', 'M'}
 
-RE_INJECT = re.compile(r"inject origin=(\d+) len=(\d+) type0=([0-9A-F]+) serial=(\d+)")
-RE_RX     = re.compile(r"rx type0=([0-9A-F]+) len=(\d+) from=([0-9A-F]+) recv=([0-9A-F]+) hold=(\d) serial=(\d+)")
+RE_INJECT = re.compile(r"inject origin=(\d+) len=(\d+) t=(.)\(0x[0-9A-F]+\) serial=(\d+)")
+RE_RX     = re.compile(r"rx t=(.)\(0x[0-9A-F]+\) len=(\d+) from=([0-9A-F]+) recv=([0-9A-F]+) hold=(\d) serial=(\d+)")
 RE_TXRPL  = re.compile(r"RESEND txreq-hit serial=(\d+) to=(\d+): (store hit|store miss)")
 RE_STORE  = re.compile(r"RESENDER store serial=(\d+)")
 RE_WORLD  = re.compile(r"world: time=(\d+) turn=(\d+) state=(-?\d+)")
@@ -83,14 +88,12 @@ def parse(path):
             body = line.split("serverrelay:", 1)[1].strip()
             m = RE_INJECT.search(body)
             if m:
-                ev["inject"].setdefault(int(m.group(4)),
-                                    [int(m.group(3), 16), ts])   # type0 is %02X
+                ev["inject"].setdefault(int(m.group(4)), [m.group(3), ts])
                 continue
             m = RE_RX.search(body)
             if m:
                 kind = "rx0" if m.group(5) == "0" else "rx1"
-                ev[kind].setdefault(int(m.group(6)),
-                                    [int(m.group(1), 16), ts])   # type0 is %02X
+                ev[kind].setdefault(int(m.group(6)), [m.group(1), ts])
                 continue
             m = RE_TXRPL.search(body)
             if m:
@@ -191,7 +194,7 @@ def report(path):
                 continue                       # the boring healthy paths
             t0 = (ev["inject"].get(s) or ev["rx0"].get(s) or ev["rx1"].get(s))
             when = t0[1] if t0 else None
-            print(f"    serial={s}: {verdict} type0={t0[0] if t0 else '?'}"
+            print(f"    serial={s}: {verdict} t={t0[0] if t0 else '?'}"
                   + (f" at {when:.1f}" if when is not None else ""))
             shown += 1
             if shown >= 24:

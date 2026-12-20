@@ -118,6 +118,15 @@ static_assert(offsetof(TCommunications_Handler, ResentToOther)        == 0x1330,
 #define SRVLOG(...)
 #endif
 
+// Message-type formatting shared by every trace: engine message types are
+// ASCII ('D', '>', 'M', ...), so all traces write t=X(0xNN) - char first,
+// hex companion always present. The hex disambiguates a non-printable's '?'
+// from the protocol's real 0x3F '?' type.
+static char sr_tchar(uint8_t t)
+{
+    return (t >= 0x20 && t < 0x7F) ? (char)t : '?';
+}
+
 // engine-wedge threshold (receive pump bails on any queued message >= 0xFA0)
 static const DWORD SR_HARD_MAX = 0x0FA0;
 
@@ -338,8 +347,16 @@ static bool sr_try_divert(const void* buf, uint32_t len)
         }
     }
 
-    SRVLOG("divert type0=%02X len=%u slot=%u q=%u",
-           (unsigned)((const uint8_t*)buf)[0], len, slot, (unsigned)g_sr_outQ.size());
+    // GTD wire header: [0]=type [1]=seq [4]=ExecuteOnTurn [8]=serial - the
+    // serial keys this divert against the peer's inject and the RESENDER
+    // store entry (H4 fires right after this in CommOut's GTD branch).
+    uint8_t type0 = 0;
+    uint32_t serial = 0;
+    if (len >= 1) type0 = ((const uint8_t*)buf)[0];
+    if (len >= 12) memcpy(&serial, (const uint8_t*)buf + 8, 4);
+    SRVLOG("divert t=%c(0x%02X) len=%u serial=%u slot=%u q=%u",
+           sr_tchar(type0), (unsigned)type0, len, (unsigned)serial,
+           slot, (unsigned)g_sr_outQ.size());
     return true;
 }
 
@@ -348,7 +365,8 @@ static void sr_note_oversize(uint8_t type, uint32_t len)
     DWORD now = timeGetTime();
     if (g_sr_lastOverLog && now - g_sr_lastOverLog < 60000) return;
     g_sr_lastOverLog = now;
-    log("serverrelay: oversized type=%c len=%u -> DP passthrough", type, len);
+    log("serverrelay: oversized t=%c(0x%02X) len=%u -> DP passthrough",
+        sr_tchar(type), (unsigned)type, len);
     sr_chat_or(&g_sr_chatPending, SR_CHAT_OVERSIZE);   // emitted by sr_pump_pre
 }
 
@@ -560,9 +578,9 @@ static void sr_pump_pre(TCommunications_Handler* h)
             // delivered by the engine's DP RESEND recovery instead.
             uint32_t serial = 0;
             if (len >= 12) memcpy(&serial, payload + 8, 4);
-            SRVLOG("inject origin=%u len=%u type0=%02X serial=%u", origin, len,
-                   len >= 1 ? (unsigned)((const uint8_t*)payload)[0] : 0,
-                   (unsigned)serial);
+            uint8_t type0 = (len >= 1) ? (uint8_t)payload[0] : 0;
+            SRVLOG("inject origin=%u len=%u t=%c(0x%02X) serial=%u", origin, len,
+                   sr_tchar(type0), (unsigned)type0, (unsigned)serial);
             if (len < 1 || len > SR_HARD_MAX) {
                 DWORD now = timeGetTime();
                 if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
@@ -680,8 +698,7 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
         via = "SERVER";
 
     SRVLOG("msg t=%c(0x%02X) len=%u to=%u via=%s%s",
-           (type >= 0x20 && type < 0x7F) ? type : '?',
-           (unsigned)type, (unsigned)len, (unsigned)to, via,
+           sr_tchar(type), (unsigned)type, (unsigned)len, (unsigned)to, via,
            why[0] ? why : "");
 
     if (via[0] == 'S') return S_OK;                    // diverted to the server
@@ -1139,8 +1156,9 @@ static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
                                    uint32_t serial, char* buf,
                                    uint32_t size, uint32_t* destmap)
 {
-    SRVLOG("RESENDER store serial=%u size=%u type0=%02X",
-           serial, size, buf ? (unsigned)((const uint8_t*)buf)[0] : 0);
+    SRVLOG("RESENDER store serial=%u size=%u t=%c(0x%02X)",
+           serial, size, sr_tchar(buf ? (uint8_t)buf[0] : 0),
+           buf ? (unsigned)(uint8_t)buf[0] : 0u);
     SR_NETWORK12(thisp, serial, buf, size, destmap);
 }
 
@@ -1193,9 +1211,9 @@ static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
         uint32_t serial = 0;
         if (size >= 12 && thisp->RGE_Guaranteed_Delivery)
             memcpy(&serial, buf + 8, 4);    // GTD wire header: [8]=serial
-        SRVLOG("rx type0=%02X len=%u from=%08X recv=%08X hold=%d serial=%u",
-               (unsigned)(uint8_t)buf[0], size, dcoFrom, dcoRecv, fromHold,
-               (unsigned)serial);
+        SRVLOG("rx t=%c(0x%02X) len=%u from=%08X recv=%08X hold=%d serial=%u",
+               sr_tchar((uint8_t)buf[0]), (unsigned)(uint8_t)buf[0], size,
+               dcoFrom, dcoRecv, fromHold, (unsigned)serial);
     }
     return ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*,
                               uint32_t, uint32_t, int))g_sr_tramp_rx)

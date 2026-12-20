@@ -10,7 +10,7 @@ sys.stdout.reconfigure(errors="replace")
 gamedir = r"C:\Games\Star Wars Galactic Battlegrounds\Game\Logs"
 logs = sorted(glob.glob(os.path.join(gamedir, "efpatch_*.log")), key=os.path.getmtime)[-2:]
 
-pat = re.compile(r"(divert type0|inject slot|send type0|msg t=|divert skip|out queue full|recv error)")
+pat = re.compile(r"(divert t=|inject origin|msg t=|via=DP|divert skip|out queue full|recv error)")
 WHYS = ("aux-type", "session-inactive", "divert-refused", "oversize", "degenerate")
 
 for path in logs:
@@ -33,7 +33,7 @@ for path in logs:
                 routes["SERVER"] += 1
             elif "via=DP" in tail:
                 routes["DP"] += 1
-            if "inject slot" in tail or (tail.rstrip().endswith(WHYS)):
+            if "inject origin" in tail or (tail.rstrip().endswith(WHYS)):
                 print(f"  {ts} {tail[:130]}")
             if first is None:
                 first = (ts, tail)

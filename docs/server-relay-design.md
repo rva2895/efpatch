@@ -117,7 +117,7 @@ Installed once at init by `setServerRelayHooks()` from `setHooksCC()`/`setHooksE
 | H5 | `setHook` | `0x0043D160` (`UpdatePlayer`, __thiscall, IDB-verified) | `__fastcall(thisp, edx, PlayerNo, Notify)` wrapper: post-call roster event -> lobby connect / re-home. |
 | H6 | `setHook` | `0x0043B9D0` (`InitializePlayers`, __thiscall) | post-call roster reset event (comm init + session close) -> arms the leave debounce. |
 | H7 | `setHook` | `0x004369E0` (`DropDeadPlayer`, __thiscall) | post-call roster removal event. |
-| R1 | `hooktramp` (10 B steal) | `0x004340D0` (`PreprocessMessages`, int __thiscall) | the per-frame delivery-path discriminator: `rx type0=%02X len=%u from=%08X recv=%08X hold=%d serial=%u` — hold=0 fresh (DP mesh incl. RESEND-recovered frames), hold=1 hold-ring replay (network4); shim injects are flagged out (their `inject ... serial=` lines name them). SRVLOG-gated. |
+| R1 | `hooktramp` (10 B steal) | `0x004340D0` (`PreprocessMessages`, int __thiscall) | the per-frame delivery-path discriminator: `rx t=D(0x44) len=%u from=%08X recv=%08X hold=%d serial=%u` — hold=0 fresh (DP mesh incl. RESEND-recovered frames), hold=1 hold-ring replay (network4); shim injects are flagged out (their `inject ... serial=` lines name them). SRVLOG-gated. |
 | R2 | `setHookCall` | `0x00435342` (the live `call TXResendReply` in PreprocessMessages' RX-`'X'` branch) | a peer's resend request answered — the stored wire copy goes back over the DP mesh (network14): `RESEND txrpl serial=%u to=%u`, always logged (fires only on real loss). The wrapper tail-calls the IDB pointer → network14's entry E9. |
 
 The R-seams are pure pass-through traces (wrapper tail-calls the trampoline/IDB pointer and returns its int — the wrapper-signature audit rule); a refusal costs only the trace lines. The vanilla `TXAcknowledgeMessage`/`TXResendRequest`/`SendStoredMessages`/`PurgeAcknowledgedStoredMessages` entries are NOT hookable (disabled or pre-hooked by network.cpp — §2.6 layer 2) and would trace dead code. New layout pins: `WaitingForAck`=0x1DD8, `Resend`=0x1DDC (the live ring base), `ResentToOther`=0x1330 (verified at .lst 0x00438DAE / 0x00438D9B / 0x004390A6). The inject trace now carries the GTD serial (`inject origin=N serial=S`) — the per-frame correlation key against the R-traces.
@@ -195,6 +195,18 @@ Question this section answers experimentally: when a relayed frame is actually l
 
 - `udp_relay.py --drop-every K [--drop-dir down|up|both] [--drop-after S] [--drop-skip N] [--drop-peer PORT]` — deterministic loss: every Kth `SR_T_DATA` datagram (control frames always pass) is blackholed, per (client, direction) counter, armed after S seconds. `down` = efserver→client (receiver-side loss, the classic case); `up` = client→efserver (sender-side loss — the frame still entered the sender's repair store, peers gap on it). Client identity = its local UDP port (logged at relay startup as `new client ('127.0.0.1', PORT)`).
 - The verbose shim build (build with the `CL` env var — `$env:CL='/DEFPATCH_SERVERRELAY_VERBOSE'` before MSBuild — so the vcxproj stays clean) provides the per-frame `inject ... serial=` / `rx ... hold=` traces; `RESEND txrpl` is always-on (fires only on real loss).
+
+Event vocabulary (all prefixed "serverrelay:"; message type is always
+`t=X(0xNN)` — char first, hex companion; the divert line carries the serial):
+- `divert t=D(0x44) len=L serial=S slot=K q=Q` — H1 diverted S to the server (sender)
+- `msg t=X len=L to=P via=SERVER|DP` — H1 routing decision incl. DP passthrough + reason
+- `RESENDER store serial=S` — H4: S entered the repair store (sender)
+- `inject origin=N t=D(0x44) serial=S` — RELAY-delivered S (receiver)
+- `rx t=X(0xNN) ... hold=H serial=S` — engine-native delivery: hold=0 fresh
+  (DP mesh incl. RESEND-recovered frames), hold=1 hold-ring replay (network4)
+- `RESEND txreq-hit serial=S to=N: store hit|store miss` — repair pull; hit =
+  copy re-sent DP-direct, miss = pull pointed past the send pointer (§8.3)
+- `world: time=T turn=U state=S` — 1 Hz world health trace
 
 **The procedure (2 instances, relayed room):**
 

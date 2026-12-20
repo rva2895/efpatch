@@ -447,8 +447,10 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         r->last_activity = now_ms();
         r->last_data = now_ms();
         if (g_verbose >= 2)
-            logf_ts("DATA slot %u -> room %s (len %u, type0 %02X)",
-                    m->slot, room_id(r), len, (unsigned)payload[0] & 0xFF);
+            logf_ts("DATA slot %u -> room %s (len %u, t %c(0x%02X))",
+                    m->slot, room_id(r), len,
+                    (payload[0] >= 32 && payload[0] < 127) ? (char)payload[0] : '?',
+                    (unsigned)payload[0] & 0xFF);
         ++g_data_relayed;
         broadcast(r, SR_T_DATA, m->slot, payload, len, m->slot);
         return;
