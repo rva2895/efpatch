@@ -60,7 +60,7 @@
 #define SR_RELOC_IMPUTE_RTT     500u     /* pessimistic imputation for missing samples */
 #define SR_GRANT_MAX            10u      /* pipeline-depth ceiling (turns ahead) */
 #define SR_TURN_MS_DEFAULT      250u     /* room turn-period estimate before DATA is seen */
-#define SR_GRANT_DROP_MS        40u      /* DATA gaps below this are intra-batch, not turns */
+#define SR_GRANT_DROP_MS        80u      /* DATA gaps below this are intra-batch, not turns */
 
 typedef struct {
     int used;
@@ -76,6 +76,8 @@ typedef struct {
     uint32_t rtt_ewma;     /* smoothed RTT (stage-2 grant input) */
     uint32_t jitter;       /* smoothed |sample - prev| (stage-2 grant input) */
     uint32_t grant;        /* last grant sent to this member (0 = none yet) */
+    uint32_t grant_cand;   /* computed grant awaiting persistence (anti-flap) */
+    uint32_t grant_cand_n; /* consecutive heartbeats computing grant_cand */
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -307,6 +309,8 @@ static void drop_member(Room* r, Member* m, const char* reason)
     m->rtt_ewma = 0;
     m->jitter = 0;
     m->grant = 0;
+    m->grant_cand = 0;
+    m->grant_cand_n = 0;
     send_slottable(r);
 }
 
@@ -443,12 +447,12 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
     m->dpid = self_dpid;
     m->addr = *from;
     m->last_seen = m->last_heartbeat = m->last_probe = now_ms();
+    m->grant = grant_for(m, r->turn_ms);   /* fresh member: floor grant (2) */
     if (created)
         r->creator_token = m->token;   /* creator == host; pregame only */
     uint8_t pl[12];
     uint32_t t = m->token;
-    uint32_t gr = grant_for(m, r->turn_ms);
-    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4); memcpy(pl + 8, &m->rtt, 4);
+    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &m->grant, 4); memcpy(pl + 8, &m->rtt, 4);
     send_to(r, m, SR_T_WELCOME, slot, pl, 12);
     send_slottable(r);
     if (g_peer_count) send_fleet(m);
@@ -490,7 +494,10 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
             uint64_t gap = nowD - r->last_data;
             if (gap >= SR_GRANT_DROP_MS && gap <= 5000u) {
                 uint32_t sample = gap > 2000u ? 2000u : (uint32_t)gap;
-                r->turn_ms = (r->turn_ms * 3u + sample) / 4u;
+                /* 1/8 EWMA: the estimate must not chase burst noise - the
+                 * first session's 1/4 rate made turn_ms swing 145..414 ms
+                 * and the grant flap 3<->4 every heartbeat */
+                r->turn_ms = (r->turn_ms * 7u + sample) / 8u;
             }
         }
         r->last_data = nowD;
@@ -644,13 +651,29 @@ static void tick(void)
             if (now - m->last_seen > SR_KEEPALIVE_TIMEOUT_MS) { drop_member(r, m, "timeout"); continue; }
             if (now - m->last_heartbeat >= SR_HEARTBEAT_MS) {
                 m->last_heartbeat = now;
-                uint32_t gr = grant_for(m, r->turn_ms);
-                if (gr != m->grant) {
+                /* anti-flap: a new depth is adopted only after two
+                 * consecutive heartbeats compute it, and even then it moves
+                 * at most one step per heartbeat (the first session showed
+                 * 79 grant changes / 3<->4 flapping from a noisy turn
+                 * estimate - the envelope must not oscillate) */
+                uint32_t c = grant_for(m, r->turn_ms);
+                if (c == m->grant) {
+                    m->grant_cand_n = 0;
+                } else if (c == m->grant_cand &&
+                           ++m->grant_cand_n >= 2) {
+                    uint32_t gr = m->grant;
+                    if (c > gr) gr = gr + 1 < c ? gr + 1 : c;
+                    else gr = gr - 1 > c ? gr - 1 : c;
                     logf_ts("grant slot %u -> %u (rtt ewma %u ms, jitter %u ms, "
                             "turn ~%u ms)",
                             m->slot, gr, m->rtt_ewma, m->jitter, r->turn_ms);
                     m->grant = gr;
+                    m->grant_cand_n = 0;
+                } else {
+                    m->grant_cand = c;
+                    m->grant_cand_n = 1;
                 }
+                uint32_t gr = m->grant ? m->grant : 2;
                 uint8_t pl[8];
                 memcpy(pl + 0, &m->rtt, 4);
                 memcpy(pl + 4, &gr, 4);
