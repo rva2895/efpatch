@@ -54,6 +54,7 @@
 #define SR_RELOCATE_DWELL_MS    30000u   /* min time between relocations of one room */
 #define SR_PROBE_STALE_MS       10000u   /* member report older than this imputes penalty */
 #define SR_RELOC_EVAL_MS        1000u
+#define SR_RELOC_INGAME_GUARD_MS 15000u  /* rooms carrying DATA are in-game: frozen */
 #define SR_RELOC_IMPUTE_RTT     500u     /* pessimistic imputation for missing samples */
 
 typedef struct {
@@ -84,6 +85,7 @@ typedef struct {
     int locked;            /* client countdown started: relocation frozen */
     uint32_t creator_token;
     uint64_t last_activity;
+    uint64_t last_data;    /* last relayed game frame: recent = in-game (frozen) */
     uint64_t last_eval;
     uint64_t last_reloc;
     Member members[SR_MAX_SLOTS + 1];   /* index 1..SR_MAX_SLOTS */
@@ -443,6 +445,7 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         if (aux != m->slot || len == 0) return;
         m->last_seen = now_ms();
         r->last_activity = now_ms();
+        r->last_data = now_ms();
         if (g_verbose >= 2)
             logf_ts("DATA slot %u -> room %s (len %u, type0 %02X)",
                     m->slot, room_id(r), len, (unsigned)payload[0] & 0xFF);
@@ -596,11 +599,14 @@ static void tick(void)
         members += room_members;
         if (room_members) rooms++;
 
-        /* relocation evaluation (unlocked rooms only, once per eval interval).
+        /* relocation evaluation: pregame rooms only - a room carrying recent
+         * DATA is in-game and frozen (the two-stage server model); the room
+         * unlocks after the guard once the DATA stops (back in the lobby).
          * RMS comparison is done on squared values (monotonic under sqrt). */
         if (room_members && g_peer_count && !r->locked &&
             now - r->last_eval >= SR_RELOC_EVAL_MS &&
-            now - r->last_reloc >= SR_RELOCATE_DWELL_MS)
+            now - r->last_reloc >= SR_RELOCATE_DWELL_MS &&
+            (!r->last_data || now - r->last_data >= SR_RELOC_INGAME_GUARD_MS))
         {
             r->last_eval = now;
             double local_sqavg = 0.0;

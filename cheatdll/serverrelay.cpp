@@ -20,8 +20,6 @@
 //   H7  hooktramp 0x004369E0 (DropDeadPlayer, post): roster removal event.
 //   H8  hooktramp 0x0043C5C0 (PackPlayersDown, post): match-start roster
 //       compaction - absorbed while the countdown lock is armed.
-//   H9  hooktramp 0x005195B0 (TribeMPSetupScreen::startGame, post): countdown
-//       begins -> room locked (LOCK datagram to the server).
 //   H10 hooktramp 0x0051B080 (TribeMPSetupScreen::showCountdown, post):
 //       the countdown display - ticks at 10/5/1, 666 = the launch cancelled;
 //
@@ -131,8 +129,6 @@ void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
 void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
 void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
 void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
-void* g_sr_tramp_sg = nullptr;            // TribeMPSetupScreen::startGame (lock)
-void* g_sr_tramp_sc = nullptr;            // showCountdown (countdown lifecycle)
 
 static SOCKET g_sr_sock = INVALID_SOCKET;
 static HANDLE g_sr_thread = NULL;
@@ -161,7 +157,6 @@ static volatile DWORD g_sr_absentSince = 0;   // 0 = present, else first-absent 
 static uint32_t g_sr_selfDPID;                // dcoID[Me]
 static uint16_t g_sr_expectedHumans;          // nonzero-dcoID count (room seat target)
 static volatile LONG g_sr_isHost;             // MeHost at last roster event
-static volatile LONG g_sr_locked;             // countdown started (startGame hook)
 static volatile LONG g_sr_inGame;             // ProgramState == 5 (published by sr_pump_post)
 static volatile LONG g_sr_relocating;         // suppress chat on relocation reconnect
 // server slot table: {memberId -> DPID}, pushed by the server (SLOTTABLE).
@@ -406,15 +401,11 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
             InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
             return;
         }
-        // room key changed underneath us: re-home under the new key - UNLESS
-        // the countdown lock is armed, in which case the change is the
-        // match-start compaction (PackPlayersDown) and the room stays put
-        // (the server-side room is keyed by the pre-compaction key; injects
-        // resolve by DPID, so the engine renumbering is absorbed)
+        // room key changed underneath us (match-start compaction, host
+        // migration): re-home under the new key
         if (memcmp(key, g_sr_roomKey, 16) != 0) {
-            if (InterlockedCompareExchange(&g_sr_locked, 0, 0)) {
-                SRVLOG("roster renumbered while locked - room key frozen");
-                return;
+            log("serverrelay: room key changed %08X -> %08X -> rejoining",
+                *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
             }
             log("serverrelay: room key changed %08X -> %08X -> rejoining",
                 *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
@@ -428,50 +419,6 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
     if (st != 0 && !g_sr_absentSince)
         g_sr_absentSince = timeGetTime();   // roster gone: arm the debounce
                                             // (fired by the pump upkeep tick)
-}
-
-// H9: TribeMPSetupScreen::startGame post-hook (__thiscall(this, countdown)) -
-// the launch countdown begins: lock the room + tell the server.
-static void __fastcall sr_sg_hook(void* thisp, void* edx, int countdown)
-{
-    ((void(__fastcall*)(void*, void*, int))g_sr_tramp_sg)(thisp, edx, countdown);
-    if (InterlockedExchange(&g_sr_locked, 1) == 0)
-        log("serverrelay: countdown started -> room locked");
-    if (InterlockedCompareExchange(&g_sr_state, 0, 0) != 0) {
-        uint32_t k32;
-        memcpy(&k32, g_sr_roomKey, 4);
-        uint8_t d[SR_HEADER_LEN + 4];
-        uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_LOCK, 0, (uint8_t*)&k32, 4);
-        if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
-                      (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
-    }
-}
-
-// H10: TribeMPSetupScreen::showCountdown post-hook (__thiscall(this, timeTillStart)).
-// The engine's countdown display: ticks at 10/5/1 while counting down, and
-// 666 = the launch cancelled (verified: both the not-all-players-ready path
-// and the failed startGame path emit 666). Fires on ALL clients (the host
-// drives it locally; joiners receive the countdown via the comm), so every
-// member tracks the countdown lifecycle: LOCK on the ticks, UNLOCK on the
-// cancel marker. cancelScreen is unrelated to the countdown and is not hooked.
-static void __fastcall sr_sc_hook(void* thisp, void* edx, int timeTillStart)
-{
-    ((void(__fastcall*)(void*, void*, int))g_sr_tramp_sc)(thisp, edx, timeTillStart);
-    bool active = (timeTillStart != 666);
-    LONG prev = InterlockedExchange(&g_sr_locked, active ? 1 : 0);
-    LONG cur = active ? 1 : 0;
-    if (cur == prev) return;                           // no transition
-    log("serverrelay: countdown %s -> room %s",
-        active ? "active" : "cancelled (666)",
-        active ? "locked" : "unlocked");
-    if (InterlockedCompareExchange(&g_sr_state, 0, 0) == 0) return;
-    uint32_t k32;
-    memcpy(&k32, g_sr_roomKey, 4);
-    uint8_t d[SR_HEADER_LEN + 4];
-    uint32_t n = sr_build(d, sizeof d, g_sr_token,
-                          active ? SR_T_LOCK : SR_T_UNLOCK, 0, (uint8_t*)&k32, 4);
-    if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
-                  (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
 }
 
 // H5: UpdatePlayer post-hook (__thiscall(this, PlayerNo, Notify))
@@ -820,7 +767,7 @@ static unsigned WINAPI sr_thread_proc(void*)
 
         // --- fleet probing + RTT reporting (only while seated and unlocked;
         //     inert in the single-server deployment: no peers to probe) ---
-        if (st == 2 && g_sr_fleetN > 0 && !InterlockedCompareExchange(&g_sr_locked, 0, 0)) {
+        if (st == 2 && g_sr_fleetN > 0) {
             int idx = g_sr_probeIdx % g_sr_fleetN;
             if (g_sr_probeSent && now - g_sr_probeSent > 1000) {
                 g_sr_probePending = 0;                 // probe timed out
@@ -1203,10 +1150,6 @@ void setServerRelayHooks()
     // doesn't), server member ids are frozen, and injects resolve by DPID
     // which the engine re-resolves after packing. Verified in-engine: pregame
     // quit triggering packing, match launched and ran (2026-12-20 09:4x).
-    g_sr_tramp_sg = hooktramp_install(0x005195B0, sr_sg_hook, 6);
-    if (!g_sr_tramp_sg) log("serverrelay: startGame trampoline refused (countdown lock off)");
-    g_sr_tramp_sc = hooktramp_install(0x0051B080, sr_sc_hook, 5);
-    if (!g_sr_tramp_sc) log("serverrelay: showCountdown trampoline refused (countdown tracking off)");
 
     // H1: repoint the 'mov eax, DPInterface' immediate at our __stdcall hook
     // (opcode A1 at 0x00439872 stays), then turn the 3-byte vtable call into
