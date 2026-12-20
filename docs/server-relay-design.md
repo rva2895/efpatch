@@ -263,6 +263,30 @@ client/direction, FIFO preserved).
 - **Defect found + fixed:** the grant flapped 3↔4 (79 changes, spike to 6) — the `turn_ms` EWMA (¼ rate, 40 ms batch filter) swung 145–414 ms under delay+burst gaps. Hardening: batch filter 80 ms, EWMA rate ⅛, grant adoption requires 2-heartbeat persistence + ±1-step-per-heartbeat rate limit. (Flapping is a latency-envelope quality issue, never a desync — stamps stay self-consistent per origin.)
 - Scheduling note for Stage 3: grant flapping interacts badly with server-assigned turns if the assignment reads the same noisy estimate — the same persistence rule applies to any Stage-3 turn-clock computation.
 
+### 6.2 Stage-2 limitation found: downlink lag still couples the field PACE (quantified)
+
+The asymmetric session exposed a pace coupling the grants do **not** remove. Same build, comparable session lengths:
+
+| session | field pace | notes |
+|---|---|---|
+| forced-loss, no delay (402 drops) | **3.26 tps (307 ms/turn)** | relay drops repaired, pace intact |
+| +300 ms on one client's downlink | **1.82 tps (549 ms/turn)** | zero drops — the *delay* itself slowed the field |
+
+**+242 ms pass-through (~79% of the injected delay) applied to BOTH clients** — the clean client's turn duration stretched by the delayed client's lag. Host `'S'` budget re-schedules: 157 in the delayed session, 0 in a no-delay session — the host's pacer (§2.7) formalized the stretched cadence into the buffer budget for everyone.
+
+**Mechanism — two couplings, only one of which Stage 2 fixes:**
+
+1. **Uplink pipeline** — *fixed by the grant*: B's commands are pre-stamped (deep announce coverage), so they never gate the field (§6.1's acted-counters + §2.8's trailing geometry).
+2. **Downlink announce handshake** — *not fixed*: the `'D'` announce is **emitted at turn entry** (CommOut 0x439633 fires at entry; the grant deepens the announce *value*, not its *timing*). B enters turn T only after receiving A's turn-T announce — delayed D — and A's advance into T+1 waits for B's post-delay announce. The handshake serializes each turn across the delayed link: field period ≥ τ + D once D exceeds the pipeline slack. The host's pacer then measures the stretched durations and re-schedules the budget (`'S'` ×157), enshrining the slow cadence for both clients.
+
+Consequences and options:
+
+- The AUTO grant (deepening only the delayed client) fixes the uplink coupling; the window (turns in flight ≈ `g_B − g_A + 1` ≈ 2) computes a serialization cap well above the observed 1.82 tps — the binding constraint is the **host budget adaptation**, not the serial window.
+- Deepening *both* grants raises the window cap but does not touch the budget adaptation — partial relief at best.
+- Suppressing the host's `'S'` re-schedules does not restore pace either: the turns still stretch (the gate waits on B regardless); the budget only records the stretch.
+- **Stage 3 is the actual fix**: the server's turn stream replaces the announce-at-entry handshake — clients simulate on arrival, so a slow client's lag becomes *its own private wall-clock offset* while the clean client's cadence follows the server stream. This is the responsiveness quantification already sketched in the Stage-3 analysis (clean player ~1 turn ≈ 250 ms; delayed player ≈ rtt + 1 turn), now with empirical evidence that Stage 2 cannot deliver it.
+- The coupling is genre-inherent: vanilla ack-lockstep couples the field pace to the slowest peer's RTT identically — Stage 2 removed the *uplink* half of the coupling; Stage 3 removes the *downlink* half.
+
 ---
 
 ## 7. Session findings
