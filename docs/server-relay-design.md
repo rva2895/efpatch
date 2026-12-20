@@ -169,6 +169,17 @@ turnMissedArray[counter] = timeGetTime() - bufferFramesZeroTime;   // the JUST-C
 4. **OOS detection cadence is ~60 turns (patched)** — a hypothetical divergence surfaces within ~33 s and hard-stops the game (`StopOnSyncFail=1`). The delivery counters + RESEND traces give faster signal. Byte-identical repair (§8.3) keeps the `'M'`/`worldrandom` stream consistent, so the detector remains sound under the relay.
 5. **The delay lever interacts with the client-side pacer** (a delayed client's `AnalyzeGameSpeed` sees high latency and may deepen its own buffer) — the stage-2 experiment showed pace parity anyway (1.82 tps both), i.e., the buffer model is gate-protected and did not diverge the pace.
 
+### 2.9 Stage-3 RESEND disposition — retire for diverted types, keep for the rest
+
+Split the repair lanes **by frame type**, enforced inside the machinery:
+
+- **Sim types (the diverted set)**: peer-DP-direct repair retired. network14's reply skips store slots whose `type0` is a sim type; network13's pull may skip them at the source. Repair for sim serials is exclusively the shim↔server lane: server replay window (downlink) + shim send-buffer with server serial-ACKs (uplink).
+- **Non-diverted GTD (aux/session)**: the legacy lane unchanged — store, pull, DP-direct reply. Load-bearing (options/kick/vote/pause integrity on non-guaranteed DP), rare, zero new work.
+
+Why the enforcement is mandatory in **3b** (server re-stamping): the serial space is shared, so network13's pull can target a *sim* serial; the sender's ring then holds the **pre-stamp proposal copy**, and a DP-direct serve of it can outrun the server's authoritative copy — first arrival executes at the proposal turn → divergence. The dedup cannot discriminate (different stamps, same serial). Type-splitting the lanes makes them disjoint by construction: sim gaps → shim↔server; aux gaps → legacy peer lane. In **3a** (hold-and-release) store copies are final, so coexistence would be safe — but the same type-split is applied from day one for uniformity.
+
+Kept state: H4 continues storing diverted frames — the ring becomes the **uplink re-send source** (server serial-NACK → shim re-sends from `Resend[serial & 0x1FFF]` or a shim-level ring; either). Retired state: network13/14's sim-type pull/reply, the `'X'`/`'Y'`/`'A'` control frames; `ExecuteIncoming`/hold ring stays as an inert safety net (reliable in-order shim delivery should keep it empty). The `'M'`/Sync OOS detector survives unchanged and remains the independent divergence alarm (now validating the shim injection path as well).
+
 ### 2.8 The −derivation — CORRECTED (2026-12-21, from the `EvaluatePlayerMessage` `'D'` case at 0x00435425)
 
 Announce at turn entry X: `A = X + inc` (CommOut 0x439633: `ExecuteOnTurn = CommandTurnIncrement + current_turn`). **The receiver's recorded ack is `A − inc_receiver` — it subtracts the RECEIVER's own grant, not a fixed 2** (`ack = ExecuteOnTurn − PlayerOptions.CommandTurnIncrement`, monotonic-clamped into `LastTurnAck[origin]`). Gate into Z: `∀ acks ≥ Z − 1`.
