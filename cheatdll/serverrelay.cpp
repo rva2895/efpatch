@@ -1124,9 +1124,11 @@ void setServerRelayHooks()
     // H8/H9/H10: match-launch boundary. PackPlayersDown = the engine's roster
     // compaction at launch (silently renumbers - covered here). startGame /
     // cancelScreen = countdown start/cancel -> LOCK/UNLOCK the room server-side.
+    // startGame's prologue is a 6-byte 'sub esp, 524h' - the trampoline needs
+    // size 6 (a 5-byte steal would split the instruction and is refused).
     g_sr_tramp_ppd = hooktramp_install(0x0043C5C0, sr_ppd_hook, 5);
     if (!g_sr_tramp_ppd) log("serverrelay: PackPlayersDown trampoline refused (compaction events off)");
-    g_sr_tramp_sg = hooktramp_install(0x005195B0, sr_sg_hook, 5);
+    g_sr_tramp_sg = hooktramp_install(0x005195B0, sr_sg_hook, 6);
     if (!g_sr_tramp_sg) log("serverrelay: startGame trampoline refused (countdown lock off)");
     g_sr_tramp_cs = hooktramp_install(0x0051ACD0, sr_cs_hook, 5);
     if (!g_sr_tramp_cs) log("serverrelay: cancelScreen trampoline refused (unlock events off)");

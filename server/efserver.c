@@ -245,15 +245,17 @@ static uint8_t free_slot(const Room* r)
 static void send_slottable(const Room* r)
 {
     uint8_t pl[1 + SR_MAX_SLOTS * 5];
+    int members = 0;
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i)
+        if (r->members[i].used) ++members;
     int n = 0;
-    pl[n++] = 0;
+    pl[n++] = (uint8_t)members;                 /* MEMBER count, not byte count */
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         if (!r->members[i].used) continue;
         pl[n++] = r->members[i].slot;
         memcpy(pl + n, &r->members[i].dpid, 4);
         n += 4;
     }
-    pl[0] = (uint8_t)(n - 1);
     broadcast(r, SR_T_SLOTTABLE, 0, pl, (uint16_t)n, 0);
 }
 

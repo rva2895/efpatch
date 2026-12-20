@@ -93,6 +93,22 @@ def main():
 
     check("distinct slots", slots[0] != slots[1] and slots == [1, 2])
 
+    # SLOTTABLE broadcast: both members must receive the 2-member table
+    got_tbl = 0
+    deadline = time.time() + 1
+    for s in socks:
+        s.settimeout(0.25)
+    while time.time() < deadline:
+        for s in socks:
+            try:
+                d, _ = s.recvfrom(2048)
+                _, t, aux, pl = parse(d)
+                if t == T_SLOTTABLE and len(pl) >= 1 and pl[0] == 2:
+                    got_tbl += 1
+            except socket.timeout:
+                pass
+    check("SLOTTABLE broadcast (2 members each)", got_tbl >= 2)
+
     # A sends a command frame; B must receive it with aux = A's member id
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
     socks[0].sendto(build(tokens[0], T_DATA, slots[0], payload), (ip, port))
