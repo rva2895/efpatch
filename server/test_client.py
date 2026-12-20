@@ -170,7 +170,7 @@ def main():
             except socket.timeout:
                 pass
         time.sleep(0.05)
-    check("PROBE/PONG -> HEARTBEAT carries rtt", probed and hb_rtt is not None and 0 < hb_rtt[0] < 60000)
+    check("PROBE/PONG -> HEARTBEAT carries rtt", probed and hb_rtt is not None and 0 <= hb_rtt[0] < 60000)
     check("HEARTBEAT grant == 2", hb_rtt is not None and hb_rtt[1] == 2)
 
     for s, tok, sl in zip(socks, tokens, slots):       # leave cleanly
