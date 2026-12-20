@@ -2,6 +2,7 @@
 #include "stdafx.h"
 
 #include "dsoundhook.h"
+#include "serverrelay.h"
 
 //TODO: investigate memory leak in DRS loading
 
@@ -736,6 +737,8 @@ void initialSetup()
     default:
         break;
     }
+
+    setServerRelayHooks();
 
 #ifndef TARGET_VOOBLY
     if (cd.widescrnEnabled)

@@ -252,3 +252,5 @@ ModelManifest.xml
 
 # FAKE - F# Make
 .fake/
+# serverrelay runtime logs
+server/udp_relay.log

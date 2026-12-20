@@ -1,0 +1,683 @@
+// serverrelay.cpp - server-relay networking layer, stage 1 (relay).
+//
+// Seams (docs/server-relay-design.md §4):
+//   H1  CommOut GTD-branch send: the 'mov eax, DPInterface' immediate at
+//       0x00439873 is repointed to sr_send_hook and the 3-byte call at
+//       0x00439884 becomes 'call eax'. sr_send_hook is __stdcall with DP
+//       Send's exact signature - divert '>'/'D'/'M' to the server, or call
+//       the real DP Send through the DPInterface vtable. The vanilla
+//       'mov esi, eax' compensation at 0x00439887 stays intact.
+//   H2  hooktramp 0x00433C00 (GetDPLAYMessages, __thiscall): __fastcall
+//       wrapper - field bracket + drain shim receive queue, then call the
+//       scratch (replays stolen prologue into the original body).
+//   H3  hooktramp 0x00447920 (SetActualLatency, __thiscall): __fastcall
+//       wrapper - substitute the Msec argument with the server-measured RTT.
+//
+// All binary patching goes through common.cpp APIs (writeDword/writeData/
+// setHook/hooktramp_install). Dormant unless EFPATCH_SERVER is set; every
+// failure path falls back to the unmodified DP route per-message.
+
+#include "stdafx.h"
+#include "serverrelay.h"
+#include "hooktramp.h"
+#include "..\server\protocol.h"
+
+#include <crtdbg.h>
+#include <deque>
+#include <process.h>
+#include <stddef.h>
+#include <ws2tcpip.h>
+#include <mstcpip.h>
+
+// ---------------------------------------------------------------------------
+// Handler layout pins (verified in .lst / network.cpp asm - docs §2.4).
+// If idb_types.h drifts from the shipped executable the build fails here
+// instead of silently corrupting comm state at runtime.
+// ---------------------------------------------------------------------------
+static_assert(offsetof(TCommunications_Handler, MaxGamePlayers)                     == 0x12DC, "handler layout drift: MaxGamePlayers");
+static_assert(offsetof(TCommunications_Handler, PlayerOptions)                      == 0x1E34, "handler layout drift: PlayerOptions");
+static_assert(offsetof(TCommunications_Handler, PlayerOptions.ProgramState)         == 0x1E3C, "PlayerOptions layout drift: ProgramState");
+static_assert(offsetof(TCommunications_Handler, PlayerOptions.dcoID)                == 0x1E48, "PlayerOptions layout drift: dcoID");
+static_assert(offsetof(TCommunications_Handler, PlayerOptions.CommandTurnIncrement) == 0x1E74, "PlayerOptions layout drift: CommandTurnIncrement");
+static_assert(sizeof(TCommunications_Handler) == 0x47D0, "handler total size drift (game allocates 0x47D0)");
+
+// handler offsets without named struct members
+static const DWORD SRH_RXPackets       = 0x10FC;   // TODO(pin): verify before use
+
+// CommOut patch sites (verified in .lst)
+static const DWORD SR_COMMOUT_EAX_IMM  = 0x00439873;  // imm32 of 'mov eax, DPInterface'
+static const DWORD SR_COMMOUT_CALL     = 0x00439884;  // 'call dword ptr [esi+68h]' (3 bytes)
+static const DWORD SR_COMMOUT_POSTCALL = 0x00439889;  // loc_439889: test esi,esi ...
+static const DWORD SR_COMMOUT_MKILLCOMM = 0x4710;     // handler offset of mKillComm
+
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
+#endif
+
+// Per-frame runtime tracing. Enable by adding EFPATCH_SERVERRELAY_VERBOSE to
+// the project preprocessor definitions (all configs as needed). At lockstep
+// rates this emits roughly 10-40 log lines per second per client while
+// in-game - debugging aid only, keep off in shipped builds.
+#ifdef EFPATCH_SERVERRELAY_VERBOSE
+#define SRVLOG(...) log("serverrelay: " __VA_ARGS__)
+#else
+#define SRVLOG(...)
+#endif
+
+// engine-wedge threshold (receive pump bails on any queued message >= 0xFA0)
+static const DWORD SR_HARD_MAX = 0x0FA0;
+
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
+#endif
+
+// DPInterface global (verified: .lst data def 0x006A376C + network.cpp
+// sub_5D3540 'mov eax, 006A376Ch' repair-send path). NOT 0x6A4484 - that is
+// dcoID (the client's own session id); dereferencing it as an interface
+// pointer caused a random-EIP crash on the first non-diverted send.
+#define SR_DPINTERFACE (*(void**)0x006A376C)
+
+typedef HRESULT (__stdcall* dp_send_t)(void* dp, DPID from, DPID to, DWORD flags,
+                                       void* buf, DWORD len);
+
+// ---------------------------------------------------------------------------
+// Global state
+// ---------------------------------------------------------------------------
+volatile LONG g_sr_state = 1;             // 1 = connecting (HELLO loop), 2 = active
+volatile LONG g_sr_rtt = 0;               // last server-reported RTT (ms); 0 = unknown
+volatile LONG g_sr_slot = 0;              // server-assigned slot (1..8)
+volatile LONG g_sr_grant = 2;             // stage-2 lever; constant per game
+volatile LONG g_sr_inject_ok = 0;         // H2 installed
+volatile LONG g_sr_quit = 0;
+
+void* g_sr_tramp_getdplay = nullptr;
+void* g_sr_tramp_sal = nullptr;
+void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
+
+static SOCKET g_sr_sock = INVALID_SOCKET;
+static HANDLE g_sr_thread = NULL;
+static HANDLE g_sr_wake = NULL;
+static sockaddr_in g_sr_srv = {};
+static bool g_sr_wsa = false;
+static uint32_t g_sr_token = 0;           // socket thread only
+static uint64_t g_sr_lastSrvMs = 0;       // socket thread: last valid datagram
+static bool g_sr_fieldWrapped = false;    // game thread only
+static DWORD g_sr_lastOverLog = 0;
+static DWORD g_sr_lastErrLog = 0;
+static DWORD g_sr_lastOverChat = 0;
+static DWORD g_sr_lastDropLog = 0;
+static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
+static bool g_sr_wasActive = false;        // socket thread: session was active before loss
+
+// chat pending bits (drained by sr_pump_pre on the game thread)
+#define SR_CHAT_JOINED       1
+#define SR_CHAT_LOST         2
+#define SR_CHAT_RECONNECTED  4
+#define SR_CHAT_OVERSIZE     8
+
+static void __cdecl sr_chat_or(volatile LONG* target, LONG bits)
+{
+    LONG oldv, newv;
+    do { oldv = *target; newv = oldv | bits; }
+    while (InterlockedCompareExchange(target, newv, oldv) != oldv);
+}
+
+static CRITICAL_SECTION g_sr_outLock;
+static CRITICAL_SECTION g_sr_inLock;
+static std::deque<std::string> g_sr_outQ; // game -> socket (full datagrams)
+static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + wire message)
+
+// Socket-pump liveness (docs/server-relay-design.md §2.4). The 03:19 and
+// 02:48 sessions both lost the relay mid-match with the out-queue climbing
+// monotonically and the socket pump never looping again - the pump stopped
+// between two iterations and its in-thread loss detector died with it. The
+// pump is now non-blocking everywhere (FIONBIO), a watchdog thread samples
+// its phase, and the game thread falls back to DP on its own when the pump
+// stops draining.
+//
+// Phase values are step-granular: the watchdog names the LAST step the pump
+// entered, and the pump SRVLOGs every datagram's enter/done trace, so a
+// wedge shows up as a trace line without its "done" partner.
+#define SR_PHASE_FLUSH    10
+#define SR_PHASE_UPKEEP   20
+#define SR_PHASE_RECV     30
+#define SR_PHASE_PROCESS  40
+#define SR_PHASE_WELCOME  41
+#define SR_PHASE_HEARTBEAT 42
+#define SR_PHASE_PROBE    43
+#define SR_PHASE_DATA     44
+#define SR_PHASE_DROPPED  45
+static volatile LONG g_sr_phase = 0;       // socket thread sets, watchdog reads
+static volatile LONG g_sr_iterStamp = 0;   // socket thread: timeGetTime at pump top
+static volatile LONG g_sr_flushSerial = 0; // socket thread: +1 per pump iteration
+static HANDLE g_sr_watchdog = NULL;
+static DWORD g_sr_sendFails = 0;           // socket thread only
+static DWORD g_sr_lastSendFailLog = 0;     // socket thread only
+static DWORD g_sr_lastWatchdogLog = 0;     // watchdog thread only
+// game thread only (sr_try_divert): out-queue stall tracking
+static DWORD g_sr_qHighSince = 0;
+static LONG g_sr_qHighSerial = -1;
+
+// ---------------------------------------------------------------------------
+// Game-thread helpers (called from the __fastcall/__stdcall hooks)
+// ---------------------------------------------------------------------------
+static bool session_active()
+{
+    return InterlockedCompareExchange(&g_sr_state, 0, 0) == 2;
+}
+
+static bool sr_try_divert(const void* buf, uint32_t len)
+{
+    if (!session_active()) return false;
+    if (!g_sr_inject_ok) return false;                                    // never divert without inject
+    if (len < 1 || len > SR_MAX_PAYLOAD) return false;
+    TCommunications_Handler* h = *comm;
+    if (!h) return false;
+    if (h->PlayerOptions.ProgramState != 5) return false;                 // in-game only
+
+    uint32_t token = (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0);
+    if (!token) return false;
+    uint8_t slot = (uint8_t)InterlockedCompareExchange(&g_sr_slot, 0, 0);
+    if (!slot) return false;
+
+    std::string dg((size_t)SR_HEADER_LEN + len, '\0');
+    sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token, SR_T_DATA, slot, (const uint8_t*)buf, (uint16_t)len);
+
+    EnterCriticalSection(&g_sr_outLock);
+    if (g_sr_outQ.size() < 1024)
+        g_sr_outQ.push_back(dg);
+    else
+        log("serverrelay: out queue full, frame dropped");
+    LeaveCriticalSection(&g_sr_outLock);
+    SetEvent(g_sr_wake);
+
+    // Game-thread stall detector: the socket pump normally swaps this queue
+    // every iteration (~100 ms). If the queue keeps growing while the pump's
+    // flush serial is frozen, the pump is wedged - its own 5 s loss detector
+    // died with it, so the game thread must un-wedge gameplay itself: drop
+    // to CONNECTING (divert deactivates -> DP passthrough) immediately.
+    {
+        LONG q = (LONG)g_sr_outQ.size();
+        LONG fs = InterlockedCompareExchange(&g_sr_flushSerial, 0, 0);
+        DWORD nowQ = timeGetTime();
+        if (q > 8) {
+            if (g_sr_qHighSince == 0 || g_sr_qHighSerial != fs) {
+                g_sr_qHighSince = nowQ;          // pump advanced: restart the window
+                g_sr_qHighSerial = fs;
+            } else if (nowQ - g_sr_qHighSince > 2000) {
+                if (InterlockedCompareExchange(&g_sr_state, 0, 0) == 2) {
+                    InterlockedExchange(&g_sr_state, 1);
+                    sr_chat_or(&g_sr_chatPending, SR_CHAT_LOST);
+                    log("serverrelay: out queue stalled (q=%u, pump frozen %u ms) -> DP fallback",
+                        (unsigned)q, nowQ - g_sr_qHighSince);
+                }
+                g_sr_qHighSince = 0;
+            }
+        } else {
+            g_sr_qHighSince = 0;
+        }
+    }
+
+    SRVLOG("divert type0=%02X len=%u slot=%u q=%u",
+           (unsigned)((const uint8_t*)buf)[0], len, slot, (unsigned)g_sr_outQ.size());
+    return true;
+}
+
+static void sr_note_oversize(uint8_t type, uint32_t len)
+{
+    DWORD now = timeGetTime();
+    if (g_sr_lastOverLog && now - g_sr_lastOverLog < 60000) return;
+    g_sr_lastOverLog = now;
+    log("serverrelay: oversized type=%c len=%u -> DP passthrough", type, len);
+    sr_chat_or(&g_sr_chatPending, SR_CHAT_OVERSIZE);   // emitted by sr_pump_pre
+}
+
+// ---------------------------------------------------------------------------
+// H2 pump (pre: field bracket + drain; post: field restore).
+// The bracket is a no-op while grant == 2 (i.e. throughout stage 1).
+// ---------------------------------------------------------------------------
+static void sr_pump_pre(TCommunications_Handler* h)
+{
+    LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
+    if (grant != 2 && h) {
+        BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
+        if (*f != 2) *f = 2;
+    }
+
+    // drain chat notifications (game thread: safe to touch the chat UI here)
+    LONG pending = InterlockedExchange(&g_sr_chatPending, 0);
+    if (pending & SR_CHAT_JOINED)
+        chat("serverrelay: commands relayed via server (slot %u)", (uint32_t)InterlockedCompareExchange(&g_sr_slot, 0, 0));
+    if (pending & SR_CHAT_LOST)
+        chat("serverrelay: server lost - playing via direct play");
+    if (pending & SR_CHAT_RECONNECTED)
+        chat("serverrelay: reconnected to server");
+    if (pending & SR_CHAT_OVERSIZE)
+        chat("serverrelay: oversized command sent via direct play");
+
+    if (!h) return;
+    if (!session_active()) return;
+    WORD maxPlayers = h->MaxGamePlayers;
+
+    EnterCriticalSection(&g_sr_inLock);
+    while (!g_sr_inQ.empty()) {
+        std::string frame;
+        frame.swap(g_sr_inQ.front());
+        g_sr_inQ.pop_front();
+        LeaveCriticalSection(&g_sr_inLock);
+
+        do {
+            if (frame.size() < 2) break;
+            uint8_t slot = (uint8_t)frame[0];
+            uint32_t len = (uint32_t)frame.size() - 1;
+            const char* payload = frame.data() + 1;
+            SRVLOG("inject slot=%u len=%u type0=%02X", slot, len,
+                   len >= 1 ? (unsigned)((const uint8_t*)payload)[0] : 0);
+            if (slot < 1 || slot > maxPlayers || len < 1 || len > SR_HARD_MAX) {
+                DWORD now = timeGetTime();
+                if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
+                g_sr_lastDropLog = now;
+                log("serverrelay: dropped inbound frame slot=%u len=%u", slot, len);
+                break;
+            }
+            DPID dcoFrom = h->PlayerOptions.dcoID[slot];
+            if (!dcoFrom) break;
+            TCommunications_Handler__PreprocessMessages(h, len, (char*)payload, dcoFrom, 0, 0);
+        } while (0);
+
+        EnterCriticalSection(&g_sr_inLock);
+    }
+    LeaveCriticalSection(&g_sr_inLock);   // loop-exit path: the queue-empty
+                                          // return previously leaked the CS -
+                                          // the pump then blocked forever at
+                                          // the first cross-thread DATA push
+}
+
+static void sr_pump_post(TCommunications_Handler* h)
+{
+    LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
+    if (grant != 2 && h) {
+        BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
+        *f = (BYTE)grant;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// H1: CommOut GTD-branch send hook (__stdcall, DP Send's exact signature).
+// The first argument is not the DP interface (we repointed its loader);
+// passthrough goes through the DPInterface global instead.
+// ---------------------------------------------------------------------------
+static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
+                                      DWORD flags, void* buf, DWORD len)
+{
+    // Full routing trace: every GTD-branch send is logged with its decision
+    // (SERVER = diverted to the relay, DP = left on the DirectPlay mesh).
+    uint8_t type = (buf && len >= 1) ? ((const uint8_t*)buf)[0] : 0;
+    const char* via = "DP";
+    const char* why = "";
+
+    if (!buf || len < 1)
+        why = "degenerate";
+    else if (len > SR_HARD_MAX)
+        { sr_note_oversize(type, len); why = "oversize"; }
+    else if (!session_active())
+        why = "session-inactive";
+    else if (type != '>' && type != 'D' && type != 'M')
+        why = "aux-type";
+    else if (!sr_try_divert(buf, len))
+        why = "divert-refused";
+    else
+        via = "SERVER";
+
+    SRVLOG("msg t=%c(0x%02X) len=%u to=%u via=%s%s",
+           (type >= 0x20 && type < 0x7F) ? type : '?',
+           (unsigned)type, (unsigned)len, (unsigned)to, via,
+           why[0] ? why : "");
+
+    if (via[0] == 'S') return S_OK;                    // diverted to the server
+
+    void* dp = SR_DPINTERFACE;
+    if (!dp) return E_FAIL;
+    // vtable slot 0x68/4 = the Send entry the original call used
+    dp_send_t send = (dp_send_t)((void**)(*(void***)dp))[0x68 / sizeof(void*)];
+    return send(dp, from, to, flags, buf, len);
+}
+
+// ---------------------------------------------------------------------------
+// H2: GetDPLAYMessages wrapper (__fastcall(this, void*) - identical stack
+// layout to the __thiscall original, see rendertiming.cpp).
+// ---------------------------------------------------------------------------
+static void __fastcall sr_gdm_hook(TCommunications_Handler* thisp, void* /*edx*/)
+{
+    sr_pump_pre(thisp);
+    ((void(__fastcall*)(TCommunications_Handler*, void*))g_sr_tramp_getdplay)(thisp, nullptr);
+    sr_pump_post(thisp);
+}
+
+// ---------------------------------------------------------------------------
+// H3: SetActualLatency wrapper (__fastcall(this, void*, playerNo, msec)).
+// Substitutes msec with the server-measured RTT before calling the original.
+// ---------------------------------------------------------------------------
+static void __fastcall sr_sal_hook(RGE_Communications_Speed* thisp, void* /*edx*/,
+                                   uint32_t playerNo, uint32_t msec)
+{
+    LONG rtt = InterlockedCompareExchange(&g_sr_rtt, 0, 0);
+    ((void(__fastcall*)(RGE_Communications_Speed*, void*, uint32_t, uint32_t))
+         g_sr_tramp_sal)(thisp, nullptr, playerNo, rtt ? (uint32_t)rtt : msec);
+}
+
+// ---------------------------------------------------------------------------
+// Thread creation. The Release config links /MD: CRT threads MUST come from
+// _beginthreadex so the per-thread CRT state (PTD/FLS, heap-lock ownership)
+// is established before the proc runs. The raw-CreateThread pump wedge was
+// exactly that hole: the pump ran syscalls + stdio for minutes, then hung
+// forever (WATCHDOG phase 4) at its first CRT heap allocation - the SR_T_DATA
+// inQ push at the first in-match DATA exchange.
+// ---------------------------------------------------------------------------
+static HANDLE sr_create_thread(unsigned(__stdcall* proc)(void*))
+{
+    uintptr_t h = _beginthreadex(NULL, 0, proc, NULL, 0, NULL);
+    return (HANDLE)h;
+}
+
+// ---------------------------------------------------------------------------
+// Watchdog: samples the socket pump's phase. If the pump stops iterating for
+// >3 s, name the phase it wedged in - this is the evidence the next session
+// needs to pinpoint the mechanism behind the §2.4 stall.
+// ---------------------------------------------------------------------------
+static unsigned WINAPI sr_watchdog_proc(void*)
+{
+    while (!InterlockedCompareExchange(&g_sr_quit, 0, 0)) {
+        Sleep(1000);
+        LONG stamp = InterlockedCompareExchange(&g_sr_iterStamp, 0, 0);
+        LONG ph = InterlockedCompareExchange(&g_sr_phase, 0, 0);
+        DWORD now = timeGetTime();
+        if (stamp && now - (DWORD)stamp > 3000) {
+            if (now - g_sr_lastWatchdogLog >= 5000) {
+                g_sr_lastWatchdogLog = now;
+                log("serverrelay: WATCHDOG socket pump stalled in phase %u for %u ms",
+                    (unsigned)ph, now - (DWORD)stamp);
+            }
+        } else {
+            g_sr_lastWatchdogLog = 0;
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Socket thread
+// ---------------------------------------------------------------------------
+static unsigned WINAPI sr_thread_proc(void*)
+{
+    // First CRT heap operation on this thread, deliberately up front (see
+    // sr_create_thread): if per-thread CRT state were broken this would
+    // wedge HERE at startup - phase 0 in the watchdog - instead of mid-match
+    // at the first SR_T_DATA push (phase 4).
+    std::string crtWarmup("sr-pump-startup");
+
+    log("serverrelay: pump thread start");
+    char rbuf[2048];
+    uint64_t lastHello = 0, lastKeepalive = 0;
+
+    while (!InterlockedCompareExchange(&g_sr_quit, 0, 0)) {
+        InterlockedExchange(&g_sr_iterStamp, (LONG)timeGetTime());
+        InterlockedExchange(&g_sr_phase, SR_PHASE_FLUSH);
+
+        // --- flush outgoing datagrams ---
+        EnterCriticalSection(&g_sr_outLock);
+        std::deque<std::string> out;
+        out.swap(g_sr_outQ);
+        LeaveCriticalSection(&g_sr_outLock);
+        LONG st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+        if (!out.empty())
+            SRVLOG("pump: flush n=%u state=%ld", (unsigned)out.size(), st);
+        for (auto& dg : out) {
+            if (st == 0) break;
+            if (sendto(g_sr_sock, dg.data(), (int)dg.size(), 0,
+                       (sockaddr*)&g_sr_srv, sizeof g_sr_srv) < 0) {
+                ++g_sr_sendFails;
+                DWORD nowF = timeGetTime();
+                if (nowF - g_sr_lastSendFailLog >= 10000) {
+                    log("serverrelay: sendto failed %d (%u datagrams dropped since last report)",
+                        WSAGetLastError(), g_sr_sendFails);
+                    g_sr_lastSendFailLog = nowF;
+                    g_sr_sendFails = 0;
+                }
+            }
+        }
+        InterlockedIncrement(&g_sr_flushSerial);   // game-thread stall detector
+
+        InterlockedExchange(&g_sr_phase, SR_PHASE_UPKEEP);
+        st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+        DWORD now = timeGetTime();
+
+        // --- session upkeep ---
+        if (st == 1 && now - lastHello >= 500) {           // connecting: HELLO loop
+            lastHello = now;
+            uint8_t d[SR_HEADER_LEN];
+            uint32_t n = sr_build(d, sizeof d, 0, SR_T_HELLO, 0, NULL, 0);
+            sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+        }
+        if (st != 0 && now - lastKeepalive >= 1000) {
+            lastKeepalive = now;
+            uint8_t d[SR_HEADER_LEN];
+            uint32_t n = sr_build(d, sizeof d,
+                                  (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
+                                  SR_T_KEEPALIVE, 0, NULL, 0);
+            sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+        }
+
+        // --- server-loss detection (UDP has no FIN): fall back to probing ---
+        if (st == 2 && g_sr_lastSrvMs && now - g_sr_lastSrvMs > 5000) {
+            InterlockedExchange(&g_sr_state, 1);           // connecting: DP fallback + auto-reconnect
+            sr_chat_or(&g_sr_chatPending, SR_CHAT_LOST);
+            g_sr_wasActive = false;
+            log("serverrelay: server unresponsive > 5 s -> DP fallback, reconnecting");
+            g_sr_lastSrvMs = 0;
+        }
+
+        // --- receive ---
+        InterlockedExchange(&g_sr_phase, SR_PHASE_RECV);
+        sockaddr_in from; int flen = sizeof from;
+        int r = recvfrom(g_sr_sock, rbuf, sizeof rbuf, 0, (sockaddr*)&from, &flen);
+        if (r <= 0) {
+            if (r < 0) {
+                int err = WSAGetLastError();
+                if (err != WSAEWOULDBLOCK && err != WSAETIMEDOUT && err != WSAEINTR) {
+                    DWORD now2 = timeGetTime();
+                    if (now2 - g_sr_lastErrLog >= 60000) {
+                        g_sr_lastErrLog = now2;
+                        log("serverrelay: recv error %d (continuing)", err);
+                    }
+                }
+                Sleep(50);
+            }
+            WaitForSingleObject(g_sr_wake, 20);            // wake on out-queue work
+            continue;
+        }
+        SRVLOG("pump: recv r=%d", r);
+
+        uint32_t token; uint8_t type, aux; const uint8_t* payload;
+        uint16_t plen = sr_parse((uint8_t*)rbuf, (uint32_t)r, &token, &type, &aux, &payload);
+        if (!plen && type == 0) {
+            SRVLOG("pump: recv parse rejected r=%d", r);
+            continue;
+        }
+        g_sr_lastSrvMs = timeGetTime();
+        InterlockedExchange(&g_sr_phase, SR_PHASE_PROCESS);
+        SRVLOG("pump: process type=%u aux=%u plen=%u token=%08X",
+               (unsigned)type, (unsigned)aux, (unsigned)plen, token);
+
+        switch (type) {
+        case SR_T_WELCOME: {
+            InterlockedExchange(&g_sr_phase, SR_PHASE_WELCOME);
+            SRVLOG("pump: WELCOME enter plen=%u", (unsigned)plen);
+            if (plen < 12) break;
+            uint32_t wtoken, wgrant, wrtt;
+            memcpy(&wtoken, payload, 4);
+            memcpy(&wgrant, payload + 4, 4);
+            memcpy(&wrtt, payload + 8, 4);
+            g_sr_token = wtoken;
+            InterlockedExchange(&g_sr_slot, aux);
+            InterlockedExchange(&g_sr_grant, wgrant ? wgrant : 2);
+            if (wrtt) InterlockedExchange(&g_sr_rtt, wrtt);
+            bool first = (InterlockedCompareExchange(&g_sr_state, 0, 0) != 2);
+            InterlockedExchange(&g_sr_state, 2);
+            sr_chat_or(&g_sr_chatPending, first ? SR_CHAT_JOINED : SR_CHAT_RECONNECTED);
+            g_sr_wasActive = true;
+            log("serverrelay: joined as slot %u (grant=%u, rtt=%u)", aux, wgrant, wrtt);
+            SRVLOG("pump: WELCOME done slot=%u", (unsigned)aux);
+            break;
+        }
+        case SR_T_HEARTBEAT: {
+            InterlockedExchange(&g_sr_phase, SR_PHASE_HEARTBEAT);
+            if (plen < 8) break;
+            uint32_t hrtt, hgrant;
+            memcpy(&hrtt, payload, 4);
+            memcpy(&hgrant, payload + 4, 4);
+            if (hrtt) InterlockedExchange(&g_sr_rtt, hrtt);
+            if (hgrant) InterlockedExchange(&g_sr_grant, hgrant);
+            SRVLOG("pump: HEARTBEAT rtt=%u grant=%u", hrtt, hgrant);
+            break;
+        }
+        case SR_T_PROBE: {
+            InterlockedExchange(&g_sr_phase, SR_PHASE_PROBE);
+            SRVLOG("pump: PROBE enter");
+            if (plen < 4) break;
+            uint32_t n = sr_build((uint8_t*)rbuf, sizeof rbuf,
+                                  (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
+                                  SR_T_PONG, 0, payload, 4);
+            if (n) sendto(g_sr_sock, (const char*)rbuf, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+            SRVLOG("pump: PROBE pong sent n=%u", n);
+            break;
+        }
+        case SR_T_DATA: {
+            InterlockedExchange(&g_sr_phase, SR_PHASE_DATA);
+            SRVLOG("pump: DATA enter slot=%u plen=%u", (unsigned)aux, (unsigned)plen);
+            if (!session_active() || !g_sr_inject_ok) {
+                SRVLOG("pump: DATA skip (state/inject gate)");
+                break;
+            }
+            std::string frame;
+            frame.reserve(1 + plen);
+            frame.push_back((char)aux);                    // origin slot
+            frame.append((const char*)payload, plen);
+            SRVLOG("pump: DATA frame built len=%u", (unsigned)frame.size());
+            EnterCriticalSection(&g_sr_inLock);
+            SRVLOG("pump: DATA locked");
+            if (g_sr_inQ.size() < 1024) g_sr_inQ.push_back(frame);
+            else log("serverrelay: in queue full, frame dropped");
+            LeaveCriticalSection(&g_sr_inLock);
+            SRVLOG("pump: DATA pushed");
+            break;
+        }
+        case SR_T_DROPPED:
+            InterlockedExchange(&g_sr_phase, SR_PHASE_DROPPED);
+            log("serverrelay: slot %u dropped by server", aux);
+            break;
+        default:
+            SRVLOG("pump: unhandled type=%u", (unsigned)type);
+            break;
+        }
+        SRVLOG("pump: process done type=%u", (unsigned)type);
+    }
+    log("serverrelay: pump thread exit");
+    return 0;
+}
+
+DWORD sr_send_hook_addr = (DWORD)&sr_send_hook;
+
+// ---------------------------------------------------------------------------
+// RESENDER store hook (StoreForResend, __thiscall: ecx = handler,
+// stack: serial, buf, size, destmap). Logs every frame stored for repair.
+// ---------------------------------------------------------------------------
+static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* /*edx*/,
+                                   uint32_t serial, const void* buf,
+                                   uint32_t size, const void* destmap)
+{
+    SRVLOG("RESENDER store serial=%u size=%u type0=%02X",
+           serial, size, buf ? (unsigned)((const uint8_t*)buf)[0] : 0);
+    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, const void*,
+                        uint32_t, const void*))g_sr_tramp_sfr)(
+        thisp, nullptr, serial, buf, size, destmap);
+}
+
+// ---------------------------------------------------------------------------
+// Installation
+// ---------------------------------------------------------------------------
+void setServerRelayHooks()
+{
+    // TEMPORARY dev configuration: hardcoded relay endpoint (docs §10 moves
+    // this to config/registry once the layer leaves development).
+    // 127.0.0.1:4380 is served by server/udp_relay.py on the host (Win10 +
+    // WSL2 NAT cannot forward loopback UDP; the relay forwards to efserver
+    // inside WSL2 and auto-tracks the WSL IP).
+    const char* host = "127.0.0.1";
+    const int port = 4380;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { log("serverrelay: WSAStartup failed"); return; }
+
+    g_sr_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (g_sr_sock == INVALID_SOCKET) { log("serverrelay: socket failed (%d)", WSAGetLastError()); return; }
+
+    DWORD rcvTO = 50;                                  // ms; pump keeps servicing the out queue
+    setsockopt(g_sr_sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcvTO, sizeof rcvTO);
+
+    // The pump must never block inside a WinSock call: make the socket
+    // non-blocking so a stalled peer/relay can wedge recvfrom/sendto into
+    // returning WSAEWOULDBLOCK instead of hanging the pump forever (the
+    // §2.4 stall leaves the out queue growing and the loss detector dead).
+    {
+        u_long nonBlocking = 1;
+        ioctlsocket(g_sr_sock, FIONBIO, &nonBlocking);
+    }
+
+    // Windows surfaces stale ICMP port-unreachable as WSAECONNRESET on the
+    // next recvfrom, which would wedge the pump in 50 ms sleeps. Disable that
+    // reporting entirely (docs: the shim's own state machine handles loss).
+    {
+        DWORD disable = 0, unused = 0;
+        WSAIoctl(g_sr_sock, SIO_UDP_CONNRESET, &disable, sizeof disable,
+                 NULL, 0, &unused, NULL, NULL);
+    }
+
+    memset(&g_sr_srv, 0, sizeof g_sr_srv);
+    g_sr_srv.sin_family = AF_INET;
+    g_sr_srv.sin_port = htons((u_short)port);
+    g_sr_srv.sin_addr.s_addr = inet_addr(host);
+    if (g_sr_srv.sin_addr.s_addr == INADDR_NONE && _stricmp(host, "255.255.255.255") != 0) {
+        hostent* he = gethostbyname(host);
+        if (!he || !he->h_addr_list[0]) { log("serverrelay: cannot resolve '%s'", host); return; }
+        memcpy(&g_sr_srv.sin_addr, he->h_addr_list[0], 4);
+    }
+
+    InitializeCriticalSection(&g_sr_outLock);
+    InitializeCriticalSection(&g_sr_inLock);
+    g_sr_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
+
+    // hooktramp patches the entry itself (5-byte jmp) and returns the scratch
+    // that replays the stolen prologue. A refused prologue means that seam
+    // stays off.
+    g_sr_tramp_getdplay = hooktramp_install(0x00433C00, sr_gdm_hook, 5);
+    if (!g_sr_tramp_getdplay) { log("serverrelay: GetDPLAYMessages trampoline refused"); return; }
+    InterlockedExchange(&g_sr_inject_ok, 1);
+
+    g_sr_tramp_sal = hooktramp_install(0x00447920, sr_sal_hook, 6);
+    if (!g_sr_tramp_sal) log("serverrelay: SetActualLatency trampoline refused (RTT substitution off)");
+
+    g_sr_tramp_sfr = hooktramp_install(0x00438B00, sr_sfr_hook, 5);
+    if (!g_sr_tramp_sfr) log("serverrelay: StoreForResend trampoline refused (RESENDER logging off)");
+
+    // H1: repoint the 'mov eax, DPInterface' immediate at our __stdcall hook
+    // (opcode A1 at 0x00439872 stays), then turn the 3-byte vtable call into
+    // 'call eax; nop'. network.cpp's writeByte at 0x00439880 (flags=1) and its
+    // hooks at 0x004398A8/0x00439986 don't overlap either patch.
+    writeDword(SR_COMMOUT_EAX_IMM, (DWORD)&sr_send_hook_addr);
+    const uint8_t callEax[3] = { 0xFF, 0xD0, 0x90 };
+    writeData(SR_COMMOUT_CALL, callEax, sizeof callEax);
+
+    g_sr_thread = sr_create_thread(sr_thread_proc);
+    g_sr_watchdog = sr_create_thread(sr_watchdog_proc);
+    log("serverrelay: installed (server %s:%d; divert active in-game)", host, port);
+}
