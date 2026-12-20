@@ -22,6 +22,17 @@
 //       compaction - absorbed while the countdown lock is armed.
 //   H10 hooktramp 0x0051B080 (TribeMPSetupScreen::showCountdown, post):
 //       the countdown display - ticks at 10/5/1, 666 = the launch cancelled;
+//   R1  hooktramp 0x004340D0 (PreprocessMessages, 10-byte steal): every
+//       engine-native frame delivery - hold=0 fresh (DP mesh) vs hold=1
+//       hold-ring replay; shim injects are flagged out ('inject' lines name
+//       them). The per-frame delivery-path discriminator.
+//   R2  setHookCall 0x00435342 (the live 'call TXResendReply' in Preprocess-
+//       Messages' RX-'X' branch): a peer's resend request answered - the
+//       stored wire copy goes back over the DP mesh (network14). Always
+//       logged: fires only on real loss.
+//   (The vanilla TXAcknowledgeMessage / TXResendRequest / SendStoredMessages
+//   / PurgeAcknowledgedStoredMessages entries are disabled or pre-hooked by
+//   network.cpp's setNetworkHooks - see the R-seam block in the body.)
 //
 // All binary patching goes through common.cpp APIs (writeDword/writeData/
 // setHook/hooktramp_install). Dormant until the engine enters a DirectPlay
@@ -76,6 +87,19 @@ static_assert(offsetof(TCommunications_Handler, CommunicationsStatus) == 0x12D8,
 static_assert(offsetof(TCommunications_Handler, Pregame)              == 0x1D9C, "handler layout drift: Pregame");
 static_assert(offsetof(TCommunications_Handler, current_turn)         == 0x10C8, "handler layout drift: current_turn");
 static_assert(offsetof(TCommunications_Handler, PlayerOptions.dcoID)  == 0x1E48, "handler layout drift: dcoID");
+// RESEND machinery fields (verified in .lst: PurgeAcknowledgedStoredMessages
+// reads the Resend pointer at [edi+1DDCh] and increments WaitingForAck at
+// [edi+1DD8h] - 0x00438D9B/0x00438DAE; SendStoredMessages increments
+// ResentToOther at [esi+1330h] on the successful DP-direct re-send path -
+// 0x004390A6). NOTE: in the current build network.cpp's setNetworkHooks
+// replaces Purge/SendStoredMessages/TXResendReply with ring-buffer
+// reimplementations and disables TXAcknowledgeMessage/Purge outright, so
+// WaitingForAck stays 0 and ResentToOther never moves at runtime; Resend*
+// (0x1DDC) IS live - it is the 0x1FFF-slot ring base the reimplementations
+// index by serial&0x1FFF.
+static_assert(offsetof(TCommunications_Handler, WaitingForAck)        == 0x1DD8, "handler layout drift: WaitingForAck");
+static_assert(offsetof(TCommunications_Handler, Resend)               == 0x1DDC, "handler layout drift: Resend");
+static_assert(offsetof(TCommunications_Handler, ResentToOther)        == 0x1330, "handler layout drift: ResentToOther");
 
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
@@ -131,6 +155,11 @@ void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
 
 void* g_sr_tramp_sc = nullptr;            // showCountdown (countdown lifecycle)
 
+// R-seam trampolines: the RESEND recovery machinery (docs §2.6). The vanilla
+// TXAck/TXReq/TXStore/Purge entries are disabled or pre-hooked by network.cpp
+// (see the R-seam block) - only these two live seams exist.
+static void* g_sr_tramp_rx = nullptr;      // PreprocessMessages entry (R1)
+
 static SOCKET g_sr_sock = INVALID_SOCKET;
 static HANDLE g_sr_thread = NULL;
 static HANDLE g_sr_wake = NULL;
@@ -143,6 +172,10 @@ static DWORD g_sr_lastOverLog = 0;
 static DWORD g_sr_lastErrLog = 0;
 static DWORD g_sr_lastOverChat = 0;
 static DWORD g_sr_lastDropLog = 0;
+// R1 discriminator: true while sr_pump_pre drains the shim inject queue on
+// the game thread (the sr_rx_hook then stays silent - the inject lines
+// already name those frames). Game thread only.
+static bool s_sr_inInject = false;
 static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
 static bool g_sr_wasActive = false;        // socket thread: session was active before loss
 
@@ -504,6 +537,7 @@ static void sr_pump_pre(TCommunications_Handler* h)
     WORD maxPlayers = h->MaxGamePlayers;
 
     EnterCriticalSection(&g_sr_inLock);
+    s_sr_inInject = true;
     while (!g_sr_inQ.empty()) {
         std::string frame;
         frame.swap(g_sr_inQ.front());
@@ -515,8 +549,17 @@ static void sr_pump_pre(TCommunications_Handler* h)
             uint8_t origin = (uint8_t)frame[0];
             uint32_t len = (uint32_t)frame.size() - 1;
             const char* payload = frame.data() + 1;
-            SRVLOG("inject origin=%u len=%u type0=%02X", origin, len,
-                   len >= 1 ? (unsigned)((const uint8_t*)payload)[0] : 0);
+            // GTD wire header is 12 B: [0]=type [1]=seq [4]=ExecuteOnTurn
+            // [8]=serial. The serial is the per-frame correlation key between
+            // this RELAY-delivery trace and the RESEND machinery traces
+            // (txreq/txrpl/hold/txack): a serial present here was delivered
+            // by the relay; a serial absent here but named by txreq/hold was
+            // delivered by the engine's DP RESEND recovery instead.
+            uint32_t serial = 0;
+            if (len >= 12) memcpy(&serial, payload + 8, 4);
+            SRVLOG("inject origin=%u len=%u type0=%02X serial=%u", origin, len,
+                   len >= 1 ? (unsigned)((const uint8_t*)payload)[0] : 0,
+                   (unsigned)serial);
             if (len < 1 || len > SR_HARD_MAX) {
                 DWORD now = timeGetTime();
                 if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
@@ -567,6 +610,7 @@ static void sr_pump_pre(TCommunications_Handler* h)
 
         EnterCriticalSection(&g_sr_inLock);
     }
+    s_sr_inInject = false;
     LeaveCriticalSection(&g_sr_inLock);   // loop-exit path: the queue-empty
                                           // return previously leaked the CS -
                                           // the pump then blocked forever at
@@ -1097,6 +1141,74 @@ static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
     SR_NETWORK12(thisp, serial, buf, size, destmap);
 }
 
+// ---------------------------------------------------------------------------
+// R-seams: the RESEND recovery machinery. GROUND TRUTH CORRECTION (§2.6 of
+// the design doc): the vanilla GTD recovery functions are REPLACED at runtime
+// by network.cpp's reimplementations (setNetworkHooks) - the store and the
+// hold queue are serial&0x1FFF ring buffers (network11/12/14), ACKs are
+// disabled outright (TXAcknowledgeMessage 0x00438C10 = 'ret 8',
+// PurgeAcknowledgedStoredMessages 0x00438CE0 = 'ret', so WaitingForAck never
+// moves), the receiver's SendStoredMessages slot is network13 = a per-peer
+// timer that sends 8-byte 'X' resend REQUESTS (DP-direct via sub_5D3540,
+// 256 ms dedupe), and the RX 'X' branch calls TXResendReply -> network14,
+// which re-sends the stored wire copy DP-direct. The vanilla dup/gap tail
+// behind 0x4353D5 is dead (network3's stub ring-stores and returns; the
+// vanilla TXAck/TXResendRequest bytes at 0x4353E4..0x435408 never execute).
+// The engine-level contract survives the replacement: lost relayed frame =>
+// receiver gaps on the serial => per-peer 'X' request => sender re-sends the
+// stored copy over the DP mesh => receiver gets it natively. None of it
+// passes through CommOut, so none of it re-enters the relay (H1 is a
+// CommOut-only seam).
+//
+// Two seams make delivery paths observable per frame:
+//   R1  hooktramp 0x004340D0 (PreprocessMessages, 10-B steal: 'mov eax,
+//       [esp+0Ch]' + 'sub esp,3A4h') - every engine-native frame delivery,
+//       fresh (hold=0: DP mesh) or hold-ring replay (hold=1: network4);
+//       shim injects are flagged out (they already trace 'inject ... serial=').
+//       => inject line = RELAY-delivered; rx line = DP/RESEND-delivered.
+//   R2  setHookCall 0x00435342 (the live 'call TXResendReply' in the RX 'X'
+//       branch - network2's stub jumps into 0x43533B, so this call site is
+//       executed verbatim) - a peer asked us to re-send: the loss marker on
+//       the wire. The wrapper tail-calls the IDB pointer, whose entry is
+//       network14's E9 - the reimplementation answers with the stored copy.
+//       Always logged (fires only on real loss).
+// The vanilla TXAcknowledgeMessage / TXResendRequest / SendStoredMessages /
+// PurgeAcknowledgedStoredMessages entries are NOT hookable (disabled or
+// pre-hooked by network.cpp's seams) and would trace dead code anyway.
+// ---------------------------------------------------------------------------
+
+// R1: PreprocessMessages wrapper. __fastcall(thisp, edx, dwSize, CommBuff,
+// dcoFromID, dcoReceiveID, fromHold) - identical stack layout to the
+// __thiscall original (the edx slot eats the register the original never
+// reads at entry). Game thread in every calling path (H2 pump drain, DP
+// receive inside GetDPLAYMessages, network4 hold replay).
+static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
+                                 uint32_t size, char* buf, uint32_t dcoFrom,
+                                 uint32_t dcoRecv, int fromHold)
+{
+    if (!s_sr_inInject && buf && size >= 1) {
+        uint32_t serial = 0;
+        if (size >= 12 && thisp->RGE_Guaranteed_Delivery)
+            memcpy(&serial, buf + 8, 4);    // GTD wire header: [8]=serial
+        SRVLOG("rx type0=%02X len=%u from=%08X recv=%08X hold=%d serial=%u",
+               (unsigned)(uint8_t)buf[0], size, dcoFrom, dcoRecv, fromHold,
+               (unsigned)serial);
+    }
+    return ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*,
+                              uint32_t, uint32_t, int))g_sr_tramp_rx)
+        (thisp, edx, size, buf, dcoFrom, dcoRecv, fromHold);
+}
+
+// R2: the RX-'X' resend-reply trigger (__thiscall(this, serial, toPlayer) at
+// the call site). Fires on the SENDER when a peer's recovery request arrives.
+static int __fastcall sr_txrpl_hook(TCommunications_Handler* thisp, void* edx,
+                                    uint32_t serial, uint32_t toPlayer)
+{
+    log("serverrelay: RESEND txrpl serial=%u to=%u (resend request answered - store copy via DP-direct)",
+        serial, toPlayer);
+    return TCommunications_Handler__TXResendReply(thisp, serial, toPlayer);
+}
+
 // network.cpp's StoreForResend reimplementation (the naked hook body). Its
 // entry ABI matches the original __thiscall(this, serial, buf, size, destmap):
 // ECX = handler, [esp+4] = serial, [esp+8] = buf, [esp+0Ch] = size.
@@ -1195,6 +1307,22 @@ void setServerRelayHooks()
     if (!g_sr_tramp_ddp) log("serverrelay: DropDeadPlayer trampoline refused (roster removal events off)");
     g_sr_tramp_sc = hooktramp_install(0x0051B080, sr_sc_hook, 5);
     if (!g_sr_tramp_sc) log("serverrelay: showCountdown trampoline refused (countdown tracking off)");
+
+    // R-seams: the RESEND recovery machinery observability (see the R-seam
+    // block above for the ground truth - network.cpp replaces the vanilla
+    // GTD recovery functions, so these two live seams are what exists).
+    // R1 steals 10 bytes: 'mov eax,[esp+0Ch]' (4) + 'sub esp,3A4h' (6) - the
+    // only complete-instruction boundary at >=5 bytes; both opcodes are in
+    // hooktramp's verified set. Pure pass-through trace - a refusal only
+    // costs the trace lines, never behavior.
+    g_sr_tramp_rx = hooktramp_install(0x004340D0, sr_rx_hook, 10);
+    if (!g_sr_tramp_rx)
+        log("serverrelay: PreprocessMessages trampoline refused (rx delivery traces off)");
+    // R2: the RX-'X' resend-reply call site (H4-style setHookCall; vanilla
+    // E8 bytes verified in .lst, executed via network2's stub jump). The
+    // entry itself (0x004391F0) stays network14's - the wrapper calls the
+    // IDB pointer, which routes into the reimplementation.
+    setHookCall((void*)0x00435342, sr_txrpl_hook);
 
     // H10: countdown lifecycle via showCountdown - LOCK on the ticks
     // (10/5/1), UNLOCK on the 666 cancel marker. The startGame hook was
