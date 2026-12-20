@@ -45,20 +45,56 @@ All addresses from the IDA listing/decompile (`battlegrounds_x2.exe`), cross-che
 | Pacing: `RGE_Communications_Speed` ctor defaults 10 frames × 90 ms; host `AnalyzeGameSpeed` 0x00447FC0 sizes from `'D'`-reported telemetry | decompile |
 | Latency: `'1'/'2'` pings per pair every ~8 s → `SetActualLatency` 0x00447920 (single call site); `GetHighLatencyCenti` 0x00447C00 = max over peers; `'D'` stamps it | decompile |
 
-### 2.2 Message inventory (`CommOut` call sites, exhaustive)
+### 2.2 Message inventory — COMPLETE audit (2026-12-21, two receive layers verified)
 
-| Type | Producers | Class |
+The protocol has **two receive layers** with different lockstep roles:
+
+**Layer 1 — `PreprocessMessages` explicit cases (pre-serial-gate; these frames do NOT occupy GTD serial space):**
+
+| type | function | lockstep |
 |---|---|---|
-| `'>'` 0x3E | `new_command` 85619; autosave 86038/86081; `NotifyStartSaving` 95954 | divert |
-| `'D'` 0x44 | DoCycle 85903; ping handlers 87317/87438 | divert |
-| `'M'` 0x4D | `SendChecksumMessage` 89587 | divert |
-| All others (`'Z'` `'K'` `'Q'` `'C'` `'S'` `'8'` `'?'` `'Y'` `'}'` `'I'` `'+'` `'P'` `'U'` `'W'` `'@'` `'{'`) | various | aux → stay DP |
+| `'Z'` 0x5A | lobby mini-options sync (`convertMiniOptionsToPlayerOptions`; pregame-gated; no CommOut site in the EF binary — CC/Voobly compat) | no — pregame, serial-free |
+| `'@'` 0x40 | no-op (`return 1`) | no |
+| `'{'` 0x7B | comments-log write (host) | no |
+| `'R'` 0x52 | player-ready flag (pregame, host-side) | no |
+| `'1'` 0x31 / `'2'` 0x32 | latency ping/response → triggers the announce `'D'` + `SetActualLatency` | gate-*adjacent* (measurement only; loss-tolerant — announces re-sent every turn) |
+| `'3'` 0x33 / `'4'` 0x34 | debug pings (chat log) | no |
+| `'Y'` 0x59 | hold-ring clear for a player (repair cleanup; FastSent) | repair-adjacent, loss-tolerant (stale holds dropped by network4's replay check) |
 
-`FastSend` (unicast) never carries 0x3E/0x44/0x4D (call-site sweep).
+**Layer 2 — the GTD serial gate → `EvaluatePlayerMessage` (serial-tracked, stored, pulled, replay-ordered — 14 types):**
 
-### 2.3 The −2 derivation (stage 2 correctness)
+| type | function (decompile `EvaluatePlayerMessage` 00434D10) | lockstep |
+|---|---|---|
+| `'>'` 0x3E | **`InQ::AddItem(ExecuteOnTurn, …)` — the simulation input queue** | **CRITICAL — diverted** |
+| `'D'` 0x44 | **the gate announce**: `LastTurnAck[origin] = ExecuteOnTurn − own grant` (monotonic), + `SetPlayerTurnSpeed` (pacing) | **CRITICAL — diverted** |
+| `'M'` 0x4D | `RGE_Communications_Synchronize::Add` — **OOS checksum accumulation** | **CRITICAL (detection) — diverted** |
+| `'S'` 0x53 | `SetFutureSpeedChange` — turn-*pace* change (order must be identical on all peers; GTD-repaired on DP; rare — 1 store trace in the experiment session) | sim-adjacent (pacing) |
+| `'C'` 0x43 | chat + taunt→AI (`TribeAITauntReceived`, expert mode — immediate, non-turn-stamped: vanilla wart, GTD-repaired on DP) | sim-adjacent (AI input) |
+| `'Q'` 0x51 | pause-vote (`PlayerStopTurn`) + vote dialog | pacing/session |
+| `'8'` 0x38 | vote system status | session/UI |
+| `'K'` 0x4B | kick (`DropDeadPlayer`) | membership |
+| `'+'` 0x2B / `'U'` 0x55 / `'P'` 0x50 / `'W'` 0x57 | game-start / phase transitions (ProgramState 4↔5) | session boundary |
+| `'}'` 0x7D | save-notification (UI) | no |
+| `'N'` 0x4E | **no-op** (`return 1`; never sent by this binary — CC/Voobly compat) | inert serial-space keep-alive |
 
-Announce at turn-entry X: `A = X + inc_q` (engine-computed from the field). Delivered coverage at that moment = `A − 1` (the named slot is in progress). Gate into Z: `ack ≥ Z−1` where `ack = A − r`, r = receive-side interpretation constant. Safety requires `r ≥ 2`; tightness requires `r = 2`. Vanilla identity: grants = 2 reproduces the shipped gate exactly.
+`FastSend`-only types (non-GTD, fire-and-forget, no serial): `'A'` 65 (ACK — dead in the live build), `'X'` 88 (resend request), `'Y'` 89, `'?'` 63 (invalid-player report), `'1'`–`'4'`, the `byte_6A4478` 8-byte probes. Re-verified: **no FastSend site carries 0x3E/0x44/0x4D** — all simulation content is GTD.
+
+**Divert verdict:** `'>'`/`'D'`/`'M'` = exactly the *recurring per-turn* lockstep stream (commands, gate announce, OOS detection). The remaining serial-tracked types are event-driven and rare (options/kick/vote/pause/save/phase/speed/taunt) — they ride DP-direct under the same GTD store/pull repair (verified: `'S'`×157 store traces; zero OOS through 402 relay drops), which is correct. **Serial space is SHARED across all 14 Layer-2 types** — a lost event-driven frame stalls the shared counter (and parks relayed frames) until the peer-pull repairs it: the documented hold-coupling.
+
+### 2.3 The −derivation — CORRECTED (2026-12-21, from the `EvaluatePlayerMessage` `'D'` case at 0x00435425)
+
+Announce at turn entry X: `A = X + inc` (CommOut 0x439633: `ExecuteOnTurn = CommandTurnIncrement + current_turn`). **The receiver's recorded ack is `A − inc_receiver` — it subtracts the RECEIVER's own grant, not a fixed 2** (`ack = ExecuteOnTurn − PlayerOptions.CommandTurnIncrement`, monotonic-clamped into `LastTurnAck[origin]`). Gate into Z: `∀ acks ≥ Z − 1`.
+
+In vanilla every client carries the uniform field value 2 (nine write sites, all `mov byte, 2`), so `A − 2` and `A − inc_receiver` coincide — which is why the original derivation read "r = receive-side constant, must be 2". Under stage-2 server-ordered asymmetric grants the live formula is what makes them **natively supported**, with the trailing geometry:
+
+- the delayed client B (grant `g_B`) discounts announces by its own depth: its gate tolerates A's announce being `g_B` turns ahead of B's execution — exactly B's wall-clock trail from its slow link (verified §6.1: pace parity at grants 2 vs 3 under a 300 ms injected delay);
+- the clean client A (grant 2) credits B's sent-but-not-executed pipeline (`Z_B + g_B − 2`), so B's lag never gates A as long as `g_B ≥ 1 + trail/τ` — which is precisely the AUTO grant formula.
+
+Consequences:
+1. The stage-2 grant formula is the *correct* depth, not a tuning knob on a fixed-2 gate: a grant too shallow stalls the whole field (B's discounted ack trails), a grant too deep only delays B's own commands.
+2. Grant flapping (§6.1) changes B's trail tolerance by ±1 turn — the anti-flap hardening is therefore correctness-adjacent, not cosmetic.
+3. **Stage 3 retires this field-based gate entirely** — the server's turn stream replaces announce/ack, so `CommandTurnIncrement` and the receiver-side subtraction disappear. Until then, any code deriving acks from a *fixed* constant (rather than the receiver's own grant) would break asymmetric grants.
+4. The recovery machinery (serial space) never reads the field (verified: zero 0x1E74 references in 0x438690–0x43952F) — grants and repair are orthogonal, so the RESEND path cannot introduce grant-related divergence (see §8.3 for the single-writer rule that Stage 3 must preserve).
 
 ### 2.4 Key discovery 1: the relay-loop freeze (fixed)
 
