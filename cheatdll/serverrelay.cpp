@@ -27,9 +27,12 @@
 //       hold-ring replay; shim injects are flagged out ('inject' lines name
 //       them). The per-frame delivery-path discriminator.
 //   R2  setHookCall 0x00435342 (the live 'call TXResendReply' in Preprocess-
-//       Messages' RX-'X' branch): a peer's resend request answered - the
-//       stored wire copy goes back over the DP mesh (network14). Always
-//       logged: fires only on real loss.
+//       Messages' RX-'X' branch): a peer's repair pull arrived. The wrapper
+//       mirrors network14's store-ring lookup (0x1FFF slots x 16 B, Serial
+//       at +4) to name hit vs miss: 'RESEND txreq-hit serial=%u to=%u: ...'.
+//       A MISS means the pull pointed at a serial the sender has not diverted
+//       yet (the counter outran the send pointer) - no copy goes out. Always
+//       logged.
 //   (The vanilla TXAcknowledgeMessage / TXResendRequest / SendStoredMessages
 //   / PurgeAcknowledgedStoredMessages entries are disabled or pre-hooked by
 //   network.cpp's setNetworkHooks - see the R-seam block in the body.)
@@ -552,8 +555,8 @@ static void sr_pump_pre(TCommunications_Handler* h)
             // GTD wire header is 12 B: [0]=type [1]=seq [4]=ExecuteOnTurn
             // [8]=serial. The serial is the per-frame correlation key between
             // this RELAY-delivery trace and the RESEND machinery traces
-            // (txreq/txrpl/hold/txack): a serial present here was delivered
-            // by the relay; a serial absent here but named by txreq/hold was
+            // (txreq-hit / rx hold): a serial present here was delivered
+            // by the relay; a serial absent here but named by an rx line was
             // delivered by the engine's DP RESEND recovery instead.
             uint32_t serial = 0;
             if (len >= 12) memcpy(&serial, payload + 8, 4);
@@ -1201,11 +1204,24 @@ static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
 
 // R2: the RX-'X' resend-reply trigger (__thiscall(this, serial, toPlayer) at
 // the call site). Fires on the SENDER when a peer's recovery request arrives.
+// NOTE: the request can point AHEAD of the send pointer (the requester's
+// counter+1 is a serial this client has not diverted yet - the counter
+// outruns the store after burst deliveries), in which case network14's ring
+// lookup misses and no copy goes out. The wrapper reads the store ring the
+// same way network14 does (0x1FFF slots x 16 B, Serial at +4, indexed
+// serial & 0x1FFF) to name hit vs miss per event.
 static int __fastcall sr_txrpl_hook(TCommunications_Handler* thisp, void* edx,
                                     uint32_t serial, uint32_t toPlayer)
 {
-    log("serverrelay: RESEND txrpl serial=%u to=%u (resend request answered - store copy via DP-direct)",
-        serial, toPlayer);
+    const char* outcome = "store miss (serial not sent yet / slot overwritten)";
+    if (thisp->Resend) {
+        uint32_t stored;
+        memcpy(&stored, (const uint8_t*)thisp->Resend + 16u * (serial & 0x1FFFu) + 4, 4);
+        if (stored == serial)
+            outcome = "store hit - copy re-sent DP-direct";
+    }
+    log("serverrelay: RESEND txreq-hit serial=%u to=%u: %s",
+        serial, toPlayer, outcome);
     return TCommunications_Handler__TXResendReply(thisp, serial, toPlayer);
 }
 

@@ -15,8 +15,11 @@ Event vocabulary (all prefixed "serverrelay:" in the log):
                                         engine-native delivery: hold=0 fresh
                                         (DP mesh incl. RESEND-recovered frames),
                                         hold=1 hold-ring replay (network4)
-  RESEND txrpl serial=S to=N            a peer's resend request answered - the
-                                        stored copy re-sent DP-direct (R2)
+  RESEND txreq-hit serial=S to=N: store hit|store miss
+                                        a repair pull arrived; hit = the stored
+                                        copy of S re-sent DP-direct (network14),
+                                        miss = S not in the store yet (the pull
+                                        pointed past the send pointer - no copy)
   world: time=T turn=U state=S          1 Hz world health trace
 
 Per-serial verdicts (lockstep types '>' 'D' 'M'):
@@ -46,7 +49,7 @@ LOCKSTEP_TYPES = {ord('>'), ord('D'), ord('M')}
 
 RE_INJECT = re.compile(r"inject origin=(\d+) len=(\d+) type0=([0-9A-F]+) serial=(\d+)")
 RE_RX     = re.compile(r"rx type0=([0-9A-F]+) len=(\d+) from=([0-9A-F]+) recv=([0-9A-F]+) hold=(\d) serial=(\d+)")
-RE_TXRPL  = re.compile(r"RESEND txrpl serial=(\d+) to=(\d+)")
+RE_TXRPL  = re.compile(r"RESEND txreq-hit serial=(\d+) to=(\d+): (store hit|store miss)")
 RE_STORE  = re.compile(r"RESENDER store serial=(\d+)")
 RE_WORLD  = re.compile(r"world: time=(\d+) turn=(\d+) state=(-?\d+)")
 RE_VIA    = re.compile(r"msg t=(.)\(0x[0-9A-F]+\) len=(\d+) to=(\d+) via=(SERVER|DP)(.*)")
@@ -66,7 +69,7 @@ def parse(path):
         "inject": {},      # serial -> [type0, ts]
         "rx0": {},         # serial -> [type0, ts]  (hold=0, fresh)
         "rx1": {},         # serial -> [type0, ts]  (hold=1, ring replay)
-        "txrpl": [],       # (serial, to, ts)
+        "txrpl": [],       # (serial, to, ts, "store hit"/"store miss")
         "store": {},       # serial -> ts (we SENT it; sender view)
         "via": {"SERVER": 0, "DP": 0},
         "world": [],       # (ts, time, turn, state)
@@ -91,7 +94,8 @@ def parse(path):
                 continue
             m = RE_TXRPL.search(body)
             if m:
-                ev["txrpl"].append((int(m.group(1)), int(m.group(2)), ts))
+                ev["txrpl"].append((int(m.group(1)), int(m.group(2)), ts,
+                                    m.group(3)))
                 continue
             m = RE_STORE.search(body)
             if m:
@@ -164,10 +168,16 @@ def report(path):
           f" | relay-injected {len(ev['inject'])} serials"
           f" | rx fresh {len(ev['rx0'])}, ring-replayed {len(ev['rx1'])}")
     if ev["txrpl"]:
-        for s, to, ts in ev["txrpl"][:8]:
-            print(f"  txrpl: serial={s} to={to} (resend request answered - DP-direct)")
-        if len(ev["txrpl"]) > 8:
-            print(f"  ... {len(ev['txrpl']) - 8} more txrpl lines")
+        hits = [x for x in ev["txrpl"] if x[3] == "store hit"]
+        miss = [x for x in ev["txrpl"] if x[3] != "store hit"]
+        print(f"  repair pulls: {len(ev['txrpl'])} total - {len(hits)} store HIT "
+              f"(copy re-sent DP-direct, {len(set(x[0] for x in hits))} distinct "
+              f"serials), {len(miss)} store MISS (pull pointed at a serial not "
+              f"sent yet - counter outran the send pointer; no copy went out)")
+        for s, to, ts, kind in hits[:6]:
+            print(f"  txrpl hit: serial={s} to={to}")
+        if len(hits) > 6:
+            print(f"  ... {len(hits) - 6} more hits")
     for ts, line in ev["warn"][:6]:
         print(f"  !! {line[:110]}")
     if not v:

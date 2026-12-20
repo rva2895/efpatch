@@ -227,6 +227,28 @@ Key findings beyond the vanilla contract:
 4. `txrpl serial=1` hum (~4 Hz per peer): requests emitted before the requesting slot's counter has its first-contact init (counter 0 → request serial 1 → store lookup misses, nothing sent). Engine-native noise, harmless.
 5. Baseline confirmation: the loss-free minutes before arming produced no dp-recover serials.
 
+### 8.3 Why some serials never get a DP copy: the pull can point past the send pointer
+
+Follow-up from the same session — the lifecycle of a healthy frame (client log, serial 2007):
+
+```
+14.444 txreq-hit serial=2007 to=2   <- 1st pull   } all six MISSES:
+14.570 txreq-hit serial=2007 to=2   <- retry      } B's counter (=2006) makes
+14.698 txreq-hit serial=2007 to=2                  } 2007 next-expected, but A has
+14.826 txreq-hit serial=2007 to=2                  } not diverted it yet - the
+14.954 txreq-hit serial=2007 to=2                  } store-ring lookup finds
+15.065 txreq-hit serial=2007 to=2   <- misses by  } nothing, sends nothing
+15.067 RESENDER store serial=2007   <- 2 ms later, A finally diverts/stores it
+15.190 inject serial=2007           <- the relay copy lands and executes
+```
+
+Mechanism: the repair pull requests `counter+1` (the receiver's next-expected), but the counter advances in bursts — and when repair copies themselves execute back-to-back (2005/2006 arrived via DP at 14.444), the next-expected jumps **ahead of the sender's send pointer**. network14's ring lookup (`Resend[serial & 0x1FFF].Serial == serial`) then finds nothing and sends nothing. Every store miss is a pull for a serial that does not exist on the sender yet; every forced loss, by contrast, **stays** next-expected until filled, so its pulls always eventually hit — which is why all 402 forced drops were repaired.
+
+Consequences worth keeping:
+- The repair channel covers exactly the serials the receiver is *stuck* on (real gaps), plus occasional race-wins on healthy frames when a pull lands between the store write and the relay copy's arrival (the dup-discarded class).
+- Serials executed via relay between two pull ticks are never re-transmitted: the store keeps them, but nothing ever asks. The store is a safety net, not a second stream.
+- R2's trace names hit vs miss per event (`RESEND txreq-hit ... store hit|store miss`, mirroring network14's lookup), so future sessions can split the pull population without guesswork.
+
 ---
 
 ## 9. Next steps
