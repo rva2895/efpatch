@@ -406,9 +406,6 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
         if (memcmp(key, g_sr_roomKey, 16) != 0) {
             log("serverrelay: room key changed %08X -> %08X -> rejoining",
                 *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
-            }
-            log("serverrelay: room key changed %08X -> %08X -> rejoining",
-                *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
             sr_disconnect("room rekeyed");
             memcpy(g_sr_roomKey, key, 16);
             InterlockedExchange(&g_sr_state, 1);             // straight to HELLO
