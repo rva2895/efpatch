@@ -919,7 +919,7 @@ void setNetworkHooks()
     //setHook((void*)0x004389BB, network9);
     setHook((void*)0x0043CE2D, network10);
     setHook((void*)0x00438A00, network11);
-    setHook((void*)0x00438B00, network12);
+    //setHook((void*)0x00438B00, network12);   // serverrelay hooks the entry and calls network12 from its wrapper
     setHook((void*)0x00438DD0, network13);
     setHook((void*)0x004391F0, network14);
     setHook((void*)0x004398A8, network15);
