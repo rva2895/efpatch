@@ -81,21 +81,6 @@ The protocol has **two receive layers** with different lockstep roles:
 
 **Divert verdict:** `'>'`/`'D'`/`'M'` = exactly the *recurring per-turn* lockstep stream (commands, gate announce, OOS detection). The remaining serial-tracked types are event-driven and rare (options/kick/vote/pause/save/phase/speed/taunt) — they ride DP-direct under the same GTD store/pull repair (verified: `'S'`×157 store traces; zero OOS through 402 relay drops), which is correct. **Serial space is SHARED across all 14 Layer-2 types** — a lost event-driven frame stalls the shared counter (and parks relayed frames) until the peer-pull repairs it: the documented hold-coupling.
 
-### 2.3 The −derivation — CORRECTED (2026-12-21, from the `EvaluatePlayerMessage` `'D'` case at 0x00435425)
-
-Announce at turn entry X: `A = X + inc` (CommOut 0x439633: `ExecuteOnTurn = CommandTurnIncrement + current_turn`). **The receiver's recorded ack is `A − inc_receiver` — it subtracts the RECEIVER's own grant, not a fixed 2** (`ack = ExecuteOnTurn − PlayerOptions.CommandTurnIncrement`, monotonic-clamped into `LastTurnAck[origin]`). Gate into Z: `∀ acks ≥ Z − 1`.
-
-In vanilla every client carries the uniform field value 2 (nine write sites, all `mov byte, 2`), so `A − 2` and `A − inc_receiver` coincide — which is why the original derivation read "r = receive-side constant, must be 2". Under stage-2 server-ordered asymmetric grants the live formula is what makes them **natively supported**, with the trailing geometry:
-
-- the delayed client B (grant `g_B`) discounts announces by its own depth: its gate tolerates A's announce being `g_B` turns ahead of B's execution — exactly B's wall-clock trail from its slow link (verified §6.1: pace parity at grants 2 vs 3 under a 300 ms injected delay);
-- the clean client A (grant 2) credits B's sent-but-not-executed pipeline (`Z_B + g_B − 2`), so B's lag never gates A as long as `g_B ≥ 1 + trail/τ` — which is precisely the AUTO grant formula.
-
-Consequences:
-1. The stage-2 grant formula is the *correct* depth, not a tuning knob on a fixed-2 gate: a grant too shallow stalls the whole field (B's discounted ack trails), a grant too deep only delays B's own commands.
-2. Grant flapping (§6.1) changes B's trail tolerance by ±1 turn — the anti-flap hardening is therefore correctness-adjacent, not cosmetic.
-3. **Stage 3 retires this field-based gate entirely** — the server's turn stream replaces announce/ack, so `CommandTurnIncrement` and the receiver-side subtraction disappear. Until then, any code deriving acks from a *fixed* constant (rather than the receiver's own grant) would break asymmetric grants.
-4. The recovery machinery (serial space) never reads the field (verified: zero 0x1E74 references in 0x438690–0x43952F) — grants and repair are orthogonal, so the RESEND path cannot introduce grant-related divergence (see §8.3 for the single-writer rule that Stage 3 must preserve).
-
 ### 2.4 Key discovery 1: the relay-loop freeze (fixed)
 
 The relay's 30-second WSL-IP resolution (`wsl.exe` subprocess) can **hang indefinitely** — Python's `check_output(timeout=5)` kills `wsl.exe` but a WSL-side grandchild holds the stdout pipe, so `communicate()` blocks past the timeout. When this happens, the relay's main loop freezes: it stops servicing both directions. Client→efserver datagrams queue in the frozen listen-socket buffer (~64 KB, absorbs ~10 min at shim traffic rates) → efserver starves → drops both slots at +10 s.
@@ -137,6 +122,53 @@ The task: when a relayed GTD frame is lost, does the RESENDER repair store deliv
 - Hold replay: network4 (`ExecuteIncoming` 0x00438690) walks the hold ring per player and replays via `PreprocessMessages(..., fromHold=1)`.
 
 **Consequence (the answer)**: a frame lost on the relay is recovered entirely over the raw DP mesh — receiver gaps on the serial → per-peer `'X'` request (network13) → sender re-sends the stored copy (network14, DP-direct) → the receiver gets it through `GetDPLAYMessages` (the H2 bracket) and processes it natively: **no `inject` trace for that serial**. The relay is never re-entered. Distinction per frame: `inject ... serial=N` = RELAY-delivered; `rx ... serial=N` (hold=0) without an inject = DP/RESEND-delivered; `rx ... hold=1` = executed from the hold ring after the gap filled.
+
+### 2.7 The pacing model (`RGE_Communications_Speed`) — audited 2026-12-21, with the existing patch map
+
+The turn duration is **not a constant**: it is a buffer model driven by `RGE_Communications_Speed`:
+
+1. Each turn owns a frame budget: `CurrentBufferFrames × CurrentBufferGranularity` ms. `DoCycle` consumes one sim frame per call via `BufferTimeToUse(turn)`; when real time can't cover the remaining budget (`RealTimePassed + OverheadFactor < granularity × remaining`), the frame **drops** (`DroppedFrames++`, no advance); when the budget empties, `ReloadBufferFrames` refills it **and applies any pending `'S'` pace change whose `ExecTurn` has passed** (`SetFutureSpeedChange` stores one pending change; guarded — later `'S'` frames are ignored until applied). The refill accounting is tied to the ack gate (`AllPlayersAcknowledged → AllAcknowledgedBuffersRemaining += …`).
+2. `AnalyzeGameSpeed` periodically recomputes (granularity, buffer frames) from per-player latency stats; `SetPlayerTurnSpeed` per-player hints ride the `'D'` announce payload (bytes 8/9); `SetActualLatency` feeds measured RTT (**our H3 substitutes the server-measured RTT here — the game's own pacer already adapts on relay-derived data**).
+3. `RGE_Communications_Synchronize` accumulates the `'M'` checksums into a 55-entry ring (`Add` → immediate `ValidateChecksums`; **`StopOnSyncFail = 1` by default — a mismatch HALTS the game**); `mChecksumTurnIncrement` sets the check cadence.
+
+**Existing patches landing there (all attributed):**
+
+| where | what |
+|---|---|
+| network.cpp `0x4473AC ← -1500`, `0x4473C3 ← 2000` | `TCommunications_Sessions::Refresh` constants (lobby enumeration — **not** pacing) |
+| rge_comm_speed.cpp `0x448129 jmp` | `AnalyzeGameSpeed`: forced branch + replaced stat block (latency histogram relocated to DLL data, min granularity **17 ms**, bucket caps 100) |
+| `0x447A13 ← 17` | `GetBufferGranularityAdjusted` clamp |
+| `0x447947/0x44794B ← 17` | `SetActualLatency`: latency→bucket conversion clamp (~510 ms max counted) |
+| `0x4474E4 ← 30` | Speed ctor default granularity 30 ms |
+| `setHook 0x447B79` | `BufferTimeToUse`: budget computation replaced (`(remaining_frames) × granularity` shape) |
+| `setHook 0x432E46` | DoCycle's turn advance additionally gated on `SpeedControlEnabled` |
+| `0x43589E nop`, `0x434D9B/0x4350FD ← 4`, `0x4332FC ← 3` | DoCycle/announce-path constant retunes |
+| `0x4383EE nop`, `0x4383FA ← 8` | `SendSpeedChange`: the `'S'` frame's buffer-count byte forced to 8 |
+| `0x4494BA ← 60` | **Sync ctor: `mChecksumTurnIncrement` 40 → 60** — OOS validation cadence ~60 turns (≈33 s at 1.8 tps; vanilla ≈22 s) |
+
+**Implications for the design:**
+
+1. **τ is live and quantized.** Turn duration comes from the buffer model (bounds after patching: granularity ≥ 17 ms, buffer frames ≥ 2, ≤ 2000 ms). Our stage-2 `turn_ms` EWMA (DATA-gap estimate) tracks this automatically — the AUTO grant is pace-adaptive by construction. The experiment's `turn ~145–414 ms` swings were this estimate chasing the buffer model through the shim's flush quantization (~100 ms) — the known τ-accuracy weakness. Upgrade path: shim-reported `turn_ms` (computed locally from `world:` turn deltas — exact, 1-turn resolution) piggybacked on the up-channel, replacing the efserver-side gap estimate.
+2. **`'S'` pace changes are safe where they are**: serial-ordered, GTD-repaired, applied at `ExecTurn` identically on all peers; the single-pending-change guard makes them inherently low-rate. Not diverted, correctly.
+3. **Stage-3 extension of the single-writer rule**: pace belongs to the authority too. In 3a/3b the server should *originate* pace changes (it can emit `'S'`-equivalents as a virtual serial origin) and neutralize the client-side `AnalyzeGameSpeed` heuristic loop (already heavily patched — the hook body is ours to simplify), instead of two distributed pacers negotiating.
+4. **OOS detection cadence is ~60 turns (patched)** — a hypothetical divergence surfaces within ~33 s and hard-stops the game (`StopOnSyncFail=1`). The delivery counters + RESEND traces give faster signal. Byte-identical repair (§8.3) keeps the `'M'`/`worldrandom` stream consistent, so the detector remains sound under the relay.
+5. **The delay lever interacts with the client-side pacer** (a delayed client's `AnalyzeGameSpeed` sees high latency and may deepen its own buffer) — the stage-2 experiment showed pace parity anyway (1.82 tps both), i.e., the buffer model is gate-protected and did not diverge the pace.
+
+### 2.8 The −derivation — CORRECTED (2026-12-21, from the `EvaluatePlayerMessage` `'D'` case at 0x00435425)
+
+Announce at turn entry X: `A = X + inc` (CommOut 0x439633: `ExecuteOnTurn = CommandTurnIncrement + current_turn`). **The receiver's recorded ack is `A − inc_receiver` — it subtracts the RECEIVER's own grant, not a fixed 2** (`ack = ExecuteOnTurn − PlayerOptions.CommandTurnIncrement`, monotonic-clamped into `LastTurnAck[origin]`). Gate into Z: `∀ acks ≥ Z − 1`.
+
+In vanilla every client carries the uniform field value 2 (nine write sites, all `mov byte, 2`), so `A − 2` and `A − inc_receiver` coincide — which is why the original derivation read "r = receive-side constant, must be 2". Under stage-2 server-ordered asymmetric grants the live formula is what makes them **natively supported**, with the trailing geometry:
+
+- the delayed client B (grant `g_B`) discounts announces by its own depth: its gate tolerates A's announce being `g_B` turns ahead of B's execution — exactly B's wall-clock trail from its slow link (verified §6.1: pace parity at grants 2 vs 3 under a 300 ms injected delay);
+- the clean client A (grant 2) credits B's sent-but-not-executed pipeline (`Z_B + g_B − 2`), so B's lag never gates A as long as `g_B ≥ 1 + trail/τ` — which is precisely the AUTO grant formula.
+
+Consequences:
+1. The stage-2 grant formula is the *correct* depth, not a tuning knob on a fixed-2 gate: a grant too shallow stalls the whole field (B's discounted ack trails), a grant too deep only delays B's own commands.
+2. Grant flapping (§6.1) changes B's trail tolerance by ±1 turn — the anti-flap hardening is therefore correctness-adjacent, not cosmetic.
+3. **Stage 3 retires this field-based gate entirely** — the server's turn stream replaces announce/ack, so `CommandTurnIncrement` and the receiver-side subtraction disappear. Until then, any code deriving acks from a *fixed* constant (rather than the receiver's own grant) would break asymmetric grants.
+4. The recovery machinery (serial space) never reads the field (verified: zero 0x1E74 references in 0x438690–0x43952F) — grants and repair are orthogonal, so the RESEND path cannot introduce grant-related divergence (see §8.3 for the single-writer rule that Stage 3 must preserve).
+
 
 ---
 
