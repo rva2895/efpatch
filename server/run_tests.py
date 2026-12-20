@@ -27,6 +27,8 @@ import subprocess
 import paramiko
 
 sys.stdout.reconfigure(errors="replace")
+sys.path.insert(0, r"C:\Users\Vasya\source\repos\efpatch\server")
+import test_harness as th
 
 HOST, USER, PW = "localhost", "root", "***REDACTED***"
 LOCAL = r"C:\Users\Vasya\source\repos\efpatch\server"
@@ -75,11 +77,50 @@ def run_host_suite(name):
     return ok
 
 
+def run_churn_suite(ssh):
+    """Churn inside the box: two peer-configured instances; the harness runs
+    via SSH (the clients reach both instances directly)."""
+    print("== churn: two peer-configured instances inside the box ==")
+    sh(ssh, "systemctl stop efserver; pkill -x efserver; sleep 0.3; true")
+    ssh.exec_command(
+        "cd %s && nohup ./efserver 4380 2 '127.0.0.1:4381' > /tmp/efA.log 2>&1 < /dev/null & "
+        "cd %s && nohup ./efserver 4381 2 '127.0.0.1:4380' > /tmp/efB.log 2>&1 < /dev/null &"
+        % (DIR, DIR), timeout=5)
+    time.sleep(1)
+    out, _ = sh(ssh, "pgrep -ax efserver | wc -l")
+    ok_servers = out.strip() == "2"
+    print(("PASS" if ok_servers else "FAIL") + " two instances up")
+    RESULTS["churn-servers"] = ok_servers
+
+    # upload the harness and run the churn suite inside the box
+    sftp = ssh.open_sftp()
+    sftp.put(LOCAL + r"\test_harness.py", DIR + "/test_harness.py")
+    sftp.close()
+    out, err = sh(ssh, "cd %s && timeout 90 python3 -c \""
+                  "import sys; sys.path.insert(0, '.'); "
+                  "import test_harness as th; "
+                  "ok, checks = th.suite_churn('127.0.0.1', 4380, '127.0.0.1', 4381); "
+                  "print('SUITE:', 'PASS' if ok else 'FAIL')\" 2>&1" % DIR, timeout=120)
+    for line in out.strip().splitlines():
+        print("   " + line)
+    ok = "SUITE: PASS" in out
+    RESULTS["churn"] = ok
+
+    sh(ssh, "pkill -x efserver; sleep 0.3; systemctl reset-failed efserver 2>/dev/null; "
+            "systemctl start efserver; sleep 1; systemctl is-active efserver")
+    out, _ = sh(ssh, "pgrep -ax efserver | wc -l")
+    restored = out.strip() == "1"
+    print(("PASS" if restored else "FAIL") + " systemd restored")
+    RESULTS["churn-restored"] = restored
+    return ok and restored
+
+
 def run_relocate_suite(ssh):
-    """Two peer-configured instances inside the box; systemd restored after."""
+    """Two peer-configured instances inside the box; systemd restored after.
+    Uses the test_client relocate mode (REPORT -> RELOCATE -> re-form ->
+    straggler REDIRECT)."""
     print("== relocate: two peer-configured instances inside the box ==")
     sh(ssh, "systemctl stop efserver; pkill -x efserver; sleep 0.3; true")
-    # fire-and-forget: backgrounded servers hold the channel open
     ssh.exec_command(
         "cd %s && nohup ./efserver 4380 2 '127.0.0.1:4381' > /tmp/efA.log 2>&1 < /dev/null & "
         "cd %s && nohup ./efserver 4381 2 '127.0.0.1:4380' > /tmp/efB.log 2>&1 < /dev/null &"
@@ -100,7 +141,6 @@ def run_relocate_suite(ssh):
     out, _ = sh(ssh, "grep -E 'relocating|REDIRECT|LOCKED' /tmp/efA.log | tail -6")
     print("   server events: " + " | ".join(l.strip() for l in out.strip().splitlines()))
 
-    # restore the systemd service
     sh(ssh, "pkill -x efserver; sleep 0.3; systemctl reset-failed efserver 2>/dev/null; "
             "systemctl start efserver; sleep 1; systemctl is-active efserver")
     out, _ = sh(ssh, "pgrep -ax efserver | wc -l")
@@ -140,6 +180,15 @@ def main():
     if suite in ("all", "rooms"):
         print("== suite: rooms (host, through the relay) ==")
         run_host_suite("rooms")
+    if suite in ("all", "full8"):
+        print("== suite: full8 (host, through the relay) ==")
+        run_harness_suite(lambda: th.suite_full8("127.0.0.1", 4380))
+    if suite in ("all", "ingame"):
+        print("== suite: ingame (host, through the relay) ==")
+        run_harness_suite(lambda: th.suite_ingame("127.0.0.1", 4380))
+    if suite in ("all", "churn"):
+        print("== suite: churn (inside the box, two peer servers) ==")
+        run_churn_suite(ssh)
     if suite in ("all", "relocate"):
         print()
         run_relocate_suite(ssh)
@@ -152,6 +201,14 @@ def main():
         print(("PASS " if v else "FAIL ") + k)
     print("SUITE:", "PASS" if not failed else "FAIL (" + ", ".join(failed) + ")")
     sys.exit(0 if not failed else 1)
+
+
+def run_harness_suite(fn):
+    """Run a test_harness suite in-process; fold its checks into RESULTS."""
+    ok, checks = fn()
+    for name, passed in checks.items():
+        RESULTS["harness: " + name] = passed
+    RESULTS["harness suite"] = ok
 
 
 if __name__ == "__main__":
