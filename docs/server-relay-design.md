@@ -172,6 +172,14 @@ applied value (`... grant=N`). Experiment lever: `udp_relay.py --delay-peer PORT
 --delay-ms X [--delay-dir down|up|both]` (simulated slow link, per
 client/direction, FIFO preserved).
 
+### 6.1 Stage-2 experiment result (2026-12-21, 2 instances, ordinal-2 victim, +300 ms down)
+
+- **Grant response:** the delayed client deepened 2→3 within 3 s of joining (RTT EWMA converged to ~350–376 ms); the clean client **held grant 2 throughout**.
+- **Pace parity (the win condition):** identical turn rate on both — 674 turns each over the same ~371 s window (~1.82 turns/s); turn 600 reached within 0.6 s of each other; simulation clocks within 136 ms. The delayed client did **not** gate the field.
+- **Health:** zero stalls, zero OOS, zero fallback on both; delivery counters accumulated on both (~relay+dp acted per client, transport split shifted toward DP repair on the delayed client — its 300 ms hold lets the loopback repair copy win the race, relay copies mostly dup-discarded).
+- **Defect found + fixed:** the grant flapped 3↔4 (79 changes, spike to 6) — the `turn_ms` EWMA (¼ rate, 40 ms batch filter) swung 145–414 ms under delay+burst gaps. Hardening: batch filter 80 ms, EWMA rate ⅛, grant adoption requires 2-heartbeat persistence + ±1-step-per-heartbeat rate limit. (Flapping is a latency-envelope quality issue, never a desync — stamps stay self-consistent per origin.)
+- Scheduling note for Stage 3: grant flapping interacts badly with server-assigned turns if the assignment reads the same noisy estimate — the same persistence rule applies to any Stage-3 turn-clock computation.
+
 ---
 
 ## 7. Session findings
