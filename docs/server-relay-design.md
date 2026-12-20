@@ -169,14 +169,23 @@ turnMissedArray[counter] = timeGetTime() - bufferFramesZeroTime;   // the JUST-C
 4. **OOS detection cadence is ~60 turns (patched)** — a hypothetical divergence surfaces within ~33 s and hard-stops the game (`StopOnSyncFail=1`). The delivery counters + RESEND traces give faster signal. Byte-identical repair (§8.3) keeps the `'M'`/`worldrandom` stream consistent, so the detector remains sound under the relay.
 5. **The delay lever interacts with the client-side pacer** (a delayed client's `AnalyzeGameSpeed` sees high latency and may deepen its own buffer) — the stage-2 experiment showed pace parity anyway (1.82 tps both), i.e., the buffer model is gate-protected and did not diverge the pace.
 
-### 2.9 Stage-3 RESEND disposition — retire for diverted types, keep for the rest
+### 2.9 Stage-3 RESEND disposition — **skip storage at admission** for sim types; keep the full lane for the rest
 
-Split the repair lanes **by frame type**, enforced inside the machinery:
+The cleanest cut is at **admission time**: H4's wrapper (`sr_sfr_hook`) checks the frame type and **skips `StoreForResend`/network12 entirely for sim types** (`'>'`/`'D'`/`'M'`, or whatever the divert set becomes). Aux frames keep the full lane.
 
-- **Sim types (the diverted set)**: peer-DP-direct repair retired. network14's reply skips store slots whose `type0` is a sim type; network13's pull may skip them at the source. Repair for sim serials is exclusively the shim↔server lane: server replay window (downlink) + shim send-buffer with server serial-ACKs (uplink).
-- **Non-diverted GTD (aux/session)**: the legacy lane unchanged — store, pull, DP-direct reply. Load-bearing (options/kick/vote/pause integrity on non-guaranteed DP), rare, zero new work.
+Why this is cleaner than filtering the pull/reply: the store's `Serial`-match lookup **misses naturally** on never-stored serials — network14 walks `Resend[serial & 0x1FFF].Serial == requested`, fails on the empty slot, and sends nothing. Empty slots and stale aux entries both miss exactly. So network13 (pull) and network14 (reply) need **zero changes**; the store's emptiness *is* the type discriminator, and no sim frame can ever be served DP-direct — the 3b hazard (pre-stamp proposal copy outracing the server's authoritative copy) is removed at the source.
 
-Why the enforcement is mandatory in **3b** (server re-stamping): the serial space is shared, so network13's pull can target a *sim* serial; the sender's ring then holds the **pre-stamp proposal copy**, and a DP-direct serve of it can outrun the server's authoritative copy — first arrival executes at the proposal turn → divergence. The dedup cannot discriminate (different stamps, same serial). Type-splitting the lanes makes them disjoint by construction: sim gaps → shim↔server; aux gaps → legacy peer lane. In **3a** (hold-and-release) store copies are final, so coexistence would be safe — but the same type-split is applied from day one for uniformity.
+**Hard pairing requirement:** skipping storage removes the engine's ability to repair a *lost uplink* sim frame (peer-pull → lookup miss → nothing; counter stalls forever → field freeze — strictly worse than today's repairable loss). Therefore the skip lands **together with the shim↔server reliable uplink**:
+
+- the shim retains its own diverted sends in a small ring (serial → datagram; ~30 KB covers a 10 s stall);
+- efserver tracks the highest contiguous GTD serial per member (it already parses the payloads) and signals gaps (NACK down, or cumulative "received-through S" ACK piggybacked on HEARTBEAT);
+- the shim re-transmits gaps from its ring; the receiving engines dedup repeats by serial natively (serial ≤ counter → discarded).
+
+Sequencing: land the reliable uplink **first** (store kept — redundant but harmless), then the skip as the cleanup commit. Never the skip alone.
+
+Secondary benefit: dropping the store write removes network12's per-frame `operator_new` + copy on the diverted hot path.
+
+Unchanged: aux GTD frames keep store/pull/DP-direct reply (load-bearing for options/kick/vote integrity on non-guaranteed DP; rare traffic). `ExecuteIncoming`/hold ring stays as an inert safety net. The `'M'`/Sync OOS detector survives unchanged. Lookup-miss semantics verified in the decompile: network14 compares the slot's stored `Serial` field against the requested serial — empty slots and stale aux entries both miss cleanly, no false serves.
 
 Kept state: H4 continues storing diverted frames — the ring becomes the **uplink re-send source** (server serial-NACK → shim re-sends from `Resend[serial & 0x1FFF]` or a shim-level ring; either). Retired state: network13/14's sim-type pull/reply, the `'X'`/`'Y'`/`'A'` control frames; `ExecuteIncoming`/hold ring stays as an inert safety net (reliable in-order shim delivery should keep it empty). The `'M'`/Sync OOS detector survives unchanged and remains the independent divergence alarm (now validating the shim injection path as well).
 
