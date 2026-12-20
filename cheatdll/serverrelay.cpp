@@ -130,6 +130,8 @@ void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
 void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
 void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
 
+void* g_sr_tramp_sc = nullptr;            // showCountdown (countdown lifecycle)
+
 static SOCKET g_sr_sock = INVALID_SOCKET;
 static HANDLE g_sr_thread = NULL;
 static HANDLE g_sr_wake = NULL;
@@ -158,6 +160,8 @@ static uint32_t g_sr_selfDPID;                // dcoID[Me]
 static uint16_t g_sr_expectedHumans;          // nonzero-dcoID count (room seat target)
 static volatile LONG g_sr_isHost;             // MeHost at last roster event
 static volatile LONG g_sr_inGame;             // ProgramState == 5 (published by sr_pump_post)
+static volatile LONG g_sr_locked;             // countdown active (showCountdown hook)
+static volatile LONG g_sr_seenCompaction;     // PackPlayersDown fired for this countdown
 static volatile LONG g_sr_relocating;         // suppress chat on relocation reconnect
 // server slot table: {memberId -> DPID}, pushed by the server (SLOTTABLE).
 // Injects resolve origin member id -> origin DPID -> PreprocessMessages;
@@ -401,9 +405,16 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
             InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
             return;
         }
-        // room key changed underneath us (match-start compaction, host
-        // migration): re-home under the new key
+        // room key changed underneath us: re-home under the new key - UNLESS
+        // the countdown lock is armed, in which case the change is the
+        // match-start compaction (PackPlayersDown) and the room stays put
+        // (the server-side room is keyed by the pre-compaction key; injects
+        // resolve by DPID, so the engine renumbering is absorbed)
         if (memcmp(key, g_sr_roomKey, 16) != 0) {
+            if (InterlockedCompareExchange(&g_sr_locked, 0, 0)) {
+                SRVLOG("roster renumbered while locked - room key frozen");
+                return;
+            }
             log("serverrelay: room key changed %08X -> %08X -> rejoining",
                 *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
             sr_disconnect("room rekeyed");
@@ -416,6 +427,33 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
     if (st != 0 && !g_sr_absentSince)
         g_sr_absentSince = timeGetTime();   // roster gone: arm the debounce
                                             // (fired by the pump upkeep tick)
+}
+
+// H10: TribeMPSetupScreen::showCountdown post-hook (__thiscall(this, timeTillStart)).
+// The engine's countdown display: ticks at 10/5/1 while counting down, and
+// 666 = the launch cancelled (verified: both the not-all-players-ready path
+// and the failed startGame path emit 666). Fires on ALL clients (the host
+// drives it locally; joiners receive the countdown via the comm), so every
+// member tracks the countdown lifecycle: LOCK on the ticks, UNLOCK on the
+// cancel marker. cancelScreen is unrelated to the countdown and is not hooked.
+static void __fastcall sr_sc_hook(void* thisp, void* edx, int timeTillStart)
+{
+    ((void(__fastcall*)(void*, void*, int))g_sr_tramp_sc)(thisp, edx, timeTillStart);
+    bool active = (timeTillStart != 666);
+    LONG prev = InterlockedExchange(&g_sr_locked, active ? 1 : 0);
+    LONG cur = active ? 1 : 0;
+    if (cur == prev) return;                           // no transition
+    log("serverrelay: countdown %s -> room %s",
+        active ? "active" : "cancelled (666)",
+        active ? "locked" : "unlocked");
+    if (InterlockedCompareExchange(&g_sr_state, 0, 0) == 0) return;
+    uint32_t k32;
+    memcpy(&k32, g_sr_roomKey, 4);
+    uint8_t d[SR_HEADER_LEN + 4];
+    uint32_t n = sr_build(d, sizeof d, g_sr_token,
+                          active ? SR_T_LOCK : SR_T_UNLOCK, 0, (uint8_t*)&k32, 4);
+    if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
+                  (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
 }
 
 // H5: UpdatePlayer post-hook (__thiscall(this, PlayerNo, Notify))
@@ -1035,14 +1073,14 @@ DWORD sr_send_hook_addr = (DWORD)&sr_send_hook;
 // RESENDER store hook (StoreForResend, __thiscall: ecx = handler,
 // stack: serial, buf, size, destmap). Logs every frame stored for repair.
 // ---------------------------------------------------------------------------
-static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* /*edx*/,
-                                   uint32_t serial, const void* buf,
-                                   uint32_t size, const void* destmap)
+static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* /*edx*/,
+                                  uint32_t serial, const void* buf,
+                                  uint32_t size, const void* destmap)
 {
     SRVLOG("RESENDER store serial=%u size=%u type0=%02X",
            serial, size, buf ? (unsigned)((const uint8_t*)buf)[0] : 0);
-    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, const void*,
-                        uint32_t, const void*))g_sr_tramp_sfr)(
+    return ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, const void*,
+                              uint32_t, const void*))g_sr_tramp_sfr)(
         thisp, nullptr, serial, buf, size, destmap);
 }
 
@@ -1124,6 +1162,8 @@ void setServerRelayHooks()
 
     g_sr_tramp_sfr = hooktramp_install(0x00438B00, sr_sfr_hook, 5);
     if (!g_sr_tramp_sfr) log("serverrelay: StoreForResend trampoline refused (RESENDER logging off)");
+    // NOTE: StoreForResend returns int - the wrapper returns the tramp's
+    // result (void-over-int was the same latent bug class as startGame's).
 
     // H5/H6/H7: comm-handler player-table events -> lobby lifecycle.
     // Addresses from the verified IDB function table (idb_functions.h).
@@ -1133,11 +1173,12 @@ void setServerRelayHooks()
     if (!g_sr_tramp_ip) log("serverrelay: InitializePlayers trampoline refused (roster reset events off)");
     g_sr_tramp_ddp = hooktramp_install(0x004369E0, sr_ddp_hook, 5);
     if (!g_sr_tramp_ddp) log("serverrelay: DropDeadPlayer trampoline refused (roster removal events off)");
+    g_sr_tramp_sc = hooktramp_install(0x0051B080, sr_sc_hook, 5);
+    if (!g_sr_tramp_sc) log("serverrelay: showCountdown trampoline refused (countdown tracking off)");
 
-    // H9/H10: countdown lifecycle. startGame (H9) = the first countdown
-    // start -> LOCK. showCountdown (H10) = the per-tick display (10/5/1) and
-    // the 666 cancel marker -> LOCK/UNLOCK transitions. Prologues: startGame
-    // 'sub esp, 524h' (6 bytes), showCountdown 'mov eax, comm' (5 bytes).
+    // H10: countdown lifecycle via showCountdown - LOCK on the ticks
+    // (10/5/1), UNLOCK on the 666 cancel marker. The startGame hook was
+    // abandoned: its trampoline corrupted the stack (see git history).
     //
     //
     // NOTE: PackPlayersDown is deliberately NOT hooked. Its renumbering is
