@@ -2,7 +2,7 @@
 
 **Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-20 (RESEND recovery delivery-path map §2.6, R1-R6 observability seams, forced-loss experiments §8.1)
 
 ## Constraint summary
 
@@ -67,7 +67,6 @@ The relay's 30-second WSL-IP resolution (`wsl.exe` subprocess) can **hang indefi
 Fix (in `udp_relay.py`): the resolution runs in a **dedicated daemon resolver thread**; the main loop only reads the published IP and re-points uplinks on change. The resolve itself is now hang-proof: child stdout/stderr go to a **temp file** (never a pipe), so a WSL-side grandchild holding the write end cannot wedge us on pipe EOF, and `Popen.wait(timeout)` reliably returns after the kill. Failures keep the last-known-good IP.
 
 ### 2.5 Key discovery 2: the shim socket-pump stall (proven primary cause, hardened)
-
 The decisive evidence for both the 02:48 and 03:19 sessions (shim log timestamps are **UTC**, machine TZ +3):
 
 - The shim diverts its first in-match `'D'` at `q=1`; the queue drains **exactly once** (next divert again sees `q=1`, matching efserver's `DATA relayed 2`), then `q` climbs monotonically (86→100 / 121) until the players quit. **`q` is the out-queue depth** — a monotonic climb means the socket pump stopped swapping entirely.
@@ -86,6 +85,23 @@ Hardening (in `serverrelay.cpp`):
 4. Throttled `sendto failed %d (N dropped)` accounting on the flush path; per-datagram `pump: recv/process/<case> enter/done` trace plus `pump thread start/exit` so any future stall shows a trace line without its "done" partner.
 5. Pump + watchdog threads created with `_beginthreadex` (correct for the /MD config, though it was not the cause).
 
+### 2.6 Key discovery 3: the RESEND recovery is DP-direct — the delivery-path map
+
+The task: when a relayed GTD frame is lost, does the RESENDER repair store deliver it, and through which path? All addresses verified in the decompile + `.lst`, then **cross-checked against network.cpp's `setNetworkHooks`, which REPLACES most of the vanilla machinery at runtime**. Two layers:
+
+**Layer 1 — vanilla ground truth (decompile, the engine contract).** `CommOut`'s GTD branch stores every diverted frame in the repair store (`StoreForResend` 0x00438B00 — a `qmemcpy` of the same buffer DP Send got, so the stored copy is byte-identical to the wire frame). The receiver compares each frame's serial against its per-peer high serial; serial == expected executes, serial > expected (gap) parks the frame in `OnHold[]` and asks for a re-send, serial < expected is a duplicate. `ExecuteIncoming` replays held frames (`PreprocessMessages(..., fromHold=1)`) once the gap fills. Vanilla ACKs (`TXAcknowledgeMessage` 0x00438C10, 8-B `'A'`) drain the store via `PurgeAcknowledgedStoredMessages` 0x00438CE0. **Every recovery send exits through the direct `DPInterface` vtable+104 call inside its own function — never through `CommOut`, so H1 (a CommOut-only seam) can never divert recovery traffic back into the relay. The repair data plane is the raw DP mesh.**
+
+**Layer 2 — the live replacement (network.cpp, active in every build).** `setNetworkHooks` rewrites the cluster:
+
+- Store and hold are **ring buffers indexed `serial & 0x1FFF`** on the same bases: store = `[handler+0x1DDC]` (network12, 16-B entries), hold = `[handler+0x1DE0]` with per-player position counters at `[handler+0x1DE4+4p]` (network4/network11; the vanilla 502-entry linear tables and `PlayerHighSerialNumber`@0x2040 are bypassed). H4 (`StoreForResend` entry → network12) and H2 (GetDPLAYMessages) already sit on the live layer.
+- **ACKs are disabled**: `TXAcknowledgeMessage` = `ret 8` (0x00438C10), `PurgeAcknowledgedStoredMessages` = `ret` (0x00438CE0) — `WaitingForAck` never moves; ring overwrite manages the store instead. The remaining vanilla `call TXAcknowledgeMessage` sites are dead calls.
+- **The gap branch is short-circuited**: network3's stub at the `StoreIncoming` arg-push block (0x4353D5) ring-stores via network11 and **returns immediately** — the vanilla `TXAcknowledgeMessage`/`TXResendRequest` tail (0x4353E4..0x435408) never executes.
+- **Recovery requests are receiver-timer-driven**: the `SendStoredMessages` slot is network13 (0x00438DD0) — a per-peer timer that sends 8-B `'X'` (88) requests for the peer's next expected serial (DP-direct via `sub_5D3540`, the mKillComm-guarded vtable+104 wrapper; 256 ms dedupe) — not a stored-frame re-send.
+- **Recovery delivery is on-demand**: the RX `'X'` branch (`PreprocessMessages` 0x43533B..0x435346, reached via network2's stub so pregame requests are answered too) calls `TXResendReply` → network14 (0x004391F0): ring lookup by the requested serial → **the stored wire copy re-sent DP-direct**. The duplicate serial case returns the per-player next-expected counter — the sender answers the receiver's actual hole.
+- Hold replay: network4 (`ExecuteIncoming` 0x00438690) walks the hold ring per player and replays via `PreprocessMessages(..., fromHold=1)`.
+
+**Consequence (the answer)**: a frame lost on the relay is recovered entirely over the raw DP mesh — receiver gaps on the serial → per-peer `'X'` request (network13) → sender re-sends the stored copy (network14, DP-direct) → the receiver gets it through `GetDPLAYMessages` (the H2 bracket) and processes it natively: **no `inject` trace for that serial**. The relay is never re-entered. Distinction per frame: `inject ... serial=N` = RELAY-delivered; `rx ... serial=N` (hold=0) without an inject = DP/RESEND-delivered; `rx ... hold=1` = executed from the hold ring after the gap filled.
+
 ---
 
 ## 3. Seam manifest (all patching via `common.cpp`)
@@ -101,6 +117,10 @@ Installed once at init by `setServerRelayHooks()` from `setHooksCC()`/`setHooksE
 | H5 | `setHook` | `0x0043D160` (`UpdatePlayer`, __thiscall, IDB-verified) | `__fastcall(thisp, edx, PlayerNo, Notify)` wrapper: post-call roster event -> lobby connect / re-home. |
 | H6 | `setHook` | `0x0043B9D0` (`InitializePlayers`, __thiscall) | post-call roster reset event (comm init + session close) -> arms the leave debounce. |
 | H7 | `setHook` | `0x004369E0` (`DropDeadPlayer`, __thiscall) | post-call roster removal event. |
+| R1 | `hooktramp` (10 B steal) | `0x004340D0` (`PreprocessMessages`, int __thiscall) | the per-frame delivery-path discriminator: `rx type0=%02X len=%u from=%08X recv=%08X hold=%d serial=%u` — hold=0 fresh (DP mesh incl. RESEND-recovered frames), hold=1 hold-ring replay (network4); shim injects are flagged out (their `inject ... serial=` lines name them). SRVLOG-gated. |
+| R2 | `setHookCall` | `0x00435342` (the live `call TXResendReply` in PreprocessMessages' RX-`'X'` branch) | a peer's resend request answered — the stored wire copy goes back over the DP mesh (network14): `RESEND txrpl serial=%u to=%u`, always logged (fires only on real loss). The wrapper tail-calls the IDB pointer → network14's entry E9. |
+
+The R-seams are pure pass-through traces (wrapper tail-calls the trampoline/IDB pointer and returns its int — the wrapper-signature audit rule); a refusal costs only the trace lines. The vanilla `TXAcknowledgeMessage`/`TXResendRequest`/`SendStoredMessages`/`PurgeAcknowledgedStoredMessages` entries are NOT hookable (disabled or pre-hooked by network.cpp — §2.6 layer 2) and would trace dead code. New layout pins: `WaitingForAck`=0x1DD8, `Resend`=0x1DDC (the live ring base), `ResentToOther`=0x1330 (verified at .lst 0x00438DAE / 0x00438D9B / 0x004390A6). The inject trace now carries the GTD serial (`inject origin=N serial=S`) — the per-frame correlation key against the R-traces.
 
 Non-patching runtime access: `PlayerOptions.dcoID[]`, `CommandTurnIncrement`, `MaxGamePlayers`, `ProgramState` via named struct fields (layout pinned by `static_assert`); `comm` global 0x006A35E0; `DPInterface` global 0x006A376C.
 
@@ -158,11 +178,31 @@ Server grants `inc_q = 2 + ceil((RTT + jitter + margin) / τ)` per client via HE
 | `cheatdll/serverrelay.h/.cpp` | All seams + queue + state machine + logging |
 | `server/efserver.c` | Standalone Linux UDP server |
 | `server/protocol.h` | Shared datagram format |
-| `server/udp_relay.py` | Windows host UDP relay (127.0.0.1:4380 ↔ WSL2) |
+| `server/udp_relay.py` | Windows host UDP relay (127.0.0.1:4380 ↔ WSL2); `--drop-every K` forced-loss injection (§11) |
 | `server/test_client.py` | 2-client smoke test |
+| `server/trace_paths.py` | Per-serial delivery-path classifier for the RESEND/inject traces (§11) |
 | `server/install_service.py` | efserver systemd unit installer |
 | `server/dump_shim.py` / `dump_window.py` / `check_session.py` / `check_efserver.py` | Log analysis tools |
 | `server/dump_exe.py` / `probe_path.py` | Binary/PATH verification tools |
+
+---
+
+## 8.1 Delivery-path observability & forced-loss experiments
+
+Question this section answers experimentally: when a relayed frame is actually lost, does the RESEND recovery deliver it, and through which path? (Ground truth: §2.6.)
+
+**The levers:**
+
+- `udp_relay.py --drop-every K [--drop-dir down|up|both] [--drop-after S] [--drop-skip N] [--drop-peer PORT]` — deterministic loss: every Kth `SR_T_DATA` datagram (control frames always pass) is blackholed, per (client, direction) counter, armed after S seconds. `down` = efserver→client (receiver-side loss, the classic case); `up` = client→efserver (sender-side loss — the frame still entered the sender's repair store, peers gap on it). Client identity = its local UDP port (logged at relay startup as `new client ('127.0.0.1', PORT)`).
+- The verbose shim build (build with the `CL` env var — `$env:CL='/DEFPATCH_SERVERRELAY_VERBOSE'` before MSBuild — so the vcxproj stays clean) provides the per-frame `inject ... serial=` / `rx ... hold=` traces; `RESEND txrpl` is always-on (fires only on real loss).
+
+**The procedure (2 instances, relayed room):**
+
+1. Restart the relay with the drop lever (e.g. `--drop-every 4 --drop-dir down --drop-after 90`); launch both instances, join, launch the match; play ≥2 min past the arm time.
+2. Classify: `python server/trace_paths.py` (two newest logs) or with explicit paths.
+3. Expected signature for every dropped serial S — receiver log: **no `inject ... serial=S`**; `rx ... serial=S+1 .. hold=0` lines that never execute (parked in the hold ring), world trace dips; then `RESEND txrpl serial=S` on the **sender** (the peer's `'X'` request answered — network13/network14), then `rx ... serial=S hold=0` on the receiver (DP-native delivery), then `rx ... serial=S+1 hold=1` (hold-ring replay), and the world trace resumes — the turn stream recovers without the drop-timeout, which is the recovery proof.
+4. Success criteria: per-serial verdicts show the dropped lockstep serials (`>`/`D`/`M`) as `dp-recover` (rx hold=0, no inject, peer txrpl) while healthy ones are `relay`; aux types (`rx` without inject) are expected DP-native; zero `WATCHDOG`/`DP fallback` lines (the shim and pump stay healthy — only the relay dropped DATA).
+5. Baseline: the same session without the drop options must produce zero `RESEND txrpl` lines and zero `hold=1` replays (any there = real DP-mesh loss, also visible).
 
 ---
 
@@ -195,6 +235,11 @@ Server grants `inc_q = 2 + ceil((RTT + jitter + margin) / τ)` per client via HE
 | 0x1DA0 | `GTDSerialNo` | .lst (CommOut) |
 | 0x1DA8 | `DestMap[10]` | .lst (CommOut StoreForResend setup) |
 | 0x1DD0 | `RGE_Guaranteed_Delivery` (u8) | .lst (CommOut GTD branch check) |
+| 0x1DD8 | `WaitingForAck` (vanilla repair-store depth) | .lst (PurgeAcknowledgedStoredMessages `inc [edi+1DD8h]` at 0x00438DAE) — dead at runtime: Purge is disabled by setNetworkHooks |
+| 0x1DDC | `Resend*` | .lst (Purge `mov esi,[edi+1DDCh]`) — **live**: the ring base network12/14 index by `serial & 0x1FFF` (16-B entries), not the vanilla RESENDER[502]×56 |
+| 0x1330 | `ResentToOther` (cumulative timer re-sends) | .lst (SendStoredMessages `inc [esi+1330h]` at 0x004390A6) — dead at runtime: network13 replaces SendStoredMessages |
+| 0x1DE0 | `OnHold*` (hold ring base) | .lst + network.cpp network4/network11/network17 (`[edi+1DE0h]`, stride 0x18, `serial & 0x1FFF` slots) |
+| 0x1DE4 | per-player hold position / next-expected serial `[10]` | .lst ("+++First contact with P#%d Next Serial" at 0x0043536E; network4 `[esi+ebx*4+1DE4h]`) — replaces vanilla `PlayerHighSerialNumber`@0x2040 |
 | 0x1E34 | `PlayerOptions` base | derived: ProgramState − 8 |
 | 0x1E3C | `PlayerOptions.ProgramState` | network.cpp asm |
 | 0x1E48 | `PlayerOptions.dcoID[10]` | network.cpp asm |
