@@ -55,7 +55,7 @@
 #include <mstcpip.h>
 
 // ---------------------------------------------------------------------------
-// Handler layout pins (verified in .lst / network.cpp asm - docs §2.4).
+// Handler layout pins (verified in .lst / network.cpp asm - docs Appendix A).
 // If idb_types.h drifts from the shipped executable the build fails here
 // instead of silently corrupting comm state at runtime.
 // ---------------------------------------------------------------------------
@@ -284,7 +284,7 @@ static CRITICAL_SECTION g_sr_inLock;
 static std::deque<std::string> g_sr_outQ; // game -> socket (full datagrams)
 static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + wire message)
 
-// Socket-pump liveness (docs/server-relay-design.md §2.4). The 03:19 and
+// Socket-pump liveness (docs/server-relay-design.md §2.5). The 03:19 and
 // 02:48 sessions both lost the relay mid-match with the out-queue climbing
 // monotonically and the socket pump never looping again - the pump stopped
 // between two iterations and its in-thread loss detector died with it. The
@@ -834,7 +834,7 @@ static HANDLE sr_create_thread(unsigned(__stdcall* proc)(void*))
 // ---------------------------------------------------------------------------
 // Watchdog: samples the socket pump's phase. If the pump stops iterating for
 // >3 s, name the phase it wedged in - this is the evidence the next session
-// needs to pinpoint the mechanism behind the §2.4 stall.
+// needs to pinpoint the mechanism behind the §2.5 stall.
 // ---------------------------------------------------------------------------
 static unsigned WINAPI sr_watchdog_proc(void*)
 {
@@ -1403,7 +1403,7 @@ void setServerRelayHooks()
     // The pump must never block inside a WinSock call: make the socket
     // non-blocking so a stalled peer/relay can wedge recvfrom/sendto into
     // returning WSAEWOULDBLOCK instead of hanging the pump forever (the
-    // §2.4 stall leaves the out queue growing and the loss detector dead).
+    // §2.5 stall leaves the out queue growing and the loss detector dead).
     {
         u_long nonBlocking = 1;
         ioctlsocket(g_sr_sock, FIONBIO, &nonBlocking);

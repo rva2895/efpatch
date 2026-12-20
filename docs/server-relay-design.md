@@ -2,7 +2,7 @@
 
 **Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
-**Last updated:** 2026-12-20 (RESEND recovery delivery-path map §2.6, R1-R6 observability seams, forced-loss experiments §8.1)
+**Last updated:** 2026-12-21 (complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
 
 ## Constraint summary
 
@@ -169,26 +169,6 @@ turnMissedArray[counter] = timeGetTime() - bufferFramesZeroTime;   // the JUST-C
 4. **OOS detection cadence is ~60 turns (patched)** — a hypothetical divergence surfaces within ~33 s and hard-stops the game (`StopOnSyncFail=1`). The delivery counters + RESEND traces give faster signal. Byte-identical repair (§8.3) keeps the `'M'`/`worldrandom` stream consistent, so the detector remains sound under the relay.
 5. **The delay lever interacts with the client-side pacer** (a delayed client's `AnalyzeGameSpeed` sees high latency and may deepen its own buffer) — the stage-2 experiment showed pace parity anyway (1.82 tps both), i.e., the buffer model is gate-protected and did not diverge the pace.
 
-### 2.9 Stage-3 RESEND disposition — **skip storage at admission** for sim types; keep the full lane for the rest
-
-The cleanest cut is at **admission time**: H4's wrapper (`sr_sfr_hook`) checks the frame type and **skips `StoreForResend`/network12 entirely for sim types** (`'>'`/`'D'`/`'M'`, or whatever the divert set becomes). Aux frames keep the full lane.
-
-Why this is cleaner than filtering the pull/reply: the store's `Serial`-match lookup **misses naturally** on never-stored serials — network14 walks `Resend[serial & 0x1FFF].Serial == requested`, fails on the empty slot, and sends nothing. Empty slots and stale aux entries both miss exactly. So network13 (pull) and network14 (reply) need **zero changes**; the store's emptiness *is* the type discriminator, and no sim frame can ever be served DP-direct — the 3b hazard (pre-stamp proposal copy outracing the server's authoritative copy) is removed at the source.
-
-**Hard pairing requirement:** skipping storage removes the engine's ability to repair a *lost uplink* sim frame (peer-pull → lookup miss → nothing; counter stalls forever → field freeze — strictly worse than today's repairable loss). Therefore the skip lands **together with the shim↔server reliable uplink**:
-
-- the shim retains its own diverted sends in a small ring (serial → datagram; ~30 KB covers a 10 s stall);
-- efserver tracks the highest contiguous GTD serial per member (it already parses the payloads) and signals gaps (NACK down, or cumulative "received-through S" ACK piggybacked on HEARTBEAT);
-- the shim re-transmits gaps from its ring; the receiving engines dedup repeats by serial natively (serial ≤ counter → discarded).
-
-Sequencing: land the reliable uplink **first** (store kept — redundant but harmless), then the skip as the cleanup commit. Never the skip alone.
-
-Secondary benefit: dropping the store write removes network12's per-frame `operator_new` + copy on the diverted hot path.
-
-Unchanged: aux GTD frames keep store/pull/DP-direct reply (load-bearing for options/kick/vote integrity on non-guaranteed DP; rare traffic). `ExecuteIncoming`/hold ring stays as an inert safety net. The `'M'`/Sync OOS detector survives unchanged. Lookup-miss semantics verified in the decompile: network14 compares the slot's stored `Serial` field against the requested serial — empty slots and stale aux entries both miss cleanly, no false serves.
-
-Kept state: H4 continues storing diverted frames — the ring becomes the **uplink re-send source** (server serial-NACK → shim re-sends from `Resend[serial & 0x1FFF]` or a shim-level ring; either). Retired state: network13/14's sim-type pull/reply, the `'X'`/`'Y'`/`'A'` control frames; `ExecuteIncoming`/hold ring stays as an inert safety net (reliable in-order shim delivery should keep it empty). The `'M'`/Sync OOS detector survives unchanged and remains the independent divergence alarm (now validating the shim injection path as well).
-
 ### 2.8 The −derivation — CORRECTED (2026-12-21, from the `EvaluatePlayerMessage` `'D'` case at 0x00435425)
 
 Announce at turn entry X: `A = X + inc` (CommOut 0x439633: `ExecuteOnTurn = CommandTurnIncrement + current_turn`). **The receiver's recorded ack is `A − inc_receiver` — it subtracts the RECEIVER's own grant, not a fixed 2** (`ack = ExecuteOnTurn − PlayerOptions.CommandTurnIncrement`, monotonic-clamped into `LastTurnAck[origin]`). Gate into Z: `∀ acks ≥ Z − 1`.
@@ -204,6 +184,25 @@ Consequences:
 3. **Stage 3 retires this field-based gate entirely** — the server's turn stream replaces announce/ack, so `CommandTurnIncrement` and the receiver-side subtraction disappear. Until then, any code deriving acks from a *fixed* constant (rather than the receiver's own grant) would break asymmetric grants.
 4. The recovery machinery (serial space) never reads the field (verified: zero 0x1E74 references in 0x438690–0x43952F) — grants and repair are orthogonal, so the RESEND path cannot introduce grant-related divergence (see §8.3 for the single-writer rule that Stage 3 must preserve).
 
+### 2.9 Stage-3 RESEND disposition — **skip storage at admission** for sim types; keep the full lane for the rest
+
+The cleanest cut is at **admission time**: H4's wrapper (`sr_sfr_hook`) checks the frame type and **skips `StoreForResend`/network12 entirely for sim types** (`'>'`/`'D'`/`'M'`, or whatever the divert set becomes). Aux frames keep the full lane.
+
+Why this is cleaner than filtering the pull/reply: the store's `Serial`-match lookup **misses naturally** on never-stored serials — network14 walks `Resend[serial & 0x1FFF].Serial == requested`, fails on the empty slot, and sends nothing. Empty slots and stale aux entries both miss exactly. So network13 (pull) and network14 (reply) need **zero changes**; the store's emptiness *is* the type discriminator, and no sim frame can ever be served DP-direct — the 3b hazard (pre-stamp proposal copy outracing the server's authoritative copy) is removed at the source.
+
+**Hard pairing requirement:** skipping storage removes the engine's ability to repair a *lost uplink* sim frame (peer-pull → lookup miss → nothing; counter stalls forever → field freeze — strictly worse than today's repairable loss). Therefore the skip lands **together with the shim↔server reliable uplink**:
+
+- the shim retains its own diverted sends in a small ring (serial → datagram; ~30 KB covers a 10 s stall);
+- efserver tracks the highest contiguous GTD serial per member (it already parses the payloads) and signals gaps (NACK down, or cumulative "received-through S" ACK piggybacked on HEARTBEAT);
+- the shim re-transmits gaps from its ring; the receiving engines dedup repeats by serial natively (serial ≤ counter → discarded).
+
+**Kept/retired state:** the uplink re-send source for diverted frames is the **shim's own send ring** (diverted datagrams are retained until the server acks their serial; efserver detects uplink gaps and NACKs). The engine ring keeps storing **aux frames only** — their repair lane needs it; sim frames are never stored, so the ring holds no pre-authority copies any reply path could serve — the intro hazard is structurally absent. Retired with the lane: the `'X'`/`'Y'`/`'A'` control frames. `ExecuteIncoming`/the hold ring stay as an inert safety net (reliable in-order shim delivery keeps it empty). The `'M'`/Sync OOS detector survives unchanged and remains the independent divergence alarm (now validating the shim injection path as well).
+
+Sequencing: land the reliable uplink **first** (store kept — redundant but harmless), then the skip as the cleanup commit. Never the skip alone.
+
+Secondary benefit: dropping the store write removes network12's per-frame `operator_new` + copy on the diverted hot path.
+
+Unchanged: aux GTD frames keep store/pull/DP-direct reply (load-bearing for options/kick/vote integrity on non-guaranteed DP; rare traffic). `ExecuteIncoming`/hold ring stays as an inert safety net. The `'M'`/Sync OOS detector survives unchanged. Lookup-miss semantics verified in the decompile: network14 compares the slot's stored `Serial` field against the requested serial — empty slots and stale aux entries both miss cleanly, no false serves.
 
 ---
 
@@ -416,12 +415,38 @@ Consequences worth keeping:
 
 ---
 
-## 9. Next steps
+## 9. Stage-3 implementation plan (sequenced; each step independently testable)
 
-1. Run a fresh 2-player session with the hardened DLL: diverts must drain (`q` stays ≤2), injects must appear, and both routes must hold for ≥5 min of in-game play.
-2. If the pump stall recurs, the watchdog's `WATCHDOG ... phase %u` line names the wedged call (flush/upkeep/recv/process) — take it from there; gameplay meanwhile still falls back to DP via the game-thread detector.
-3. Stage 2: server-side `inc_q` grants + field bracket activation.
-4. Stage 3: server turn authority (see docs §8).
+Ground rules carried from the audits: single-writer (§2.9 intro), type-split repair lanes (§2.9), the server clock is never min-ack-gated (§6.2), anti-flap persistence on any pacing computation (§6.1).
+
+**S1 — shim↔server reliable uplink** *(protocol + shim + efserver; no engine change)*
+- shim retains diverted uplink datagrams in a send-ring (serial → bytes) until acked; efserver tracks the highest contiguous GTD serial per member, detects gaps, NACKs (down) — shim re-transmits from the ring.
+- **Test (protocol-level)**: drop lever on the UP direction; harness verifies no uplink frame is ever lost to the turn stream (NACK/re-send visible in logs); delivery counters unaffected.
+- Independent: yes — engine untouched.
+
+**S2 — server replay window (downlink)** *(efserver only)*
+- retain streamed turn data per member (ring ≈ W×τ + margin); shim NACKs downlink serial gaps → server re-streams byte-identical datagrams.
+- **Test (protocol-level)**: drop lever on the DOWN direction; harness verifies every dropped frame arrives via replay; clients see a gapless stream.
+- Independent: yes — pairs with S1 but lands separately.
+
+**S3 — RESEND retirement for sim types** *(shim + engine; requires S1+S2)*
+- H4's wrapper skips network12 for sim types (§2.9); the store keeps aux frames only; network13/14 stay untouched (their sim-serial lookups miss naturally — verified semantics).
+- **Test (in-engine)**: forced-loss session with S1+S2 active — recovery runs exclusively via the shim↔server lane; the `frames acted` report shows `dp=` lockstep count → 0; aux counters unchanged; no stalls, no OOS.
+- Gate: without S1+S2 this step converts repairable loss into a freeze — never land it early.
+
+**S4 — server turn stamping (protocol level)** *(efserver + shim)*
+- efserver assigns ExecuteOnTurn at admission (arrival order within the turn-collection window; late commands → next turn), stamps the streamed frames, and fans out to **all** members including the originator.
+- **Test (protocol-level)**: harness clients send commands; verify monotonic server stamps, echo to the originator, and identical turn assignment on every receiving client.
+
+**S5 — stream-driven client turn advance** *(shim + engine; the 3b core)*
+- the DoCycle hook seam (0x432E46 — ours) gates the turn advance on stream availability ("next turn's data present") instead of the buffer clock; the originator's local self-add is suppressed (the stream echo is the only execution source — verify where `new_command` self-adds first); buffer model, `AnalyzeGameSpeed`, `'S'`, grants, announce/ack, H3 retire from the clock role.
+- **Test (in-engine)**: the stage-2 asymmetric session repeated — field pace = τ_game for everyone (≈4 tps at 250 ms, vs 1.82 tps measured in Stage 2), the delayed client trails privately within W×τ, delivery counters show `dp=` → aux only, no OOS.
+- Risk note: this touches the engine's execution path — the highest-risk step; land on a stable 3a checkpoint.
+
+**S6 — control-plane cleanup** *(shim + efserver)*
+- retire `'1'`/`'2'`/`'D'`-announce/`'S'`/grant/H3; the server owns pace changes (originates `'S'`-equivalents as a virtual serial origin, or as stream metadata); `'M'` stays (OOS detection). The game-speed setting must reach the server (lobby option or config — open item, see §10).
+
+Exit criteria for the whole stage: the Stage-2 asymmetric test re-run — clean client at τ_game real-time, delayed client trailing privately, zero OOS, and the `frames acted` report showing all lockstep frames server-streamed.
 
 ---
 
