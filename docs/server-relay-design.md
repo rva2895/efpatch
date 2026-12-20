@@ -101,6 +101,9 @@ Installed once at init by `setServerRelayHooks()` from `setHooksCC()`/`setHooksE
 | H5 | `setHook` | `0x0043D160` (`UpdatePlayer`, __thiscall, IDB-verified) | `__fastcall(thisp, edx, PlayerNo, Notify)` wrapper: post-call roster event -> lobby connect / re-home. |
 | H6 | `setHook` | `0x0043B9D0` (`InitializePlayers`, __thiscall) | post-call roster reset event (comm init + session close) -> arms the leave debounce. |
 | H7 | `setHook` | `0x004369E0` (`DropDeadPlayer`, __thiscall) | post-call roster removal event. |
+| H8 | `setHook` | `0x0043C5C0` (`PackPlayersDown`, __thiscall) | post-call: match-start roster compaction (renumbers `Me`/`dcoID[]` silently — no `UpdatePlayer` calls); absorbed while the countdown lock is armed. |
+| H9 | `setHook` | `0x005195B0` (`TribeMPSetupScreen::startGame`, __thiscall) | post-call: countdown begins → room LOCKed server-side (relocation decisions frozen). |
+| H10 | `setHook` | `0x0051ACD0` (`TribeMPSetupScreen::cancelScreen`, __thiscall) | post-call: countdown cancelled → room UNLOCKed. |
 
 Non-patching runtime access: `PlayerOptions.dcoID[]`, `CommandTurnIncrement`, `MaxGamePlayers`, `ProgramState` via named struct fields (layout pinned by `static_assert`); `comm` global 0x006A35E0; `DPInterface` global 0x006A376C.
 
@@ -120,17 +123,17 @@ Field stays 2 everywhere. Pace = star-max via H3. Verified in-engine: 04:55 sess
 
 ### 5.1 Lobby lifecycle (sessions scoped to the DP session)
 
-The connection now mirrors the DirectPlay session instead of living for the process lifetime, and it is **event-driven through engine hooks — no engine-state polling**:
+The connection mirrors the DirectPlay session and is **event-driven through engine hooks - no engine-state polling**:
 
-- **Event sources (H5/H6/H7, post-hooks on the comm handler's player-table API, all IDB-verified addresses):** `UpdatePlayer` (roster change — fires right after the engine processes a DP add/"Rcvd DPID"), `InitializePlayers` (roster reset at comm init and session close), `DropDeadPlayer` (removal). All run on the game thread inside the engine's own call; each post-hook runs one cheap roster scan.
-- **Connect:** first roster event with a non-empty roster while in a multiplayer session (`Multiplayer != 0`, `!ShuttingDown`) → capture the room key → HELLO loop → WELCOME (room-local slot). HELLO payload is the 16-byte room key (all-zero payload = legacy default room for test tools).
-- **Room key** = the DPID of the first nonzero roster slot (`PlayerOptions.dcoID[1..8]`). DP player IDs are session-global — every member sees the same id for a given player — and minted per session, so the first member's DPID is shared by the whole lobby and unique across concurrent lobbies. Joiner roster sync can arrive in any order, so a key change while connected re-homes (BYE + reconnect under the new key).
-- **Match start / end:** the connection persists across matches within the same lobby; relay scope stays lockstep `'>'/'D'/'M'` only (docs §2.2).
-- **Leave:** roster-clear event (session close re-initializes the player table to empty) arms a 5 s debounce, fired by the pump upkeep tick → BYE ×2 → disconnect, token/slot cleared. No chat spam — leaving a lobby is normal. BYE frees the server slot immediately (no 10 s timeout).
-- **Server:** rooms keyed by that 16-byte key (`room_by_key`), per-room slots/tokens/heartbeats/timeouts, room-local DATA fan-out and DROPPED broadcasts, empty rooms GC'd after 20 s. Verified: concurrent-lobby smoke test (`test_client.py <ip> <port> rooms`) — two lobbies with independent slot spaces, in-room DATA isolation, zero cross-lobby leak, BYE slot reuse — all PASS through the host relay.
-- Observed fact (05:29 session): the handler's `SessionGUID` stays GUID_NULL through a normal hosted lobby, so the session GUID is NOT usable as presence/key — the roster DPIDs are. The field remains pinned by static_assert for layout documentation only.
+- **Event sources:** H5 UpdatePlayer post, H6 InitializePlayers post (roster wipe in UnlinkCurrentLevel), H7 DropDeadPlayer post, H8 PackPlayersDown post (the engine match-start compaction - verified: it renumbers Me/dcoID[] silently, without UpdatePlayer calls, and runs inside startGame's launch sequence via ClearPlayersAcknowledged), plus the H2 post-hook reconciling after every pump. All run on the game thread.
+- **Room creation is host-only.** The shim knows host-ness from MeHost (set in CreateMultiplayerGame and by DP host messages in EvaluateSystemMessage; both in-pump). Host sends HELLO{key, selfDPID, epoch, expectedHumans, flags(host)} = create-or-rejoin; joiner sends FIND = join-or-NOROOM, never creates. Server member ids are internal, frozen at join, never renumbered; the {memberId -> DPID} table is broadcast (SLOTTABLE) on every membership change.
+- **Inject resolution is DPID-direct:** incoming DATA carries the origin member id; the shim maps id -> DPID via the table and passes dcoFrom = origin-DPID to PreprocessMessages. The engine resolves DPID->player itself - so PackPlayersDown compaction, Me reassignment and in-game host migration never affect routing. (Stage-1 dcoID[server-slot] attribution worked only because join order matched engine slots.)
+- **Room key** = the first nonzero roster DPID (session creator). DPIDs are session-global (all members agree) and minted per session (unique per lobby). A key change while UNLOCKED re-homes (BYE + reconnect); while LOCKED (countdown) the key is frozen - the change is the match-start compaction and is absorbed.
+- **Completeness gate:** expectedHumans (live nonzero-DPID roster count, recomputed on every roster event) vs the server seated count (SLOTTABLE size). Divert requires a complete room; incomplete => the DP mesh carries the match instead of a hang. Covers post-relocation stragglers and racing joins.
+- **Countdown lock:** H9 startGame post => LOCK{key} to the server + lock armed (verified: compaction and ProgramState=5 happen at launchGame, inside the lock window; the roster is untouched during the countdown). H10 cancelScreen post => UNLOCK + unlock. While locked: no re-key, no re-home, no relocation. In-game RELOCATE is refused (PackPlayersDown-seen flag).
+- **Relocation (pregame, director-less):** members probe fleet peers (PING/PONG, stateless) and report vectors (REPORT); the hosting server evaluates RMS (squared-mean) per candidate - the peer must beat local by >=20% with a 30 s dwell, room unlocked - then bursts RELOCATE{key, addr, epoch} x3, tombstones the key (REDIRECT for stragglers, superseded by newer epochs) and frees the room. Members BYE + re-form on the target (host creates, joiners FIND). Chat suppressed on relocation reconnects. Verified end-to-end with two peer-configured efservers (test_client.py <ip> <port> relocate): RELOCATE => re-form on B => DATA relays => straggler REDIRECT => joins as slot 3.
+- **Fallback ladder:** server death mid-match => same-server reconnect => DP mesh (stage-3 migration out of scope); FIND exhausted + roster stable => host creates on its own server; REDIRECT target dead => FIND continues => DP mesh floor.
 
----
 
 ## 6. Stage 2 — per-client pipeline (field + wrap)
 

@@ -18,6 +18,12 @@
 //   H6  hooktramp 0x0043B9D0 (InitializePlayers, post): roster reset event
 //       (comm init + session close) -> arms the leave debounce.
 //   H7  hooktramp 0x004369E0 (DropDeadPlayer, post): roster removal event.
+//   H8  hooktramp 0x0043C5C0 (PackPlayersDown, post): match-start roster
+//       compaction - absorbed while the countdown lock is armed.
+//   H9  hooktramp 0x005195B0 (TribeMPSetupScreen::startGame, post): countdown
+//       begins -> room locked (LOCK datagram to the server).
+//   H10 hooktramp 0x0051ACD0 (TribeMPSetupScreen::cancelScreen, post):
+//       countdown cancelled -> room unlocked (UNLOCK datagram).
 //
 // All binary patching goes through common.cpp APIs (writeDword/writeData/
 // setHook/hooktramp_install). Dormant until the engine enters a DirectPlay
@@ -119,6 +125,9 @@ void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
 void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
 void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
 void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
+void* g_sr_tramp_ppd = nullptr;           // PackPlayersDown (match-start compaction)
+void* g_sr_tramp_sg = nullptr;            // TribeMPSetupScreen::startGame (lock)
+void* g_sr_tramp_cs = nullptr;            // TribeMPSetupScreen::cancelScreen (unlock)
 
 static SOCKET g_sr_sock = INVALID_SOCKET;
 static HANDLE g_sr_thread = NULL;
@@ -135,7 +144,7 @@ static DWORD g_sr_lastDropLog = 0;
 static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
 static bool g_sr_wasActive = false;        // socket thread: session was active before loss
 
-// Lobby lifecycle (event-driven via the H5/H6/H7 hooks - see below). The
+// Lobby lifecycle (event-driven via the H5/H6/H7/H8 hooks - see below). The
 // hooks run on the game thread (DP message processing); the absent-debounce
 // timer is fired by the socket pump's upkeep tick. g_sr_roomKey is written
 // by the game thread BEFORE raising g_sr_state to 1 (x86 TSO + the
@@ -143,6 +152,30 @@ static bool g_sr_wasActive = false;        // socket thread: session was active 
 // while state == 1).
 static uint8_t g_sr_roomKey[16] = { 0 };
 static volatile DWORD g_sr_absentSince = 0;   // 0 = present, else first-absent tick (ms)
+// live membership facts, refreshed by the roster events (game thread only)
+static uint32_t g_sr_selfDPID;                // dcoID[Me]
+static uint16_t g_sr_expectedHumans;          // nonzero-dcoID count (room seat target)
+static volatile LONG g_sr_isHost;             // MeHost at last roster event
+static volatile LONG g_sr_locked;             // countdown started (startGame hook)
+static volatile LONG g_sr_seenCompaction;     // PackPlayersDown fired for this countdown
+static volatile LONG g_sr_relocating;         // suppress chat on relocation reconnect
+// server slot table: {memberId -> DPID}, pushed by the server (SLOTTABLE).
+// Injects resolve origin member id -> origin DPID -> PreprocessMessages;
+// engine-side slot numbering is never depended upon.
+#define SR_MAX_PEERS         8   // fleet relay peers the shim will probe/report
+static CRITICAL_SECTION g_sr_tblLock;
+static struct { uint8_t id; uint32_t dpid; } g_sr_tbl[SR_MAX_SLOTS];
+static volatile LONG g_sr_tblCount;
+static volatile LONG g_sr_tblValid;           // a SLOTTABLE has been received
+static volatile LONG g_sr_relocEpoch;         // last relocation epoch seen
+// fleet peers (learned via FLEET; probed + reported while in the lobby) - all
+// socket-thread state
+static struct { uint32_t ip; uint16_t port; uint32_t rtt; uint64_t probed; } g_sr_fleet[SR_MAX_PEERS];
+static int g_sr_fleetN;
+static int g_sr_probeIdx;
+static int g_sr_probePending;             // a PING is outstanding
+static uint64_t g_sr_probeSent;
+static uint64_t g_sr_lastReport;
 
 // chat pending bits (drained by sr_pump_pre on the game thread)
 #define SR_CHAT_JOINED       1
@@ -182,6 +215,9 @@ static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + 
 #define SR_PHASE_PROBE    43
 #define SR_PHASE_DATA     44
 #define SR_PHASE_DROPPED  45
+#define SR_PHASE_SLOTTABLE 46
+#define SR_PHASE_FLEET    47
+#define SR_PHASE_RELOCATE 48
 static volatile LONG g_sr_phase = 0;       // socket thread sets, watchdog reads
 static volatile LONG g_sr_iterStamp = 0;   // socket thread: timeGetTime at pump top
 static volatile LONG g_sr_flushSerial = 0; // socket thread: +1 per pump iteration
@@ -199,6 +235,16 @@ static LONG g_sr_qHighSerial = -1;
 static bool session_active()
 {
     return InterlockedCompareExchange(&g_sr_state, 0, 0) == 2;
+}
+
+// Room-completeness gate: divert only when every lobby human is seated in the
+// relay room (server's SLOTTABLE member count == our live roster humans).
+// Anti-split-brain guard for relocations and racing joins; with a server that
+// never sent a SLOTTABLE (legacy) the gate is pass-through.
+static bool sr_room_complete(void)
+{
+    if (!InterlockedCompareExchange(&g_sr_tblValid, 0, 0)) return true;
+    return (uint16_t)InterlockedCompareExchange(&g_sr_tblCount, 0, 0) == g_sr_expectedHumans;
 }
 
 static bool sr_try_divert(const void* buf, uint32_t len)
@@ -324,23 +370,42 @@ static void sr_disconnect(const char* why)
 }
 
 // Roster event (game thread): the connect / re-home / arm-debounce decision.
+// Also refreshes the live membership facts (selfDPID, expectedHumans, isHost)
+// on every call.
 static void sr_on_roster_changed(TCommunications_Handler* h)
 {
     if (!h) return;
+    g_sr_selfDPID = (h->Me >= 1 && h->Me <= 8) ? h->PlayerOptions.dcoID[h->Me] : 0;
+    uint16_t humans = 0;
+    for (int i = 1; i <= 8; ++i)
+        if (h->PlayerOptions.dcoID[i]) ++humans;
+    g_sr_expectedHumans = humans;
+    InterlockedExchange(&g_sr_isHost, h->MeHost ? 1 : 0);
+
     uint8_t key[16] = { 0 };
     bool roster = sr_roster_key(h, key);
+    bool present = roster && !h->ShuttingDown && h->Multiplayer;
     LONG st = InterlockedCompareExchange(&g_sr_state, 0, 0);
 
-    if (roster && !h->ShuttingDown && h->Multiplayer) {
+    if (present) {
         g_sr_absentSince = 0;
         if (st == 0) {
             memcpy(g_sr_roomKey, key, 16);
-            log("serverrelay: DP session up (room %08X) -> connecting",
-                *(const uint32_t*)key);
+            log("serverrelay: DP session up (room %08X, %u humans) -> connecting",
+                *(const uint32_t*)key, humans);
             InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
-        } else if (memcmp(key, g_sr_roomKey, 16) != 0) {
-            // roster changed underneath us (join-order sync, host migration):
-            // re-home under the new key
+            return;
+        }
+        // room key changed underneath us: re-home under the new key - UNLESS
+        // the countdown lock is armed, in which case the change is the
+        // match-start compaction (PackPlayersDown) and the room stays put
+        // (the server-side room is keyed by the pre-compaction key; injects
+        // resolve by DPID, so the engine renumbering is absorbed)
+        if (memcmp(key, g_sr_roomKey, 16) != 0) {
+            if (InterlockedCompareExchange(&g_sr_locked, 0, 0)) {
+                SRVLOG("roster renumbered while locked - room key frozen");
+                return;
+            }
             log("serverrelay: room key changed %08X -> %08X -> rejoining",
                 *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
             sr_disconnect("room rekeyed");
@@ -353,6 +418,53 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
     if (st != 0 && !g_sr_absentSince)
         g_sr_absentSince = timeGetTime();   // roster gone: arm the debounce
                                             // (fired by the pump upkeep tick)
+}
+
+// H8: PackPlayersDown post-hook (__thiscall(this)) - match-start compaction.
+// Fires inside startGame's launch sequence, while the countdown lock is
+// armed: the renumbering is absorbed (DPID-direct injects) and the room key
+// stays frozen.
+static void __fastcall sr_ppd_hook(TCommunications_Handler* thisp, void* edx)
+{
+    ((void(__fastcall*)(TCommunications_Handler*, void*))g_sr_tramp_ppd)(thisp, edx);
+    InterlockedExchange(&g_sr_seenCompaction, 1);
+    sr_on_roster_changed(thisp);
+}
+
+// H9: TribeMPSetupScreen::startGame post-hook (__thiscall(this, countdown)) -
+// the launch countdown begins: lock the room + tell the server.
+static void __fastcall sr_sg_hook(void* thisp, void* edx, int countdown)
+{
+    ((void(__fastcall*)(void*, void*, int))g_sr_tramp_sg)(thisp, edx, countdown);
+    InterlockedExchange(&g_sr_seenCompaction, 0);
+    if (InterlockedExchange(&g_sr_locked, 1) == 0)
+        log("serverrelay: countdown started -> room locked");
+    if (InterlockedCompareExchange(&g_sr_state, 0, 0) != 0) {
+        uint32_t k32;
+        memcpy(&k32, g_sr_roomKey, 4);
+        uint8_t d[SR_HEADER_LEN + 4];
+        uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_LOCK, 0, (uint8_t*)&k32, 4);
+        if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
+                      (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+    }
+}
+
+// H10: TribeMPSetupScreen::cancelScreen post-hook (__thiscall(this, t)) -
+// countdown cancelled / screen exited: unlock + tell the server.
+static void __fastcall sr_cs_hook(void* thisp, void* edx, int lobbyTimeout)
+{
+    ((void(__fastcall*)(void*, void*, int))g_sr_tramp_cs)(thisp, edx, lobbyTimeout);
+    if (InterlockedExchange(&g_sr_locked, 0) == 1) {
+        log("serverrelay: countdown cancelled -> room unlocked");
+        if (InterlockedCompareExchange(&g_sr_state, 0, 0) != 0) {
+            uint32_t k32;
+            memcpy(&k32, g_sr_roomKey, 4);
+            uint8_t d[SR_HEADER_LEN + 4];
+            uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_UNLOCK, 0, (uint8_t*)&k32, 4);
+            if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
+                          (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+        }
+    }
 }
 
 // H5: UpdatePlayer post-hook (__thiscall(this, PlayerNo, Notify))
@@ -412,20 +524,34 @@ static void sr_pump_pre(TCommunications_Handler* h)
 
         do {
             if (frame.size() < 2) break;
-            uint8_t slot = (uint8_t)frame[0];
+            uint8_t origin = (uint8_t)frame[0];
             uint32_t len = (uint32_t)frame.size() - 1;
             const char* payload = frame.data() + 1;
-            SRVLOG("inject slot=%u len=%u type0=%02X", slot, len,
+            SRVLOG("inject origin=%u len=%u type0=%02X", origin, len,
                    len >= 1 ? (unsigned)((const uint8_t*)payload)[0] : 0);
-            if (slot < 1 || slot > maxPlayers || len < 1 || len > SR_HARD_MAX) {
+            if (len < 1 || len > SR_HARD_MAX) {
                 DWORD now = timeGetTime();
                 if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
                 g_sr_lastDropLog = now;
-                log("serverrelay: dropped inbound frame slot=%u len=%u", slot, len);
+                log("serverrelay: dropped inbound frame origin=%u len=%u", origin, len);
                 break;
             }
-            DPID dcoFrom = h->PlayerOptions.dcoID[slot];
-            if (!dcoFrom) break;
+            // origin member id -> origin DPID (server-pushed table); the
+            // engine resolves the DPID itself, so engine-side renumbering
+            // (PackPlayersDown, host migration) never affects routing
+            uint32_t dcoFrom = 0;
+            EnterCriticalSection(&g_sr_tblLock);
+            for (uint8_t i = 0; i < (uint8_t)g_sr_tblCount; ++i) {
+                if (g_sr_tbl[i].id == origin) { dcoFrom = g_sr_tbl[i].dpid; break; }
+            }
+            LeaveCriticalSection(&g_sr_tblLock);
+            if (!dcoFrom) {
+                DWORD now = timeGetTime();
+                if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
+                g_sr_lastDropLog = now;
+                log("serverrelay: dropped inbound frame origin=%u (not in slot table)", origin);
+                break;
+            }
             TCommunications_Handler__PreprocessMessages(h, len, (char*)payload, dcoFrom, 0, 0);
         } while (0);
 
@@ -444,6 +570,10 @@ static void sr_pump_post(TCommunications_Handler* h)
         BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
         *f = (BYTE)grant;
     }
+    // the engine's pump just processed every queued DP system message
+    // (EvaluateSystemMessage -> player add/remove): reconcile the relay room
+    // state against the resulting roster
+    sr_on_roster_changed(h);
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +598,8 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
         why = "session-inactive";
     else if (type != '>' && type != 'D' && type != 'M')
         why = "aux-type";
+    else if (!sr_room_complete())
+        why = "room-incomplete";
     else if (!sr_try_divert(buf, len))
         why = "divert-refused";
     else
@@ -597,10 +729,23 @@ static unsigned WINAPI sr_thread_proc(void*)
         DWORD now = timeGetTime();
 
         // --- session upkeep ---
-        if (st == 1 && now - lastHello >= 500) {           // connecting: HELLO loop
+        if (st == 1 && now - lastHello >= 500) {           // connecting: HELLO (host, create-or-join)
+                                                           // or FIND (joiner, join-or-NOROOM)
             lastHello = now;
-            uint8_t d[SR_HEADER_LEN + 16];                 // payload: 16-byte room key
-            uint32_t n = sr_build(d, sizeof d, 0, SR_T_HELLO, 0, g_sr_roomKey, 16);
+            uint8_t pl[16];
+            uint32_t k32;
+            memcpy(&k32, g_sr_roomKey, 4);
+            uint32_t ep = (uint32_t)InterlockedCompareExchange(&g_sr_relocEpoch, 0, 0);
+            memcpy(pl + 0, &k32, 4);
+            memcpy(pl + 4, &g_sr_selfDPID, 4);
+            memcpy(pl + 8, &ep, 4);
+            pl[12] = (uint8_t)(g_sr_expectedHumans & 0xFF);
+            pl[13] = (uint8_t)(g_sr_expectedHumans >> 8);
+            pl[14] = InterlockedCompareExchange(&g_sr_isHost, 0, 0) ? 1 : 0;
+            pl[15] = 0;
+            uint8_t d[SR_HEADER_LEN + sizeof pl];
+            uint32_t type = InterlockedCompareExchange(&g_sr_isHost, 0, 0) ? SR_T_HELLO : SR_T_FIND;
+            uint32_t n = sr_build(d, sizeof d, 0, (uint8_t)type, 0, pl, sizeof pl);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
         if (st != 0 && now - lastKeepalive >= 1000) {
@@ -625,6 +770,52 @@ static unsigned WINAPI sr_thread_proc(void*)
         if (st != 0 && g_sr_absentSince && now - g_sr_absentSince > 5000) {
             sr_disconnect("DP session down");
             st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+        }
+
+        // --- fleet probing + RTT reporting (only while seated and unlocked;
+        //     inert in the single-server deployment: no peers to probe) ---
+        if (st == 2 && g_sr_fleetN > 0 && !InterlockedCompareExchange(&g_sr_locked, 0, 0)) {
+            int idx = g_sr_probeIdx % g_sr_fleetN;
+            if (g_sr_probeSent && now - g_sr_probeSent > 1000) {
+                g_sr_probePending = 0;                 // probe timed out
+            }
+            if (!g_sr_probePending) {
+                uint32_t t = now;
+                uint8_t d[SR_HEADER_LEN + 4];
+                uint32_t n = sr_build(d, sizeof d, 0, SR_T_PING, 0, (uint8_t*)&t, 4);
+                sockaddr_in peer = {};
+                peer.sin_family = AF_INET;
+                peer.sin_addr.s_addr = g_sr_fleet[idx].ip;
+                peer.sin_port = htons(g_sr_fleet[idx].port);
+                sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&peer, sizeof peer);
+                g_sr_probeSent = now;
+                g_sr_probePending = 1;
+                g_sr_probeIdx++;
+            }
+            if (now - g_sr_lastReport >= 2000) {
+                g_sr_lastReport = now;
+                uint32_t k32;
+                memcpy(&k32, g_sr_roomKey, 4);
+                uint8_t pl[SR_HEADER_LEN + 5 + SR_MAX_PEERS * 10];
+                uint32_t n = sr_build(pl, sizeof pl, g_sr_token, SR_T_REPORT, 0, (uint8_t*)&k32, 4);
+                if (n) {
+                    uint32_t off = n;
+                    uint8_t cnt = 0;
+                    pl[off++] = 0;
+                    for (int i = 0; i < g_sr_fleetN; ++i) {
+                        if (!g_sr_fleet[i].probed) continue;
+                        memcpy(pl + off, &g_sr_fleet[i].ip, 4);
+                        pl[off + 4] = (uint8_t)(g_sr_fleet[i].port & 0xFF);
+                        pl[off + 5] = (uint8_t)(g_sr_fleet[i].port >> 8);
+                        memcpy(pl + off + 6, &g_sr_fleet[i].rtt, 4);
+                        off += 10;
+                        ++cnt;
+                    }
+                    pl[n] = cnt;
+                    if (cnt) sendto(g_sr_sock, (const char*)pl, (int)off, 0,
+                                    (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+                }
+            }
         }
 
         // --- receive ---
@@ -674,7 +865,10 @@ static unsigned WINAPI sr_thread_proc(void*)
             if (wrtt) InterlockedExchange(&g_sr_rtt, wrtt);
             bool first = (InterlockedCompareExchange(&g_sr_state, 0, 0) != 2);
             InterlockedExchange(&g_sr_state, 2);
-            sr_chat_or(&g_sr_chatPending, first ? SR_CHAT_JOINED : SR_CHAT_RECONNECTED);
+            if (!InterlockedCompareExchange(&g_sr_relocating, 0, 0))
+                sr_chat_or(&g_sr_chatPending, first ? SR_CHAT_JOINED : SR_CHAT_RECONNECTED);
+            else
+                InterlockedExchange(&g_sr_relocating, 0);   // relocation done
             g_sr_wasActive = true;
             log("serverrelay: joined as slot %u (grant=%u, rtt=%u)", aux, wgrant, wrtt);
             SRVLOG("pump: WELCOME done slot=%u", (unsigned)aux);
@@ -722,10 +916,96 @@ static unsigned WINAPI sr_thread_proc(void*)
             SRVLOG("pump: DATA pushed");
             break;
         }
-        case SR_T_DROPPED:
-            InterlockedExchange(&g_sr_phase, SR_PHASE_DROPPED);
-            log("serverrelay: slot %u dropped by server", aux);
+        case SR_T_FLEET: {
+            // payload: u8 n, n x {u32 ip, u16 port}
+            InterlockedExchange(&g_sr_phase, SR_PHASE_FLEET);
+            if (plen < 1 || plen < (uint32_t)(1 + payload[0] * 6)) break;
+            uint8_t n = payload[0];
+            if (n > SR_MAX_PEERS) break;
+            g_sr_fleetN = 0;
+            for (uint8_t i = 0; i < n; ++i) {
+                const uint8_t* e = payload + 1 + i * 6;
+                uint32_t ip; uint16_t port;
+                memcpy(&ip, e, 4);
+                port = (uint16_t)(e[4] | (e[5] << 8));
+                if (!ip || !port) continue;
+                g_sr_fleet[g_sr_fleetN].ip = ip;
+                g_sr_fleet[g_sr_fleetN].port = port;
+                g_sr_fleet[g_sr_fleetN].rtt = 0;
+                g_sr_fleet[g_sr_fleetN].probed = 0;
+                g_sr_fleetN++;
+            }
+            g_sr_probeIdx = 0;
+            g_sr_probePending = 0;
+            SRVLOG("pump: FLEET n=%u", (unsigned)g_sr_fleetN);
             break;
+        }
+        case SR_T_RELOCATE:
+        case SR_T_REDIRECT: {
+            // payload: u32 roomKey, u32 ip, u16 port, u32 epoch
+            InterlockedExchange(&g_sr_phase, SR_PHASE_RELOCATE);
+            if (plen < 14) break;
+            uint32_t k32, ip, ep; uint16_t port;
+            memcpy(&k32, payload, 4);
+            memcpy(&ip, payload + 4, 4);
+            port = (uint16_t)(payload[8] | (payload[9] << 8));
+            memcpy(&ep, payload + 10, 4);
+            uint32_t curEp = (uint32_t)InterlockedCompareExchange(&g_sr_relocEpoch, 0, 0);
+            bool in_game = InterlockedCompareExchange(&g_sr_seenCompaction, 0, 0) != 0;
+            bool key_ok = (memcmp(&k32, g_sr_roomKey, 4) == 0);
+            bool src_ok = (from.sin_addr.s_addr == g_sr_srv.sin_addr.s_addr &&
+                           from.sin_port == g_sr_srv.sin_port);
+            bool same = (ip == g_sr_srv.sin_addr.s_addr && htons(port) == g_sr_srv.sin_port);
+            if (!key_ok || !src_ok || ep < curEp || in_game || !ip || !port || same) {
+                SRVLOG("pump: %s ignored (key=%d src=%d ep=%u/%u in_game=%d same=%d)",
+                       type == SR_T_RELOCATE ? "RELOCATE" : "REDIRECT",
+                       key_ok, src_ok, ep, curEp, in_game, same);
+                break;
+            }
+            InterlockedExchange(&g_sr_relocEpoch, (LONG)ep);
+            in_addr tgt; tgt.s_addr = ip;
+            log("serverrelay: %s -> relocating room %08X to %s:%u (epoch %u)",
+                type == SR_T_RELOCATE ? "server decision" : "redirected",
+                k32, inet_ntoa(tgt), port, ep);
+            // relocate: clean BYE to the old server, then re-target
+            send_bye();
+            g_sr_srv.sin_addr.s_addr = ip;
+            g_sr_srv.sin_port = htons(port);
+            InterlockedExchange(&g_sr_state, 1);           // HELLO/FIND loop re-targets
+            InterlockedExchange(&g_sr_token, 0);
+            InterlockedExchange(&g_sr_slot, 0);
+            InterlockedExchange(&g_sr_relocating, 1);      // suppress reconnect chat
+            InterlockedExchange(&g_sr_tblValid, 0);        // new server: table pending
+            InterlockedExchange(&g_sr_tblCount, 0);
+            break;
+        }
+        case SR_T_ROOM_CLOSED:
+            // host left the lobby; the room dissolved on the server. The local
+            // DP roster-clear (H6) will follow; tear the relay state down now.
+            log("serverrelay: room closed by server -> disconnected");
+            InterlockedExchange(&g_sr_state, 0);
+            InterlockedExchange(&g_sr_token, 0);
+            InterlockedExchange(&g_sr_slot, 0);
+            break;
+        case SR_T_PONG: {
+            // fleet-probe reply (from a peer we PINGed) - distinct from the
+            // server's PROBE/PONG pair, matched by source address
+            if (!g_sr_probePending || plen < 4) break;
+            int idx = (g_sr_probeIdx - 1) % g_sr_fleetN;
+            if (idx < 0) idx += g_sr_fleetN;
+            if (from.sin_addr.s_addr != g_sr_fleet[idx].ip ||
+                htons(g_sr_fleet[idx].port) != from.sin_port)
+                break;
+            uint32_t tSent;
+            memcpy(&tSent, payload, 4);
+            uint64_t sent = tSent;
+            uint32_t rtt = (now >= sent && now - sent < 60000) ? (uint32_t)(now - sent) : 60000;
+            g_sr_fleet[idx].rtt = rtt;
+            g_sr_fleet[idx].probed = now;
+            g_sr_probePending = 0;
+            SRVLOG("pump: fleet probe rtt=%u", rtt);
+            break;
+        }
         default:
             SRVLOG("pump: unhandled type=%u", (unsigned)type);
             break;
@@ -816,6 +1096,7 @@ void setServerRelayHooks()
 
     InitializeCriticalSection(&g_sr_outLock);
     InitializeCriticalSection(&g_sr_inLock);
+    InitializeCriticalSection(&g_sr_tblLock);
     g_sr_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
 
     // hooktramp patches the entry itself (5-byte jmp) and returns the scratch
@@ -839,6 +1120,16 @@ void setServerRelayHooks()
     if (!g_sr_tramp_ip) log("serverrelay: InitializePlayers trampoline refused (roster reset events off)");
     g_sr_tramp_ddp = hooktramp_install(0x004369E0, sr_ddp_hook, 5);
     if (!g_sr_tramp_ddp) log("serverrelay: DropDeadPlayer trampoline refused (roster removal events off)");
+
+    // H8/H9/H10: match-launch boundary. PackPlayersDown = the engine's roster
+    // compaction at launch (silently renumbers - covered here). startGame /
+    // cancelScreen = countdown start/cancel -> LOCK/UNLOCK the room server-side.
+    g_sr_tramp_ppd = hooktramp_install(0x0043C5C0, sr_ppd_hook, 5);
+    if (!g_sr_tramp_ppd) log("serverrelay: PackPlayersDown trampoline refused (compaction events off)");
+    g_sr_tramp_sg = hooktramp_install(0x005195B0, sr_sg_hook, 5);
+    if (!g_sr_tramp_sg) log("serverrelay: startGame trampoline refused (countdown lock off)");
+    g_sr_tramp_cs = hooktramp_install(0x0051ACD0, sr_cs_hook, 5);
+    if (!g_sr_tramp_cs) log("serverrelay: cancelScreen trampoline refused (unlock events off)");
 
     // H1: repoint the 'mov eax, DPInterface' immediate at our __stdcall hook
     // (opcode A1 at 0x00439872 stays), then turn the 3-byte vtable call into

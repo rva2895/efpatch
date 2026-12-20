@@ -1,20 +1,30 @@
 /* efserver - standalone UDP relay/scheduler for the SW:GB server-relay layer.
  *
  * Stage 1 scope (docs/server-relay-design.md §5, §6):
- *   - concurrent lobby rooms (key = 16-byte room key from HELLO, the DP
- *     session instance GUID), up to SR_MAX_SLOTS human members each
- *   - WELCOME on HELLO (slot + session token + grant, scoped to the room)
+ *   - concurrent lobby rooms (key = 4-byte room key from HELLO: the first
+ *     roster DPID), up to SR_MAX_SLOTS human members each; room creation is
+ *     host-only (HELLO with bit0 set), joiners FIND/join existing rooms
+ *   - member ids are server-internal, frozen at join, never renumbered; the
+ *     {memberId -> DPID} table is broadcast on every membership change so
+ *     clients inject frames with dcoFrom = origin DPID (engine-authoritative
+ *     slot numbering is never depended upon)
+ *   - WELCOME on HELLO/FIND (member id + session token + grant)
  *   - DATA fan-out to the room's other members (origin excluded)
  *   - RTT probing (PROBE/PONG) + HEARTBEAT carry (rtt, grant)
  *   - keepalive timeout -> room DROPPED broadcast; empty rooms freed after
- *     SR_ROOM_IDLE_MS
- *   - BYE: client-driven leave (lobby exited)
+ *     SR_ROOM_IDLE_MS; creator BYE -> ROOM_CLOSED broadcast + room freed
+ *   - LOCK/UNLOCK: client countdown boundary; relocation decisions are
+ *     frozen for locked rooms
+ *   - fleet peers (argv[3]): members probe peers (PING/PONG), report vectors
+ *     (REPORT); the server evaluates RMS-of-RTT per room and RELOCATEs the
+ *     room to a better peer (hysteresis + dwell), tombstoning the old key so
+ *     stragglers are REDIRECTed
  *
  * Stage 3 additions (scheduler, NACK + replay window) are layered on this
  * same loop; see docs §8.
  *
  * Build: make   (Linux, no dependencies beyond libc)
- * Run:   ./efserver [port]     (default 4380/udp)
+ * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"]   (default 4380/udp)
  */
 
 #define _GNU_SOURCE
@@ -38,31 +48,58 @@
 #define SR_TICK_MS              100u
 #define SR_MAX_ROOMS            16u
 #define SR_ROOM_IDLE_MS         20000u   /* empty-room GC (timeout flushes first) */
+#define SR_MAX_PEERS            8u
+#define SR_TOMBSTONE_MS         (1800u * 1000u)  /* 30 min: covers lobby lifetimes */
+#define SR_RELOCATE_MARGIN_PCT  20u      /* peer must beat local RMS by this much */
+#define SR_RELOCATE_DWELL_MS    30000u   /* min time between relocations of one room */
+#define SR_PROBE_STALE_MS       10000u   /* member report older than this imputes penalty */
+#define SR_RELOC_EVAL_MS        1000u
+#define SR_RELOC_IMPUTE_RTT     500u     /* pessimistic imputation for missing samples */
 
 typedef struct {
     int used;
     uint8_t slot;
     uint32_t token;
+    uint32_t dpid;         /* member's DPID (from HELLO) */
     struct sockaddr_in addr;
     uint64_t last_seen;    /* ms, monotonic */
     uint64_t last_heartbeat;
     uint64_t last_probe;
-    uint32_t rtt;          /* last measured RTT (ms) */
+    uint32_t rtt;          /* last measured RTT to THIS server (ms) */
     int have_rtt;
+    struct {               /* member's measured RTT to fleet peers (REPORT) */
+        uint32_t ip;
+        uint16_t port;
+        uint32_t rtt;
+        uint64_t when;
+    } probe[SR_MAX_PEERS];
 } Member;
 
-/* One concurrent lobby. Key = the 16-byte room key from HELLO (the DP
- * session instance GUID the engine stores in the comm handler), so every
- * member of one lobby lands in the same room and concurrent lobbies never
- * mix. Empty rooms are freed after SR_ROOM_IDLE_MS. */
+/* One concurrent lobby. Key = the 4-byte room key from HELLO (the first
+ * roster DPID). Created by the host only; joiners FIND/join. Empty rooms are
+ * freed after SR_ROOM_IDLE_MS; a relocated room leaves a tombstone. */
 typedef struct {
     int used;
-    uint8_t key[16];
-    Member members[SR_MAX_SLOTS + 1];   /* index 1..SR_MAX_SLOTS */
+    uint8_t key[16];       /* first 4 bytes = room key (LE DPID), rest zero */
+    int locked;            /* client countdown started: relocation frozen */
+    uint32_t creator_token;
     uint64_t last_activity;
+    uint64_t last_eval;
+    uint64_t last_reloc;
+    Member members[SR_MAX_SLOTS + 1];   /* index 1..SR_MAX_SLOTS */
 } Room;
 
+typedef struct {
+    int used;
+    uint32_t key;
+    uint32_t ip;           /* relocation target, network byte order */
+    uint16_t port;         /* host byte order */
+    uint32_t epoch;
+    uint64_t when;
+} Tomb;
+
 static Room g_rooms[SR_MAX_ROOMS];
+static Tomb g_tombs[SR_MAX_ROOMS];
 static int g_sock = -1;
 static volatile sig_atomic_t g_stop = 0;
 static uint16_t g_port = 4380;
@@ -71,6 +108,10 @@ static uint32_t g_grant = 2;                 /* stage-2 lever: per-client pipeli
 static uint32_t g_data_relayed = 0;
 static int g_room_count = 0;                 /* rooms with at least one member */
 static int g_member_count = 0;               /* members across all rooms */
+
+static struct { uint32_t ip; uint16_t port; } g_peers[SR_MAX_PEERS];
+static int g_peer_count = 0;
+static uint32_t g_reloc_epoch = 0;
 
 static uint64_t now_ms(void)
 {
@@ -112,6 +153,13 @@ static const char* room_id(const Room* r)
     return id;
 }
 
+static void send_raw(const struct sockaddr_in* to, const uint8_t* buf, uint32_t n)
+{
+    ssize_t rc = sendto(g_sock, buf, n, 0, (const struct sockaddr*)to, sizeof *to);
+    if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+        logf_ts("sendto failed: %s", strerror(errno));
+}
+
 static void send_to(const Room* r, const Member* m, uint8_t type, uint8_t aux,
                     const uint8_t* payload, uint16_t len)
 {
@@ -119,9 +167,7 @@ static void send_to(const Room* r, const Member* m, uint8_t type, uint8_t aux,
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD];
     uint32_t n = sr_build(buf, sizeof buf, m->token, type, aux, payload, len);
     if (!n) return;
-    ssize_t rc = sendto(g_sock, buf, n, 0, (const struct sockaddr*)&m->addr, sizeof m->addr);
-    if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
-        logf_ts("sendto slot %u failed: %s", m->slot, strerror(errno));
+    send_raw(&m->addr, buf, n);
 }
 
 static void broadcast(const Room* r, uint8_t type, uint8_t aux,
@@ -146,7 +192,7 @@ static Member* member_by_token(uint32_t token, Room** room_out)
     return NULL;
 }
 
-static Room* room_by_key(const uint8_t* key, int* created)
+static Room* room_by_key(const uint8_t* key, int* created, int create)
 {
     Room* free_room = NULL;
     for (unsigned ri = 0; ri < SR_MAX_ROOMS; ++ri) {
@@ -154,13 +200,39 @@ static Room* room_by_key(const uint8_t* key, int* created)
         if (!r->used) { if (!free_room) free_room = r; continue; }
         if (memcmp(r->key, key, 16) == 0) { if (created) *created = 0; return r; }
     }
-    if (!free_room) return NULL;
+    if (!create || !free_room) return NULL;
     memset(free_room, 0, sizeof *free_room);
     free_room->used = 1;
     memcpy(free_room->key, key, 16);
     free_room->last_activity = now_ms();
     if (created) *created = 1;
     return free_room;
+}
+
+static Tomb* tomb_by_key(uint32_t key)
+{
+    for (unsigned ri = 0; ri < SR_MAX_ROOMS; ++ri)
+        if (g_tombs[ri].used && g_tombs[ri].key == key)
+            return &g_tombs[ri];
+    return NULL;
+}
+
+static Tomb* tomb_add(uint32_t key, uint32_t ip, uint16_t port, uint32_t epoch)
+{
+    Tomb* t = tomb_by_key(key);
+    if (!t) {
+        for (unsigned ri = 0; ri < SR_MAX_ROOMS; ++ri)
+            if (!g_tombs[ri].used) { t = &g_tombs[ri]; break; }
+        if (!t) t = &g_tombs[0];                    /* overwrite oldest slot */
+    }
+    memset(t, 0, sizeof *t);
+    t->used = 1;
+    t->key = key;
+    t->ip = ip;
+    t->port = port;
+    t->epoch = epoch;
+    t->when = now_ms();
+    return t;
 }
 
 static uint8_t free_slot(const Room* r)
@@ -170,14 +242,54 @@ static uint8_t free_slot(const Room* r)
     return 0;
 }
 
+static void send_slottable(const Room* r)
+{
+    uint8_t pl[1 + SR_MAX_SLOTS * 5];
+    int n = 0;
+    pl[n++] = 0;
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        if (!r->members[i].used) continue;
+        pl[n++] = r->members[i].slot;
+        memcpy(pl + n, &r->members[i].dpid, 4);
+        n += 4;
+    }
+    pl[0] = (uint8_t)(n - 1);
+    broadcast(r, SR_T_SLOTTABLE, 0, pl, (uint16_t)n, 0);
+}
+
+static void send_fleet(const Member* m)
+{
+    uint8_t pl[1 + SR_MAX_PEERS * 6];
+    int n = 0;
+    pl[n++] = (uint8_t)g_peer_count;
+    for (int i = 0; i < g_peer_count; ++i) {
+        memcpy(pl + n, &g_peers[i].ip, 4);
+        n += 4;
+        pl[n++] = (uint8_t)(g_peers[i].port & 0xFF);
+        pl[n++] = (uint8_t)(g_peers[i].port >> 8);
+    }
+    uint8_t buf[SR_HEADER_LEN + sizeof pl];
+    uint32_t total = sr_build(buf, sizeof buf, m->token, SR_T_FLEET, 0, pl, (uint16_t)n);
+    if (total) send_raw(&m->addr, buf, total);
+}
+
 static void drop_member(Room* r, Member* m, const char* reason)
 {
+    int was_creator = (m->token == r->creator_token);
     logf_ts("slot %u dropped (%s) [room %s]", m->slot, reason, room_id(r));
-    broadcast(r, SR_T_DROPPED, m->slot, NULL, 0, 0);
+    broadcast(r, SR_T_DROPPED, m->slot, NULL, 0, m->slot);
+    if (was_creator) {
+        /* host left the lobby: the room dissolves */
+        broadcast(r, SR_T_ROOM_CLOSED, 0, NULL, 0, m->slot);
+        logf_ts("room %s closed (host left)", room_id(r));
+        r->used = 0;
+        return;
+    }
     m->used = 0;
     m->token = 0;
     m->rtt = 0;
     m->have_rtt = 0;
+    send_slottable(r);
 }
 
 static uint32_t rand32(void)
@@ -187,6 +299,112 @@ static uint32_t rand32(void)
     return ((uint32_t)rand() << 16) ^ (uint32_t)rand() ^ (uint32_t)now_ms();
 }
 
+/* HELLO/FIND payload: u32 roomKey, u32 selfDPID, u32 epoch, u16 expectedHumans,
+ * u8 flags(bit0=host), u8 pad = 16 bytes. */
+static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
+                         const struct sockaddr_in* from)
+{
+    (void)type;
+    uint32_t key32 = 0, self_dpid = 0, epoch = 0;
+    uint16_t expected = 0;
+    uint8_t flags = 0;
+    if (len >= 16) {
+        memcpy(&key32, payload, 4);
+        memcpy(&self_dpid, payload + 4, 4);
+        memcpy(&epoch, payload + 8, 4);
+        memcpy(&expected, payload + 12, 2);
+        flags = payload[14];
+    }
+    int is_host = (flags & 1) != 0;
+
+    /* relocated room: tombstone wins unless the client carries a newer epoch */
+    Tomb* tb = tomb_by_key(key32);
+    if (tb && tb->epoch >= epoch) {
+        uint8_t pl[14];
+        memcpy(pl, &key32, 4);
+        memcpy(pl + 4, &tb->ip, 4);
+        pl[8] = (uint8_t)(tb->port & 0xFF);
+        pl[9] = (uint8_t)(tb->port >> 8);
+        memcpy(pl + 10, &tb->epoch, 4);
+        uint8_t buf[SR_HEADER_LEN + sizeof pl];
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_REDIRECT, 0, pl, sizeof pl);
+        if (total) send_raw(from, buf, total);
+        if (g_verbose >= 1)
+            logf_ts("redirected %s:%u to peer for key %08X (epoch %u)",
+                    inet_ntoa(from->sin_addr), ntohs(from->sin_port), key32, tb->epoch);
+        return;
+    }
+
+    uint8_t key[16] = { 0 };
+    memcpy(key, &key32, 4);
+    int created = 0;
+    Room* r = room_by_key(key, &created, is_host);
+    if (created && g_verbose >= 1)
+        logf_ts("room %s created", room_id(r));
+    if (!r) {
+        /* joiner (or FIND) raced ahead of the host's create: keep FINDing */
+        if (g_verbose >= 1)
+            logf_ts("FIND from %s:%u: no room for key %08X yet (NOROOM)",
+                    inet_ntoa(from->sin_addr), ntohs(from->sin_port), key32);
+        uint8_t buf[SR_HEADER_LEN];
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        if (total) send_raw(from, buf, total);
+        return;
+    }
+    r->last_activity = now_ms();
+
+    /* re-ack: same address already seated */
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* m = &r->members[i];
+        if (m->used &&
+            m->addr.sin_addr.s_addr == from->sin_addr.s_addr &&
+            m->addr.sin_port == from->sin_port)
+        {
+            m->last_seen = now_ms();
+            m->dpid = self_dpid;
+            if (g_verbose >= 2)
+                logf_ts("re-HELLO slot %u room %s (re-ack)", m->slot, room_id(r));
+            uint8_t pl[12];
+            uint32_t t = m->token;
+            memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
+            send_to(r, m, SR_T_WELCOME, m->slot, pl, 12);
+            return;
+        }
+    }
+
+    uint8_t slot = free_slot(r);
+    if (!slot) {
+        logf_ts("HELLO from %s:%u refused: room %s full",
+                inet_ntoa(from->sin_addr), ntohs(from->sin_port), room_id(r));
+        uint8_t buf[SR_HEADER_LEN];
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        if (total) send_raw(from, buf, total);
+        return;
+    }
+
+    /* joiners never create; reaching here means the room exists -> join */
+
+    Member* m = &r->members[slot];
+    memset(m, 0, sizeof *m);
+    m->used = 1;
+    m->slot = slot;
+    m->token = rand32();
+    m->dpid = self_dpid;
+    m->addr = *from;
+    m->last_seen = m->last_heartbeat = m->last_probe = now_ms();
+    if (created)
+        r->creator_token = m->token;   /* creator == host; pregame only */
+    uint8_t pl[12];
+    uint32_t t = m->token;
+    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
+    send_to(r, m, SR_T_WELCOME, slot, pl, 12);
+    send_slottable(r);
+    if (g_peer_count) send_fleet(m);
+    logf_ts("slot %u joined room %s as %s (%s:%u) token=%08X",
+            slot, room_id(r), created ? "host" : "joiner",
+            inet_ntoa(from->sin_addr), ntohs(from->sin_port), t);
+}
+
 static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 {
     uint32_t token = 0; uint8_t type = 0, aux = 0; const uint8_t* payload = NULL;
@@ -194,50 +412,10 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 
     switch (type)
     {
-    case SR_T_HELLO: {
-        if (token != 0) return;        /* re-HELLO from a known address: re-issue WELCOME (re-ack) */
-        /* room key = first 16 payload bytes (all-zero payload = legacy default room) */
-        uint8_t key[16] = { 0 };
-        if (len >= 16) memcpy(key, payload, 16);
-        int created = 0;
-        Room* r = room_by_key(key, &created);
-        if (!r) { logf_ts("HELLO from %s:%u refused: room table full", inet_ntoa(from->sin_addr), ntohs(from->sin_port)); return; }
-        r->last_activity = now_ms();
-        if (created && g_verbose >= 1)
-            logf_ts("room %s created", room_id(r));
-        for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
-            Member* m = &r->members[i];
-            if (m->used &&
-                m->addr.sin_addr.s_addr == from->sin_addr.s_addr &&
-                m->addr.sin_port == from->sin_port)
-            {
-                m->last_seen = now_ms();
-                if (g_verbose >= 2)
-                    logf_ts("re-HELLO slot %u room %s (re-ack)", m->slot, room_id(r));
-                uint8_t pl[12];
-                uint32_t t = m->token;
-                memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
-                send_to(r, m, SR_T_WELCOME, m->slot, pl, 12);
-                return;
-            }
-        }
-        uint8_t slot = free_slot(r);
-        if (!slot) { logf_ts("HELLO from %s:%u refused: room %s full", inet_ntoa(from->sin_addr), ntohs(from->sin_port), room_id(r)); return; }
-        Member* m = &r->members[slot];
-        memset(m, 0, sizeof *m);
-        m->used = 1;
-        m->slot = slot;
-        m->token = rand32();
-        m->addr = *from;
-        m->last_seen = m->last_heartbeat = m->last_probe = now_ms();
-        uint8_t pl[12];
-        uint32_t t = m->token;
-        memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
-        send_to(r, m, SR_T_WELCOME, slot, pl, 12);
-        logf_ts("slot %u joined room %s (%s:%u) token=%08X",
-                slot, room_id(r), inet_ntoa(from->sin_addr), ntohs(from->sin_port), t);
+    case SR_T_HELLO:
+    case SR_T_FIND:
+        handle_hello(type, payload, len, from);
         return;
-    }
 
     case SR_T_DATA: {
         Room* r = NULL;
@@ -290,15 +468,92 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         return;
     }
 
+    case SR_T_PING: {
+        /* stateless fleet probe: echo, no room/token involved */
+        if (len != 4) return;
+        uint8_t buf[SR_HEADER_LEN + 4];
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_PONG, 0, payload, 4);
+        if (total) send_raw(from, buf, total);
+        return;
+    }
+
+    case SR_T_LOCK:
+    case SR_T_UNLOCK: {
+        uint32_t key32 = 0;
+        if (len >= 4) memcpy(&key32, payload, 4);
+        uint8_t key[16] = { 0 };
+        memcpy(key, &key32, 4);
+        Room* r = room_by_key(key, NULL, 0);
+        if (!r) return;
+        r->locked = (type == SR_T_LOCK);
+        logf_ts("room %s %s", room_id(r), r->locked ? "LOCKED (countdown)" : "unlocked");
+        return;
+    }
+
+    case SR_T_REPORT: {
+        /* payload: u32 roomKey, u8 n, n x {u32 ip, u16 port, u32 rtt} */
+        Room* r = NULL;
+        Member* m = member_by_token(token, &r);
+        if (!m || len < 5) return;
+        uint8_t n = payload[4];
+        if (len < (uint32_t)(5 + n * 10) || n > SR_MAX_PEERS) return;
+        r->last_activity = now_ms();
+        m->last_seen = now_ms();
+        uint64_t now = now_ms();
+        const uint8_t* p = payload + 5;
+        for (int i = 0; i < n; ++i, p += 10) {
+            uint32_t ip; uint16_t port; uint32_t rtt;
+            memcpy(&ip, p, 4);
+            port = (uint16_t)(p[4] | (p[5] << 8));
+            memcpy(&rtt, p + 6, 4);
+            for (int pi = 0; pi < g_peer_count; ++pi) {
+                if (g_peers[pi].ip == ip && g_peers[pi].port == port) {
+                    m->probe[pi].ip = ip;
+                    m->probe[pi].port = port;
+                    m->probe[pi].rtt = rtt;
+                    m->probe[pi].when = now;
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
     default:
         return;
     }
+}
+
+static void relocate_room(Room* r, int peer_idx)
+{
+    uint32_t key32;
+    memcpy(&key32, r->key, 4);
+    uint32_t epoch = ++g_reloc_epoch;
+    tomb_add(key32, g_peers[peer_idx].ip, g_peers[peer_idx].port, epoch);
+    uint8_t pl[14];
+    memcpy(pl, &key32, 4);
+    memcpy(pl + 4, &g_peers[peer_idx].ip, 4);
+    pl[8] = (uint8_t)(g_peers[peer_idx].port & 0xFF);
+    pl[9] = (uint8_t)(g_peers[peer_idx].port >> 8);
+    memcpy(pl + 10, &epoch, 4);
+    for (int round = 0; round < 3; ++round)
+        broadcast(r, SR_T_RELOCATE, 0, pl, sizeof pl, 0);
+    logf_ts("room %s relocating to peer %s:%u (epoch %u)",
+            room_id(r), inet_ntoa((struct in_addr){ g_peers[peer_idx].ip }),
+            g_peers[peer_idx].port, epoch);
+    r->used = 0;    /* tombstone covers stragglers; members re-form on the peer */
 }
 
 static void tick(void)
 {
     uint64_t now = now_ms();
     int members = 0, rooms = 0;
+
+    for (unsigned ti = 0; ti < SR_MAX_ROOMS; ++ti) {
+        if (g_tombs[ti].used && now - g_tombs[ti].when > SR_TOMBSTONE_MS)
+            g_tombs[ti].used = 0;
+    }
+
     for (unsigned ri = 0; ri < SR_MAX_ROOMS; ++ri) {
         Room* r = &g_rooms[ri];
         if (!r->used) continue;
@@ -325,13 +580,59 @@ static void tick(void)
         }
         members += room_members;
         if (room_members) rooms++;
-        else if (now - r->last_activity > SR_ROOM_IDLE_MS) {
+
+        /* relocation evaluation (unlocked rooms only, once per eval interval).
+         * RMS comparison is done on squared values (monotonic under sqrt). */
+        if (room_members && g_peer_count && !r->locked &&
+            now - r->last_eval >= SR_RELOC_EVAL_MS &&
+            now - r->last_reloc >= SR_RELOCATE_DWELL_MS)
+        {
+            r->last_eval = now;
+            double local_sqavg = 0.0;
+            for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+                if (!r->members[i].used) continue;
+                uint32_t rtt = r->members[i].have_rtt ? r->members[i].rtt : SR_RELOC_IMPUTE_RTT;
+                local_sqavg += (double)rtt * rtt;
+            }
+            local_sqavg /= room_members;
+
+            int best = -1;
+            double best_sqavg = 0.0;
+            for (int pi = 0; pi < g_peer_count; ++pi) {
+                double sq = 0.0;
+                for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+                    if (!r->members[i].used) continue;
+                    uint32_t rtt = SR_RELOC_IMPUTE_RTT;
+                    if (r->members[i].probe[pi].when &&
+                        now - r->members[i].probe[pi].when <= SR_PROBE_STALE_MS &&
+                        g_peers[pi].ip == r->members[i].probe[pi].ip &&
+                        g_peers[pi].port == r->members[i].probe[pi].port)
+                        rtt = r->members[i].probe[pi].rtt;
+                    sq += (double)rtt * rtt;
+                }
+                double sqavg = sq / room_members;
+                if (best < 0 || sqavg < best_sqavg) { best = pi; best_sqavg = sqavg; }
+            }
+
+            /* <= (not <) so the all-loopback degenerate case (both rms 0)
+             * still exercises relocation; real RTTs are strictly positive */
+            if (best >= 0 && best_sqavg * 100.0 <= local_sqavg * (100.0 - SR_RELOCATE_MARGIN_PCT)) {
+                logf_ts("room %s: relocating to peer %s:%u (sq-avg %.0f -> %.0f)",
+                        room_id(r), inet_ntoa((struct in_addr){ g_peers[best].ip }),
+                        g_peers[best].port, local_sqavg, best_sqavg);
+                relocate_room(r, best);
+                continue;
+            }
+        }
+
+        if (!r->used) continue;
+        if (!room_members && now - r->last_activity > SR_ROOM_IDLE_MS) {
             logf_ts("room %s idle, freeing", room_id(r));
             r->used = 0;
         }
     }
-    g_room_count = rooms;
     g_member_count = members;
+    g_room_count = rooms;
 }
 
 static void on_stop(int sig) { (void)sig; g_stop = 1; }
@@ -340,6 +641,24 @@ int main(int argc, char** argv)
 {
     if (argc > 1) g_port = (uint16_t)atoi(argv[1]);
     if (argc > 2) g_verbose = (unsigned)atoi(argv[2]);
+    if (argc > 3) {
+        /* peers: "ip:port,ip:port" */
+        char tmp[512];
+        snprintf(tmp, sizeof tmp, "%s", argv[3]);
+        for (char* tok = strtok(tmp, ","); tok && g_peer_count < (int)SR_MAX_PEERS;
+             tok = strtok(NULL, ","))
+        {
+            char* colon = strchr(tok, ':');
+            if (!colon) continue;
+            *colon = 0;
+            uint32_t ip = inet_addr(tok);
+            uint16_t port = (uint16_t)atoi(colon + 1);
+            if (ip == INADDR_NONE || !port) continue;
+            g_peers[g_peer_count].ip = ip;
+            g_peers[g_peer_count].port = port;
+            g_peer_count++;
+        }
+    }
 
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
@@ -360,7 +679,8 @@ int main(int argc, char** argv)
 
     uint64_t last_tick = 0;
     uint64_t last_stats = 0;
-    logf_ts("efserver listening on udp/%u (grant=%u, verbose=%d)", g_port, g_grant, g_verbose);
+    logf_ts("efserver listening on udp/%u (grant=%u, verbose=%d, peers=%d)",
+            g_port, g_grant, g_verbose, g_peer_count);
 
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD + 16];
     while (!g_stop) {

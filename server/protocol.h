@@ -24,15 +24,27 @@ extern "C" {
 #define SR_HEADER_LEN    12
 
 enum {
-    SR_T_HELLO     = 1,  /* C->S  aux=0                       len=16: room key (DP session GUID, all-zero = legacy default room); repeated until WELCOME */
-    SR_T_WELCOME   = 2,  /* S->C  aux=slot                    payload: token,grant,rtt (u32x3)*/
-    SR_T_DATA      = 3,  /* both  aux=originSlot              payload: game wire message      */
-    SR_T_HEARTBEAT = 4,  /* S->C  aux=proto version           payload: rtt,grant (u32x2)      */
-    SR_T_KEEPALIVE = 5,  /* C->S  aux=0                       len=0                           */
-    SR_T_PROBE     = 6,  /* S->C  aux=0                       payload: tSent (u32)            */
-    SR_T_PONG      = 7,  /* C->S  aux=0                       payload: tSent (u32)            */
-    SR_T_DROPPED   = 8,  /* S->C  aux=slot                    len=0                           */
-    SR_T_BYE       = 9   /* C->S  aux=slot                    len=0; client leaves its room   */
+    SR_T_HELLO     = 1,  /* C->S  host only: create-or-join. payload: u32 roomKey, u32 selfDPID,
+                               u16 expectedHumans, u8 flags(bit0=host), u8 pad                    */
+    SR_T_WELCOME   = 2,  /* S->C  aux=memberId                payload: token,grant,rtt (u32x3)    */
+    SR_T_DATA      = 3,  /* both  aux=originMemberId          payload: game wire message          */
+    SR_T_HEARTBEAT = 4,  /* S->C  aux=proto version           payload: rtt,grant (u32x2)          */
+    SR_T_KEEPALIVE = 5,  /* C->S  aux=0                       len=0                               */
+    SR_T_PROBE     = 6,  /* S->C  aux=0                       payload: tSent (u32)                */
+    SR_T_PONG      = 7,  /* C->S  aux=0                       payload: tSent (u32)                */
+    SR_T_DROPPED   = 8,  /* S->C  aux=memberId                len=0                               */
+    SR_T_BYE       = 9,  /* C->S  aux=memberId                len=0; client left the DP lobby     */
+    SR_T_FIND      = 10, /* C->S  joiner only: join existing room, never create. payload: as HELLO */
+    SR_T_NOROOM    = 11, /* S->C  len=0: requested room does not exist here (keep FINDing)        */
+    SR_T_REDIRECT  = 12, /* S->C  payload: u32 roomKey, u32 ip, u16 port, u32 epoch (tombstone)   */
+    SR_T_RELOCATE  = 13, /* S->C  payload: u32 roomKey, u32 ip, u16 port, u32 epoch               */
+    SR_T_ROOM_CLOSED = 14,/* S->C  len=0: host left the lobby; room dissolved                     */
+    SR_T_LOCK      = 15, /* C->S  payload: u32 roomKey (countdown started; decisions frozen)      */
+    SR_T_UNLOCK    = 16, /* C->S  payload: u32 roomKey (countdown cancelled)                      */
+    SR_T_SLOTTABLE = 17, /* S->C  payload: u8 n, n x {u8 memberId, u32 dpid} (membership change)  */
+    SR_T_FLEET     = 18, /* S->C  payload: u8 n, n x {u32 ip, u16 port} (relay peers)             */
+    SR_T_PING      = 19, /* C->S  payload: u32 tSent (stateless fleet probe; peer replies PONG)   */
+    SR_T_REPORT    = 20  /* C->S  payload: u32 roomKey, u8 n, n x {u32 ip, u16 port, u32 rtt}     */
 };
 
 static inline uint16_t sr_le16(uint16_t v) { return v; }              /* LE host: identity */

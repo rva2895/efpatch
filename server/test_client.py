@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Smoke test for efserver: joins two clients, verifies WELCOME/DATA fan-out/
-PROBE/HEARTBEAT, prints a PASS/FAIL summary.
+"""Smoke test for efserver: joins clients, verifies WELCOME/DATA fan-out/
+PROBE/HEARTBEAT/relocation, prints a PASS/FAIL summary.
 
 Usage:
-  python3 test_client.py [server_ip] [port]            # basic 2-client room
-  python3 test_client.py [server_ip] [port] rooms      # two concurrent lobbies
+  python3 test_client.py [ip] [port]              # basic 2-client room
+  python3 test_client.py [ip] [port] rooms        # two concurrent lobbies
+  python3 test_client.py [ip] [port] relocate     # server relocation (needs
+                                                  # two peer-configured efservers)
 """
 import socket
 import struct
@@ -16,12 +18,14 @@ HDR = "<IIBBH"
 
 T_HELLO, T_WELCOME, T_DATA, T_HEARTBEAT = 1, 2, 3, 4
 T_KEEPALIVE, T_PROBE, T_PONG, T_DROPPED, T_BYE = 5, 6, 7, 8, 9
+T_FIND, T_NOROOM, T_REDIRECT, T_RELOCATE = 10, 11, 12, 13
+T_ROOM_CLOSED, T_LOCK, T_UNLOCK, T_SLOTTABLE, T_FLEET = 14, 15, 16, 17, 18
+T_PING, T_REPORT = 19, 20
 
 
-def room_key(name):
-    """16-byte lobby key (server treats all-zero as the legacy default room)."""
-    k = name.encode()[:16]
-    return k + bytes(16 - len(k))
+def join_payload(key, dpid, expected, host):
+    """u32 roomKey, u32 selfDPID, u32 epoch, u16 expectedHumans, u8 flags, u8 pad"""
+    return struct.pack("<IIIHBB", key, dpid, 0, expected, 1 if host else 0, 0)
 
 
 def build(token, t, aux, payload=b""):
@@ -34,41 +38,33 @@ def parse(d):
     return token, t, aux, d[12:12 + ln]
 
 
-def hello(ip, port, key):
-    """Send HELLO with a room key; return (sock, slot, token) or (sock, None, None)."""
+def hello(ip, port, key, dpid, expected, host):
+    """Host sends HELLO (create-or-join); joiner sends FIND (join-or-NOROOM).
+    Follows REDIRECT. Returns (sock, memberId, token)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(0.2)
-    s.sendto(build(0, T_HELLO, 0, key), (ip, port))
-    deadline = time.time() + 2
+    deadline = time.time() + 3
+    cur_ip, cur_port = ip, port
+    payload = join_payload(key, dpid, expected, host)
+    t_send = T_HELLO if host else T_FIND
     while time.time() < deadline:
+        s.sendto(build(0, t_send, 0, payload), (cur_ip, cur_port))
         try:
             d, _ = s.recvfrom(2048)
             _, t, aux, pl = parse(d)
             if t == T_WELCOME:
                 return s, aux, struct.unpack("<III", pl[:12])[0]
+            if t == T_NOROOM:
+                time.sleep(0.2)
+                continue
+            if t == T_REDIRECT and len(pl) >= 14:
+                k, rip, rport, ep = struct.unpack("<IIHI", pl[:14])
+                cur_ip = socket.inet_ntoa(struct.pack(">I", rip))
+                cur_port = rport
+                continue
         except socket.timeout:
             pass
     return s, None, None
-
-
-def recv_welcome_and_data(s, want_data_from_slot=None, timeout=2.0):
-    """Collect datagrams; return (welcome, data_from_slot_seen, any_data)."""
-    welcome = None
-    got = False
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            d, _ = s.recvfrom(2048)
-            _, t, aux, pl = parse(d)
-            if t == T_WELCOME and welcome is None:
-                welcome = (aux, struct.unpack("<III", pl[:12]))
-            elif t == T_DATA:
-                got = True
-                if want_data_from_slot is not None and aux == want_data_from_slot:
-                    return welcome, True, True
-        except socket.timeout:
-            pass
-    return welcome, got, got
 
 
 def main():
@@ -77,6 +73,8 @@ def main():
     mode = sys.argv[3] if len(sys.argv) > 3 else "basic"
     if mode == "rooms":
         sys.exit(run_rooms_test(ip, port))
+    if mode == "relocate":
+        sys.exit(run_relocate_test(ip, port))
     results = {}
 
     def check(name, ok):
@@ -87,15 +85,15 @@ def main():
     slots = []
     tokens = []
     for i in range(2):
-        s, slot, tok = hello(ip, port, bytes(16))
-        check(f"client{i} WELCOME", slot != 0)
+        s, slot, tok = hello(ip, port, key=1000, dpid=1000 + i, expected=2, host=(i == 0))
+        check(f"client{i} WELCOME", slot == i + 1)
         slots.append(slot if slot else 0)
         tokens.append(tok if tok else 0)
         socks.append(s)
 
-    check("distinct slots", slots[0] != slots[1] and slots[0] and slots[1])
+    check("distinct slots", slots[0] != slots[1] and slots == [1, 2])
 
-    # A sends a command frame; B must receive it with aux = A's slot
+    # A sends a command frame; B must receive it with aux = A's member id
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
     socks[0].sendto(build(tokens[0], T_DATA, slots[0], payload), (ip, port))
     got = None
@@ -169,36 +167,155 @@ def main():
 
 
 def run_rooms_test(ip, port):
-    """Two concurrent lobbies must be fully isolated; BYE must free the slot."""
+    """Two concurrent lobbies must be fully isolated; BYE frees the slot."""
     results = {}
 
     def check(name, ok):
         results[name] = ok
         print(("PASS " if ok else "FAIL ") + name)
 
-    ka, kb = room_key("LOBBY-A"), room_key("LOBBY-B")
-    a1, a1slot, a1tok = hello(ip, port, ka)
-    a2, a2slot, a2tok = hello(ip, port, ka)
-    b1, b1slot, b1tok = hello(ip, port, kb)
-    b2, b2slot, b2tok = hello(ip, port, kb)
+    ka, kb = 1000, 3000
+    a1, a1slot, a1tok = hello(ip, port, ka, dpid=1000, expected=2, host=True)
+    a2, a2slot, a2tok = hello(ip, port, ka, dpid=2000, expected=2, host=False)
+    b1, b1slot, b1tok = hello(ip, port, kb, dpid=3000, expected=2, host=True)
+    b2, b2slot, b2tok = hello(ip, port, kb, dpid=4000, expected=2, host=False)
     check("room A slots 1,2", a1slot == 1 and a2slot == 2)
     check("room B slots 1,2 (independent)", b1slot == 1 and b2slot == 2)
 
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
     a1.sendto(build(a1tok, T_DATA, a1slot, payload), (ip, port))
-    _, a2_got, a2_any = recv_welcome_and_data(a2, want_data_from_slot=a1slot)
+    _, a2_got, a2_any = recv_data(a2, want_from=a1slot)
     check("DATA crosses within room A", a2_got and a2_any)
-    _, b1_leak, b1_any = recv_welcome_and_data(b1, timeout=1.0)
-    _, b2_leak, b2_any = recv_welcome_and_data(b2, timeout=1.0)
+    _, b1_leak, b1_any = recv_data(b1, timeout=1.0)
+    _, b2_leak, b2_any = recv_data(b2, timeout=1.0)
     check("no DATA leak into room B", not b1_leak and not b2_leak and not b1_any and not b2_any)
 
     # BYE frees the slot immediately for the next joiner in that room
     a2.sendto(build(a2tok, T_BYE, a2slot), (ip, port))
     time.sleep(0.3)
-    a3, a3slot, a3tok = hello(ip, port, ka)
+    a3, a3slot, a3tok = hello(ip, port, ka, dpid=2500, expected=2, host=False)
     check("BYE frees room A slot for rejoin", a3slot == 2)
 
     for s in (a1, a3, b1, b2):
+        s.close()
+    ok = all(results.values())
+    print("SUMMARY:", "PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
+
+
+def recv_data(s, want_from=None, timeout=2.0):
+    got = False
+    hit = False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            d, _ = s.recvfrom(2048)
+            _, t, aux, pl = parse(d)
+            if t == T_DATA:
+                got = True
+                if want_from is not None and aux == want_from:
+                    return got, True, True
+        except socket.timeout:
+            pass
+    return got, hit, got
+
+
+def run_relocate_test(ip, port):
+    """Lobby relocates to a better peer: REPORT -> RELOCATE -> re-FIND -> WELCOME
+    from the peer; a late joiner is REDIRECTed there."""
+    results = {}
+
+    def check(name, ok):
+        results[name] = ok
+        print(("PASS " if ok else "FAIL ") + name)
+
+    key = 1000
+    peer_ip, peer_port = ip, port + 1          # the peer efserver (B)
+    ip_raw = socket.inet_aton(peer_ip)         # raw 4 bytes, matches inet_addr
+
+    a1, a1slot, a1tok = hello(ip, port, key, dpid=1000, expected=2, host=True)
+    a2, a2slot, a2tok = hello(ip, port, key, dpid=2000, expected=2, host=False)
+    check("room formed on A (slots 1,2)", a1slot == 1 and a2slot == 2)
+
+    # both members report: peer B is much better (rtt 0 vs loopback ~1ms)
+    rep = struct.pack("<IB", key, 1) + ip_raw + struct.pack("<HI", peer_port, 0)
+    a1.sendto(build(a1tok, T_REPORT, 0, rep), (ip, port))
+    a2.sendto(build(a2tok, T_REPORT, 0, rep), (ip, port))
+
+    # wait for RELOCATE on either member
+    rip = rport = None
+    deadline = time.time() + 5
+    for s in (a1, a2):
+        s.settimeout(0.5)
+    while time.time() < deadline and rip is None:
+        for s in (a1, a2):
+            try:
+                d, _ = s.recvfrom(2048)
+                _, t, aux, pl = parse(d)
+                if t == T_RELOCATE and len(pl) >= 14:
+                    k = struct.unpack("<I", pl[:4])[0]
+                    assert k == key, "RELOCATE for wrong room"
+                    rip = socket.inet_ntoa(pl[4:8])         # raw network-order bytes
+                    rport = struct.unpack("<H", pl[8:10])[0]
+                    break
+            except socket.timeout:
+                pass
+    check("RELOCATE received", rip is not None)
+    if rip is None:
+        print("SUMMARY: FAIL")
+        sys.exit(1)
+
+    # both members relocate: BYE to A, join B (host creates, joiner FINDs)
+    b1, b1slot, b1tok = hello(rip, rport, key, dpid=1000, expected=2, host=True)
+    b2, b2slot, b2tok = hello(rip, rport, key, dpid=2000, expected=2, host=False)
+    check("room re-formed on B (slots 1,2)", b1slot == 1 and b2slot == 2)
+
+    payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
+    b1.sendto(build(b1tok, T_DATA, b1slot, payload), (rip, rport))
+    got, _, _ = recv_data(b2, want_from=b1slot)
+    check("DATA relays after relocation", got)
+
+    # straggler: a fresh joiner to A must be REDIRECTed to B
+    c3 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    c3.settimeout(0.5)
+    redirected = False
+    c3slot = None
+    deadline = time.time() + 3
+    cur_ip, cur_port = ip, port
+    while time.time() < deadline and not redirected:
+        c3.sendto(build(0, T_FIND, 0, join_payload(key, 5000, 2, False)), (cur_ip, cur_port))
+        try:
+            d, _ = c3.recvfrom(2048)
+            _, t, aux, pl = parse(d)
+            if t == T_REDIRECT and len(pl) >= 14:
+                k = struct.unpack("<I", pl[:4])[0]
+                assert k == key, "REDIRECT for wrong room"
+                cur_ip = socket.inet_ntoa(pl[4:8])
+                cur_port = struct.unpack("<H", pl[8:10])[0]
+                redirected = True
+            elif t == T_WELCOME:
+                c3slot = aux
+                break
+            elif t == T_NOROOM:
+                time.sleep(0.2)
+        except socket.timeout:
+            pass
+    check("straggler REDIRECTed to B", redirected)
+    if redirected:
+        deadline = time.time() + 2
+        while time.time() < deadline and c3slot is None:
+            c3.sendto(build(0, T_FIND, 0, join_payload(key, 5000, 2, False)), (cur_ip, cur_port))
+            try:
+                d, _ = c3.recvfrom(2048)
+                _, t, aux, pl = parse(d)
+                if t == T_WELCOME:
+                    c3slot = aux
+                    break
+            except socket.timeout:
+                pass
+    check("straggler joins room on B", c3slot is not None and c3slot == 3)
+
+    for s in (a1, a2, b1, b2, c3):
         s.close()
     ok = all(results.values())
     print("SUMMARY:", "PASS" if ok else "FAIL")
