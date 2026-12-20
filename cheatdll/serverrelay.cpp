@@ -103,6 +103,12 @@ static_assert(offsetof(TCommunications_Handler, PlayerOptions.dcoID)  == 0x1E48,
 static_assert(offsetof(TCommunications_Handler, WaitingForAck)        == 0x1DD8, "handler layout drift: WaitingForAck");
 static_assert(offsetof(TCommunications_Handler, Resend)               == 0x1DDC, "handler layout drift: Resend");
 static_assert(offsetof(TCommunications_Handler, ResentToOther)        == 0x1330, "handler layout drift: ResentToOther");
+// The live build repurposes this vanilla field as the per-origin
+// next-expected serial: network.cpp's network4/13 read it at [handler+0x1DE4
+// + 4*slot], PreprocessMessages' ==-branch advances it at 0x00435425 (mov
+// [ebp+esi*4+1DE4h], ecx). The R1 hook + inject path compare it around the
+// processing call to classify each frame executed / parked / duplicate.
+static_assert(offsetof(TCommunications_Handler, PlayerHighSerialNumber) == 0x1DE4, "handler layout drift: PlayerHighSerialNumber (live: next-expected per origin)");
 
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
@@ -188,6 +194,41 @@ static DWORD g_sr_lastDropLog = 0;
 // the game thread (the sr_rx_hook then stays silent - the inject lines
 // already name those frames). Game thread only.
 static bool s_sr_inInject = false;
+
+// Delivery-path counters (client view, docs §8.1): how many frames the
+// client ACTED on per transport. The engine executes the first copy of a
+// serial (the ==-branch advances the per-origin next-expected counter,
+// PlayerHighSerialNumber[slot]) and discards later copies, so the hooks
+// compare that counter around the processing call and classify:
+//   relay_exec  - executed from the shim-injected (relay) copy
+//   dp_exec     - executed from an engine-native (DP) copy - the RESEND
+//                 repair channel's deliverances show up here
+//   replayed    - executed from the hold ring (network4 replay; the original
+//                 arrival was parked behind a gap, transport either)
+//   *_hold      - arrived ahead of a gap, parked (relay or dp side)
+//   *_dup       - arrived behind an already-advanced counter, discarded
+//   aux         - non-lockstep types (options sync, control) via DP
+//   other       - lockstep type with an unresolvable origin slot (rare)
+// Game thread only; accumulate since the last roster reset (H6). Every 30 s
+// while lockstep frames still arrive: a detailed line -> log, a short
+// one-liner -> chat (chat text budget ~30 chars).
+static uint32_t g_cnt_relay_exec, g_cnt_relay_hold, g_cnt_relay_dup;
+static uint32_t g_cnt_dp_exec, g_cnt_dp_hold, g_cnt_dp_dup;
+static uint32_t g_cnt_replay, g_cnt_aux, g_cnt_other;
+static uint32_t g_cnt_relay_in, g_cnt_dp_in;          // raw arrivals
+static DWORD g_cnt_any = 0;                           // last lockstep-arrival tick
+static DWORD g_cnt_rpt = 0;                           // last report tick
+static uint32_t s_prev_rel, s_prev_dp, s_prev_rp;     // report-delta snapshot
+
+static void sr_counters_reset()
+{
+    g_cnt_relay_exec = g_cnt_relay_hold = g_cnt_relay_dup = 0;
+    g_cnt_dp_exec = g_cnt_dp_hold = g_cnt_dp_dup = 0;
+    g_cnt_replay = g_cnt_aux = g_cnt_other = 0;
+    g_cnt_relay_in = g_cnt_dp_in = 0;
+    s_prev_rel = s_prev_dp = s_prev_rp = 0;
+    g_cnt_any = g_cnt_rpt = 0;
+}
 static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
 static bool g_sr_wasActive = false;        // socket thread: session was active before loss
 
@@ -522,6 +563,7 @@ static void __fastcall sr_up_hook(TCommunications_Handler* thisp, void* edx,
 static void __fastcall sr_ip_hook(TCommunications_Handler* thisp, void* edx)
 {
     ((void(__fastcall*)(TCommunications_Handler*, void*))g_sr_tramp_ip)(thisp, edx);
+    sr_counters_reset();                     // new roster: delivery stats restart
     sr_on_roster_changed(thisp);
 }
 
@@ -612,10 +654,12 @@ static void sr_pump_pre(TCommunications_Handler* h)
             // this, post-drop frames from a quitting player reach
             // PreprocessMessages with a dead DPID and break the handoff.
             bool origin_active = false;
+            int origin_slot = 0;
             for (int i = 1; i <= 8; ++i) {
                 if (h->PlayerOptions.dcoID[i] == dcoFrom) {
                     uint8_t hum = h->PlayerOptions.Humanity[i];
                     origin_active = (hum == 2 || hum == 5);
+                    origin_slot = i;
                     break;
                 }
             }
@@ -626,7 +670,22 @@ static void sr_pump_pre(TCommunications_Handler* h)
                 log("serverrelay: dropped inbound frame origin=%u (member departed)", dcoFrom);
                 break;
             }
+            // acted-vs-deferred classification: the engine executes the first
+            // copy of a serial (the ==-branch advances the per-origin
+            // next-expected counter) and discards later copies, so the
+            // counter delta around the call tells whether THIS relay copy is
+            // the one that acted (delivery-counters, docs §8.1)
+            uint32_t cnt_before = h->PlayerHighSerialNumber[origin_slot];
+            ++g_cnt_relay_in;
+            g_cnt_any = timeGetTime();
             TCommunications_Handler__PreprocessMessages(h, len, (char*)payload, dcoFrom, 0, 0);
+            uint32_t cnt_after = h->PlayerHighSerialNumber[origin_slot];
+            if (cnt_after == serial)
+                ++g_cnt_relay_exec;                    // this copy acted
+            else if (serial <= cnt_before)
+                ++g_cnt_relay_dup;                     // repair copy beat it - discarded
+            else
+                ++g_cnt_relay_hold;                    // parked behind a gap, replay later
         } while (0);
 
         EnterCriticalSection(&g_sr_inLock);
@@ -654,6 +713,30 @@ static void sr_pump_post(TCommunications_Handler* h)
     // gate: in-game relocations are refused, pregame ones executed)
     InterlockedExchange(&g_sr_inGame,
                         (h && h->PlayerOptions.ProgramState == 5) ? 1 : 0);
+
+    // Periodic accumulated delivery report (docs §8.1): how many frames this
+    // client acted on per transport - detailed line -> log, one-liner (<=40
+    // chars) -> chat. Fires every 30 s while lockstep frames still arrive.
+    if (g_cnt_any) {
+        DWORD nowC = timeGetTime();
+        if (nowC - g_cnt_any < 30000 && nowC - g_cnt_rpt >= 30000) {
+            unsigned el = g_cnt_rpt ? (nowC - g_cnt_rpt) / 1000 : 30;
+            log("serverrelay: frames acted relay=%u dp=%u replayed=%u | "
+                "relay hold/dup=%u/%u dp hold/dup=%u/%u aux=%u other=%u | "
+                "last %us: relay+=%u dp+=%u rp+=%u",
+                g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
+                g_cnt_relay_hold, g_cnt_relay_dup,
+                g_cnt_dp_hold, g_cnt_dp_dup, g_cnt_aux, g_cnt_other, el,
+                g_cnt_relay_exec - s_prev_rel, g_cnt_dp_exec - s_prev_dp,
+                g_cnt_replay - s_prev_rp);
+            chat("srv: relay=%u dp=%u rp=%u",
+                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay);
+            s_prev_rel = g_cnt_relay_exec;
+            s_prev_dp = g_cnt_dp_exec;
+            s_prev_rp = g_cnt_replay;
+            g_cnt_rpt = nowC;
+        }
+    }
 
     // world-progress trace: world_time freezes exactly when the lockstep
     // stalls; current_turn is the comm-layer turn. 1 Hz, in-game only.
@@ -1208,12 +1291,41 @@ static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
                                  uint32_t dcoRecv, int fromHold)
 {
     if (!s_sr_inInject && buf && size >= 1) {
+        uint8_t t0 = (uint8_t)buf[0];
         uint32_t serial = 0;
         if (size >= 12 && thisp->RGE_Guaranteed_Delivery)
             memcpy(&serial, buf + 8, 4);    // GTD wire header: [8]=serial
         SRVLOG("rx t=%c(0x%02X) len=%u from=%08X recv=%08X hold=%d serial=%u",
-               sr_tchar((uint8_t)buf[0]), (unsigned)(uint8_t)buf[0], size,
-               dcoFrom, dcoRecv, fromHold, (unsigned)serial);
+               sr_tchar(t0), (unsigned)t0, size, dcoFrom, dcoRecv, fromHold,
+               (unsigned)serial);
+        // delivery-path counters (docs §8.1)
+        if (fromHold) {
+            ++g_cnt_replay;                 // hold-ring replay: acted now
+            g_cnt_any = timeGetTime();
+        } else if (t0 == '>' || t0 == 'D' || t0 == 'M') {
+            int slot = 0;
+            for (int i = 1; i <= 8; ++i)
+                if (thisp->PlayerOptions.dcoID[i] == dcoFrom) { slot = i; break; }
+            uint32_t cnt_before = slot ? thisp->PlayerHighSerialNumber[slot] : 0;
+            int ret = ((int(__fastcall*)(TCommunications_Handler*, void*,
+                                         uint32_t, char*, uint32_t, uint32_t,
+                                         int))g_sr_tramp_rx)
+                (thisp, edx, size, buf, dcoFrom, dcoRecv, fromHold);
+            uint32_t cnt_after = slot ? thisp->PlayerHighSerialNumber[slot] : 0;
+            ++g_cnt_dp_in;
+            g_cnt_any = timeGetTime();
+            if (!slot)
+                ++g_cnt_other;
+            else if (serial && cnt_after == serial)
+                ++g_cnt_dp_exec;            // this DP copy acted (repair channel)
+            else if (serial <= cnt_before)
+                ++g_cnt_dp_dup;             // relay copy beat it - discarded
+            else
+                ++g_cnt_dp_hold;            // parked behind a gap, replay later
+            return ret;
+        } else {
+            ++g_cnt_aux;                    // options sync / control via DP
+        }
     }
     return ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*,
                               uint32_t, uint32_t, int))g_sr_tramp_rx)

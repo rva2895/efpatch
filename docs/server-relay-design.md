@@ -207,6 +207,8 @@ Event vocabulary (all prefixed "serverrelay:"; message type is always
 - `RESEND txreq-hit serial=S to=N: store hit|store miss` — repair pull; hit =
   copy re-sent DP-direct, miss = pull pointed past the send pointer (§8.3)
 - `world: time=T turn=U state=S` — 1 Hz world health trace
+- `frames acted relay=R dp=D replayed=P | relay hold/dup=A/B dp hold/dup=C/E aux=F other=G | last Ns: relay+=r dp+=d rp+=p` — every 30 s while lockstep flows: the accumulated **acted-on** counts per transport (the engine executes the first copy of a serial — the next-expected counter delta around the processing call classifies each frame executed / parked / duplicate), plus the 10s..30s deltas. The same report goes to the in-game chat as a one-liner: `srv: relay=R dp=D rp=P`.
+  Buckets: `relay` = executed from the shim-injected copy; `dp` = executed from an engine-native copy (RESEND repair + race-wins); `replayed` = executed from the hold ring after a gap filled; `hold` = parked; `dup` = discarded later copy; `aux`/`other` = non-lockstep/control traffic. Counters reset on roster reset (H6).
 
 **The procedure (2 instances, relayed room):**
 
