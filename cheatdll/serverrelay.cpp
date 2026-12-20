@@ -131,7 +131,6 @@ void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
 void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
 void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
 void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
-void* g_sr_tramp_ppd = nullptr;           // PackPlayersDown (match-start compaction)
 void* g_sr_tramp_sg = nullptr;            // TribeMPSetupScreen::startGame (lock)
 void* g_sr_tramp_cs = nullptr;            // TribeMPSetupScreen::cancelScreen (unlock)
 
@@ -163,7 +162,7 @@ static uint32_t g_sr_selfDPID;                // dcoID[Me]
 static uint16_t g_sr_expectedHumans;          // nonzero-dcoID count (room seat target)
 static volatile LONG g_sr_isHost;             // MeHost at last roster event
 static volatile LONG g_sr_locked;             // countdown started (startGame hook)
-static volatile LONG g_sr_seenCompaction;     // PackPlayersDown fired for this countdown
+static volatile LONG g_sr_inGame;             // ProgramState == 5 (published by sr_pump_post)
 static volatile LONG g_sr_relocating;         // suppress chat on relocation reconnect
 // server slot table: {memberId -> DPID}, pushed by the server (SLOTTABLE).
 // Injects resolve origin member id -> origin DPID -> PreprocessMessages;
@@ -431,23 +430,11 @@ static void sr_on_roster_changed(TCommunications_Handler* h)
                                             // (fired by the pump upkeep tick)
 }
 
-// H8: PackPlayersDown post-hook (__thiscall(this)) - match-start compaction.
-// Fires inside startGame's launch sequence, while the countdown lock is
-// armed: the renumbering is absorbed (DPID-direct injects) and the room key
-// stays frozen.
-static void __fastcall sr_ppd_hook(TCommunications_Handler* thisp, void* edx)
-{
-    ((void(__fastcall*)(TCommunications_Handler*, void*))g_sr_tramp_ppd)(thisp, edx);
-    InterlockedExchange(&g_sr_seenCompaction, 1);
-    sr_on_roster_changed(thisp);
-}
-
 // H9: TribeMPSetupScreen::startGame post-hook (__thiscall(this, countdown)) -
 // the launch countdown begins: lock the room + tell the server.
 static void __fastcall sr_sg_hook(void* thisp, void* edx, int countdown)
 {
     ((void(__fastcall*)(void*, void*, int))g_sr_tramp_sg)(thisp, edx, countdown);
-    InterlockedExchange(&g_sr_seenCompaction, 0);
     if (InterlockedExchange(&g_sr_locked, 1) == 0)
         log("serverrelay: countdown started -> room locked");
     if (InterlockedCompareExchange(&g_sr_state, 0, 0) != 0) {
@@ -607,6 +594,11 @@ static void sr_pump_post(TCommunications_Handler* h)
     // (EvaluateSystemMessage -> player add/remove): reconcile the relay room
     // state against the resulting roster
     sr_on_roster_changed(h);
+
+    // publish the engine phase for the socket thread (RELOCATE compliance
+    // gate: in-game relocations are refused, pregame ones executed)
+    InterlockedExchange(&g_sr_inGame,
+                        (h && h->PlayerOptions.ProgramState == 5) ? 1 : 0);
 
     // world-progress trace: world_time freezes exactly when the lockstep
     // stalls; current_turn is the comm-layer turn. 1 Hz, in-game only.
@@ -1019,7 +1011,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             port = (uint16_t)(payload[8] | (payload[9] << 8));
             memcpy(&ep, payload + 10, 4);
             uint32_t curEp = (uint32_t)InterlockedCompareExchange(&g_sr_relocEpoch, 0, 0);
-            bool in_game = InterlockedCompareExchange(&g_sr_seenCompaction, 0, 0) != 0;
+            bool in_game = InterlockedCompareExchange(&g_sr_inGame, 0, 0) != 0;
             bool key_ok = (memcmp(&k32, g_sr_roomKey, 4) == 0);
             bool src_ok = (from.sin_addr.s_addr == g_sr_srv.sin_addr.s_addr &&
                            from.sin_port == g_sr_srv.sin_port);
@@ -1189,16 +1181,22 @@ void setServerRelayHooks()
     g_sr_tramp_ddp = hooktramp_install(0x004369E0, sr_ddp_hook, 5);
     if (!g_sr_tramp_ddp) log("serverrelay: DropDeadPlayer trampoline refused (roster removal events off)");
 
-    // H8/H9/H10: match-launch boundary. PackPlayersDown = the engine's roster
-    // compaction at launch (silently renumbers - covered here). startGame /
-    // cancelScreen = countdown start/cancel -> LOCK/UNLOCK the room server-side.
-    // startGame's prologue is a 6-byte 'sub esp, 524h' - the trampoline needs
-    // size 6 (a 5-byte steal would split the instruction and is refused).
-    g_sr_tramp_ppd = hooktramp_install(0x0043C5C0, sr_ppd_hook, 5);
-    if (!g_sr_tramp_ppd) log("serverrelay: PackPlayersDown trampoline refused (compaction events off)");
+    // H9/H10: countdown boundary. startGame / cancelScreen = countdown
+    // start/cancel -> LOCK/UNLOCK the room server-side. Both prologues are
+    // 6-byte instructions (startGame: 'sub esp, 524h'; cancelScreen: the SEH
+    // 'mov eax, large fs:0') - the trampolines need size 6; a 5-byte steal
+    // splits the instruction and is refused.
+    //
+    // NOTE: PackPlayersDown is deliberately NOT hooked. Its renumbering is
+    // fully absorbed by the design: the room key (first roster DPID) only
+    // changes if the host leaves (which destroys the lobby), expectedHumans
+    // is invariant under packing (entries move down, the nonzero-DPID count
+    // doesn't), server member ids are frozen, and injects resolve by DPID
+    // which the engine re-resolves after packing. Verified in-engine: pregame
+    // quit triggering packing, match launched and ran (2026-12-20 09:4x).
     g_sr_tramp_sg = hooktramp_install(0x005195B0, sr_sg_hook, 6);
     if (!g_sr_tramp_sg) log("serverrelay: startGame trampoline refused (countdown lock off)");
-    g_sr_tramp_cs = hooktramp_install(0x0051ACD0, sr_cs_hook, 5);
+    g_sr_tramp_cs = hooktramp_install(0x0051ACD0, sr_cs_hook, 6);
     if (!g_sr_tramp_cs) log("serverrelay: cancelScreen trampoline refused (unlock events off)");
 
     // H1: repoint the 'mov eax, DPInterface' immediate at our __stdcall hook
