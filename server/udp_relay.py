@@ -157,6 +157,8 @@ SR_MAGIC = 0x53524742      # 'SRGB'
 SR_T_DATA = 3
 
 _drop_cfg = None           # argparse namespace, None = disabled
+_delay_cfg = None          # argparse namespace, None = disabled
+_delay_q = []              # (due_monotonic, direction, ep, data) - FIFO per key
 
 
 def drop_should_drop(data, client_ep, direction, now):
@@ -192,6 +194,41 @@ def drop_should_drop(data, client_ep, direction, now):
     return hit
 
 
+def delay_hold(data, client_ep, direction, now):
+    """True if this datagram is held for --delay-ms before forwarding (the
+    stage-2 experiment lever: deterministic asymmetric latency). Held
+    datagrams keep per-(client, direction) FIFO order."""
+    if not _delay_cfg or not _delay_cfg.delay_ms:
+        return False
+    if _delay_cfg.delay_dir not in ("both", direction):
+        return False
+    if _delay_cfg.delay_peer and client_ep[1] != _delay_cfg.delay_peer:
+        return False
+    _delay_q.append((now + _delay_cfg.delay_ms / 1000.0, direction,
+                     client_ep, data))
+    return True
+
+
+def delay_flush(mappings, listen):
+    """Forward held datagrams whose delay elapsed. Preserves FIFO order per
+    (client, direction); entries for dead uplinks are dropped."""
+    now = time.time()
+    due = [e for e in _delay_q if e[0] <= now]
+    if not due:
+        return
+    _delay_q[:] = [e for e in _delay_q if e[0] > now]
+    for _, direction, ep, data in due:
+        try:
+            if direction == "up":
+                up = mappings.get(ep)
+                if up:
+                    up.send(data)
+            else:
+                listen.sendto(data, ep)
+        except OSError:
+            pass
+
+
 def parse_drop_args(argv):
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--drop-every", type=int, default=0, metavar="K",
@@ -209,12 +246,21 @@ def parse_drop_args(argv):
                    help="local UDP port to serve (default 4380; a second "
                         "instance with different drop options can serve "
                         "another port alongside the standing relay)")
+    p.add_argument("--delay-peer", type=int, default=0, metavar="PORT",
+                   help="hold datagrams for this client's local UDP port "
+                        "(0 = all)")
+    p.add_argument("--delay-ms", type=int, default=0, metavar="MS",
+                   help="hold every matching datagram MS milliseconds before "
+                        "forwarding (0 = off) - the stage-2 experiment lever: "
+                        "asymmetric latency to verify per-client grants")
+    p.add_argument("--delay-dir", choices=("down", "up", "both"), default="down",
+                   help="which direction to delay (default down)")
     args, _ = p.parse_known_args(argv)
     return args
 
 
 def main():
-    global _drop_cfg
+    global _drop_cfg, _delay_cfg
     drop_args = parse_drop_args(sys.argv[1:])
     if drop_args.drop_every:
         drop_args.t0 = time.time()
@@ -225,6 +271,11 @@ def main():
             f"skip={drop_args.drop_skip} peer={drop_args.drop_peer or 'all'}")
     elif any(a.startswith("--drop") for a in sys.argv[1:]):
         log("drop options present but --drop-every is 0 - loss injection off")
+    if drop_args.delay_ms:
+        _delay_cfg = drop_args
+        log(f"delay injection armed: {drop_args.delay_ms} ms "
+            f"dir={drop_args.delay_dir} peer={drop_args.delay_peer or 'all'} "
+            f"(simulated slow link)")
     listen_port = drop_args.listen_port
 
     t = threading.Thread(target=resolver_thread, name="wsl-resolver", daemon=True)
@@ -272,8 +323,12 @@ def main():
                     s.close()
                 last_seen.pop(ep, None)
 
+            # forward held datagrams whose delay elapsed (short poll while
+            # any are pending so the select timeout cannot lag them)
+            delay_flush(mappings, listen)
+            sel_timeout = 0.02 if _delay_q else 1.0
             rl, _, _ = select.select(
-                [listen] + list(mappings.values()), [], [], 1.0)
+                [listen] + list(mappings.values()), [], [], sel_timeout)
 
             for sock in rl:
                 if sock is listen:
@@ -293,7 +348,8 @@ def main():
                         uplink_by_fd[up.fileno()] = ep
                         log(f"efserver relay: new client {ep}")
                     last_seen[ep] = now
-                    if not drop_should_drop(data, ep, "up", now):
+                    if not drop_should_drop(data, ep, "up", now) \
+                            and not delay_hold(data, ep, "up", now):
                         try:
                             up.send(data)
                         except OSError:
@@ -308,7 +364,8 @@ def main():
                     except (ConnectionResetError, ConnectionAbortedError):
                         continue
                     if data:
-                        if drop_should_drop(data, ep, "down", now):
+                        if drop_should_drop(data, ep, "down", now) \
+                                or delay_hold(data, ep, "down", now):
                             continue
                         try:
                             listen.sendto(data, ep)

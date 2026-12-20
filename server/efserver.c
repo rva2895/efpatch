@@ -24,7 +24,9 @@
  * same loop; see docs §8.
  *
  * Build: make   (Linux, no dependencies beyond libc)
- * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"]   (default 4380/udp)
+ * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"] [grant]
+ *        (default 4380/udp; grant absent/0 = AUTO per member from measured
+ *         RTT vs the room's turn period, docs §6; nonzero = fixed depth)
  */
 
 #define _GNU_SOURCE
@@ -56,6 +58,9 @@
 #define SR_RELOC_EVAL_MS        1000u
 #define SR_RELOC_INGAME_GUARD_MS 15000u  /* rooms carrying DATA are in-game: frozen */
 #define SR_RELOC_IMPUTE_RTT     500u     /* pessimistic imputation for missing samples */
+#define SR_GRANT_MAX            10u      /* pipeline-depth ceiling (turns ahead) */
+#define SR_TURN_MS_DEFAULT      250u     /* room turn-period estimate before DATA is seen */
+#define SR_GRANT_DROP_MS        40u      /* DATA gaps below this are intra-batch, not turns */
 
 typedef struct {
     int used;
@@ -68,6 +73,9 @@ typedef struct {
     uint64_t last_probe;
     uint32_t rtt;          /* last measured RTT to THIS server (ms) */
     int have_rtt;
+    uint32_t rtt_ewma;     /* smoothed RTT (stage-2 grant input) */
+    uint32_t jitter;       /* smoothed |sample - prev| (stage-2 grant input) */
+    uint32_t grant;        /* last grant sent to this member (0 = none yet) */
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -88,6 +96,7 @@ typedef struct {
     uint64_t last_data;    /* last relayed game frame: recent = in-game (frozen) */
     uint64_t last_eval;
     uint64_t last_reloc;
+    uint32_t turn_ms;      /* turn-period estimate: EWMA of relayed-DATA gaps */
     Member members[SR_MAX_SLOTS + 1];   /* index 1..SR_MAX_SLOTS */
 } Room;
 
@@ -106,7 +115,8 @@ static int g_sock = -1;
 static volatile sig_atomic_t g_stop = 0;
 static uint16_t g_port = 4380;
 static int g_verbose = 1;                    /* 0 quiet, 1 session events, 2 + per-frame */
-static uint32_t g_grant = 2;                 /* stage-2 lever: per-client pipeline grant */
+static uint32_t g_grant = 0;                 /* stage 2: 0 = AUTO per-member grant (docs §6);
+                                              * nonzero = fixed override (argv[4]) */
 static uint32_t g_data_relayed = 0;
 static int g_room_count = 0;                 /* rooms with at least one member */
 static int g_member_count = 0;               /* members across all rooms */
@@ -207,6 +217,7 @@ static Room* room_by_key(const uint8_t* key, int* created, int create)
     free_room->used = 1;
     memcpy(free_room->key, key, 16);
     free_room->last_activity = now_ms();
+    free_room->turn_ms = SR_TURN_MS_DEFAULT;
     if (created) *created = 1;
     return free_room;
 }
@@ -293,6 +304,9 @@ static void drop_member(Room* r, Member* m, const char* reason)
     m->token = 0;
     m->rtt = 0;
     m->have_rtt = 0;
+    m->rtt_ewma = 0;
+    m->jitter = 0;
+    m->grant = 0;
     send_slottable(r);
 }
 
@@ -301,6 +315,25 @@ static uint32_t rand32(void)
     static int seeded = 0;
     if (!seeded) { srand((unsigned)(time(NULL) ^ getpid())); seeded = 1; }
     return ((uint32_t)rand() << 16) ^ (uint32_t)rand() ^ (uint32_t)now_ms();
+}
+
+/* Stage 2 (docs §6): the grant deepens the member's own command pipeline so
+ * its RTT stops gating the whole field's turn advance. Vanilla grant 2
+ * already covers about one turn period of transit; the AUTO grant adds one
+ * turn per additional (rtt+jitter) of turn period:
+ *   grant = 1 + ceil((rtt_ewma + jitter) / turn_ms), clamped [2, SR_GRANT_MAX]
+ * Loopback/LAN (rtt < turn period) computes to 1 -> floored to 2: stage 2
+ * only deepens the pipeline once RTT actually exceeds the turn cadence.
+ * g_grant (argv[4]) overrides AUTO with a fixed depth. */
+static uint32_t grant_for(const Member* m, uint32_t turn_ms)
+{
+    if (g_grant) return g_grant;
+    if (!m->have_rtt || !turn_ms) return 2;
+    uint32_t need = m->rtt_ewma + m->jitter;
+    uint32_t g = 1 + (need + turn_ms - 1) / turn_ms;
+    if (g < 2) g = 2;
+    if (g > SR_GRANT_MAX) g = SR_GRANT_MAX;
+    return g;
 }
 
 /* HELLO/FIND payload: u32 roomKey, u32 selfDPID, u32 epoch, u16 expectedHumans,
@@ -383,7 +416,8 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
                 logf_ts("re-HELLO slot %u room %s (re-ack)", m->slot, room_id(r));
             uint8_t pl[12];
             uint32_t t = m->token;
-            memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
+            uint32_t gr = grant_for(m, r->turn_ms);
+            memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4); memcpy(pl + 8, &m->rtt, 4);
             send_to(r, m, SR_T_WELCOME, m->slot, pl, 12);
             return;
         }
@@ -413,7 +447,8 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         r->creator_token = m->token;   /* creator == host; pregame only */
     uint8_t pl[12];
     uint32_t t = m->token;
-    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
+    uint32_t gr = grant_for(m, r->turn_ms);
+    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4); memcpy(pl + 8, &m->rtt, 4);
     send_to(r, m, SR_T_WELCOME, slot, pl, 12);
     send_slottable(r);
     if (g_peer_count) send_fleet(m);
@@ -445,7 +480,20 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         if (aux != m->slot || len == 0) return;
         m->last_seen = now_ms();
         r->last_activity = now_ms();
-        r->last_data = now_ms();
+        /* turn-period estimate: EWMA of relayed-DATA gaps. Gaps below
+         * SR_GRANT_DROP_MS are intra-batch (several frames per tick), not
+         * turns - ignore them so batching cannot collapse the estimate.
+         * last_data also drives the in-game relocation guard, so it always
+         * updates. */
+        uint64_t nowD = now_ms();
+        if (r->last_data) {
+            uint64_t gap = nowD - r->last_data;
+            if (gap >= SR_GRANT_DROP_MS && gap <= 5000u) {
+                uint32_t sample = gap > 2000u ? 2000u : (uint32_t)gap;
+                r->turn_ms = (r->turn_ms * 3u + sample) / 4u;
+            }
+        }
+        r->last_data = nowD;
         if (g_verbose >= 2)
             logf_ts("DATA slot %u -> room %s (len %u, t %c(0x%02X))",
                     m->slot, room_id(r), len,
@@ -473,6 +521,17 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         uint64_t diff = (now > sent) ? (now - sent) : 0;
         if (diff > 60000) diff = 60000;
         m->rtt = (uint32_t)diff;
+        /* smoothed RTT + jitter feed the stage-2 grant; single samples are
+         * clamped so one lost-probe spike cannot deepen the pipeline */
+        uint32_t sample = diff > 3000u ? 3000u : (uint32_t)diff;
+        if (m->have_rtt) {
+            uint32_t prev = m->rtt_ewma;
+            uint32_t delta = sample > prev ? sample - prev : prev - sample;
+            m->jitter = (m->jitter * 3u + delta) / 4u;
+            m->rtt_ewma = (m->rtt_ewma * 3u + sample) / 4u;
+        } else {
+            m->rtt_ewma = sample;
+        }
         m->have_rtt = 1;
         m->last_seen = now;
         r->last_activity = now;
@@ -585,12 +644,19 @@ static void tick(void)
             if (now - m->last_seen > SR_KEEPALIVE_TIMEOUT_MS) { drop_member(r, m, "timeout"); continue; }
             if (now - m->last_heartbeat >= SR_HEARTBEAT_MS) {
                 m->last_heartbeat = now;
+                uint32_t gr = grant_for(m, r->turn_ms);
+                if (gr != m->grant) {
+                    logf_ts("grant slot %u -> %u (rtt ewma %u ms, jitter %u ms, "
+                            "turn ~%u ms)",
+                            m->slot, gr, m->rtt_ewma, m->jitter, r->turn_ms);
+                    m->grant = gr;
+                }
                 uint8_t pl[8];
                 memcpy(pl + 0, &m->rtt, 4);
-                memcpy(pl + 4, &g_grant, 4);
+                memcpy(pl + 4, &gr, 4);
                 send_to(r, m, SR_T_HEARTBEAT, SR_PROTO_VERSION, pl, 8);
                 if (g_verbose >= 2)
-                    logf_ts("HEARTBEAT slot %u (rtt %u, grant %u)", m->slot, m->rtt, g_grant);
+                    logf_ts("HEARTBEAT slot %u (rtt %u, grant %u)", m->slot, m->rtt, gr);
             }
             if (now - m->last_probe >= SR_PROBE_MS) {
                 m->last_probe = now;
@@ -664,6 +730,10 @@ int main(int argc, char** argv)
 {
     if (argc > 1) g_port = (uint16_t)atoi(argv[1]);
     if (argc > 2) g_verbose = (unsigned)atoi(argv[2]);
+    if (argc > 4) {
+        /* fixed pipeline grant override (0/absent = AUTO per member, docs §6) */
+        g_grant = (uint32_t)atoi(argv[4]);
+    }
     if (argc > 3) {
         /* peers: "ip:port,ip:port" */
         char tmp[512];
@@ -702,8 +772,9 @@ int main(int argc, char** argv)
 
     uint64_t last_tick = 0;
     uint64_t last_stats = 0;
-    logf_ts("efserver listening on udp/%u (grant=%u, verbose=%d, peers=%d)",
-            g_port, g_grant, g_verbose, g_peer_count);
+    logf_ts("efserver listening on udp/%u (grant=%s, verbose=%d, peers=%d)",
+            g_port, g_grant ? "fixed" : "auto (2..10 by rtt/turn)", g_verbose,
+            g_peer_count);
 
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD + 16];
     while (!g_stop) {

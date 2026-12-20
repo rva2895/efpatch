@@ -152,9 +152,25 @@ The connection mirrors the DirectPlay session and is **event-driven through engi
 - **Fallback ladder:** server death mid-match => same-server reconnect => DP mesh (stage-3 migration out of scope); FIND exhausted + roster stable => host creates on its own server; REDIRECT target dead => FIND continues => DP mesh floor.
 
 
-## 6. Stage 2 — per-client pipeline (field + wrap)
+## 6. Stage 2 — per-client pipeline (field + wrap) — IMPLEMENTED (auto grant)
 
-Server grants `inc_q = 2 + ceil((RTT + jitter + margin) / τ)` per client via HEARTBEAT. H2 (inject hook) maintains `PlayerOptions.CommandTurnIncrement = inc_q` and brackets the field to 2 during injected `PreprocessMessages` calls. Gate math: `ack = A − 2 = q_current + (inc_q − 2)`; world enters Z when pipelines cover Z. Grant constant per game.
+Server computes the grant **per member** (auto mode, default; `argv[4]` fixes it):
+
+```
+turn_ms = EWMA(¼) of relayed-DATA gaps per room        (intra-batch gaps < 40 ms ignored)
+rtt_ewma, jitter = EWMA(¼) of PROBE/PONG samples per member
+grant = 1 + ceil((rtt_ewma + jitter) / turn_ms), clamped [2, 10]
+```
+
+`grant_for()` (efserver.c) feeds WELCOME + HEARTBEAT; loopback/LAN computes to the
+floor 2 (rtt below the turn period changes nothing — the sketch's `+margin`
+would have granted 3 even at rtt 0, pure waste). The shim stores the grant
+(`g_sr_grant`), logs changes (`grant 2 -> 3 (server-scheduled pipeline depth)`),
+applies it to `CommandTurnIncrement` outside the inject bracket (injected frames
+see vanilla 2, engine ticks see the grant), and the `world:` trace carries the
+applied value (`... grant=N`). Experiment lever: `udp_relay.py --delay-peer PORT
+--delay-ms X [--delay-dir down|up|both]` (simulated slow link, per
+client/direction, FIFO preserved).
 
 ---
 

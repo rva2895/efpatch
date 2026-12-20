@@ -745,9 +745,10 @@ static void sr_pump_post(TCommunications_Handler* h)
     if (h && h->Multiplayer && base_game && *base_game && (*base_game)->world
         && nowW - s_lastWorld >= 1000) {
         s_lastWorld = nowW;
-        SRVLOG("world: time=%u turn=%u state=%d",
+        SRVLOG("world: time=%u turn=%u state=%d grant=%d",
                (*base_game)->world->world_time, h->current_turn,
-               h->PlayerOptions.ProgramState);
+               h->PlayerOptions.ProgramState,
+               (int)h->PlayerOptions.CommandTurnIncrement);
     }
 }
 
@@ -1055,7 +1056,12 @@ static unsigned WINAPI sr_thread_proc(void*)
             memcpy(&hrtt, payload, 4);
             memcpy(&hgrant, payload + 4, 4);
             if (hrtt) InterlockedExchange(&g_sr_rtt, hrtt);
-            if (hgrant) InterlockedExchange(&g_sr_grant, hgrant);
+            if (hgrant) {
+                uint32_t prev = (uint32_t)InterlockedExchange(&g_sr_grant, (LONG)hgrant);
+                if (hgrant != prev)
+                    log("serverrelay: grant %u -> %u (server-scheduled pipeline depth)",
+                        prev, hgrant);
+            }
             SRVLOG("pump: HEARTBEAT rtt=%u grant=%u", hrtt, hgrant);
             break;
         }
