@@ -1072,17 +1072,37 @@ DWORD sr_send_hook_addr = (DWORD)&sr_send_hook;
 // RESENDER store hook (StoreForResend, __thiscall: ecx = handler,
 // stack: serial, buf, size, destmap). Logs every frame stored for repair.
 // ---------------------------------------------------------------------------
-static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* /*edx*/,
-                                  uint32_t serial, const void* buf,
-                                  uint32_t size, const void* destmap)
+// network.cpp's StoreForResend reimplementation (the naked hook body). Its
+// entry ABI matches the original __thiscall(this, serial, buf, size, destmap):
+// ECX = handler, [esp+4] = serial, [esp+8] = buf, [esp+0Ch] = size.
+// sr_sfr_hook (the setHook entry wrapper) calls it with that layout, cast to
+// __fastcall so the compiler passes ECX/EDX + the stack args in network12's
+// expected order (the naked body reads the stack itself).
+void network12();
+#define SR_NETWORK12(thisp, serial, buf, size, destmap) \
+    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*, \
+                        uint32_t, uint32_t*))network12)\
+        ((thisp), nullptr, (serial), (buf), (size), (destmap))
+
+// H4: the StoreForResend entry hook (setHook at 0x00438B00 - the address
+// network.cpp's own network12 hook occupied). The wrapper traces the RESENDER
+// store and calls network12 (the new implementation) with the original entry
+// ABI. EAX passes through to the engine's caller unchanged.
+static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
+                                   uint32_t serial, char* buf,
+                                   uint32_t size, uint32_t* destmap)
 {
     SRVLOG("RESENDER store serial=%u size=%u type0=%02X",
            serial, size, buf ? (unsigned)((const uint8_t*)buf)[0] : 0);
-    // the only call site (CommOut's GTD branch) is hooked via setHookCall;
-    // the callee entry is network.cpp's network12 reimplementation
-    return TCommunications_Handler__StoreForResend(thisp, serial, (char*)buf, size, (unsigned*)destmap);
+    SR_NETWORK12(thisp, serial, buf, size, destmap);
 }
 
+// network.cpp's StoreForResend reimplementation (the naked hook body). Its
+// entry ABI matches the original __thiscall(this, serial, buf, size, destmap):
+// ECX = handler, [esp+4] = serial, [esp+8] = buf, [esp+0Ch] = size.
+// sr_sfr_hook (the setHook entry wrapper) calls it with that layout, cast to
+// __fastcall so the compiler passes ECX/EDX + the stack args in network12's
+// expected order (the naked body reads the stack itself).
 // ---------------------------------------------------------------------------
 // Installation
 // ---------------------------------------------------------------------------
@@ -1159,10 +1179,9 @@ void setServerRelayHooks()
     g_sr_tramp_sal = hooktramp_install(0x00447920, sr_sal_hook, 6);
     if (!g_sr_tramp_sal) log("serverrelay: SetActualLatency trampoline refused (RTT substitution off)");
 
-    // H4: the StoreForResend CALL SITE (the only one, inside CommOut's GTD
-    // branch right after the H1 hook point). The function entry is owned by
-    // network.cpp's network12 reimplementation, so the trace hooks the call.
-    setHookCall((void*)0x004398AA, sr_sfr_hook);
+    // H4: the StoreForResend ENTRY (the address network.cpp's own network12
+    // hook occupied - now commented out in network.cpp).
+    setHook((void*)0x00438B00, sr_sfr_hook);
     // NOTE: StoreForResend returns int - the wrapper returns the tramp's
     // result (void-over-int was the same latent bug class as startGame's).
 
