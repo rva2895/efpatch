@@ -159,6 +159,7 @@ SR_T_DATA = 3
 _drop_cfg = None           # argparse namespace, None = disabled
 _delay_cfg = None          # argparse namespace, None = disabled
 _delay_q = []              # (due_monotonic, direction, ep, data) - FIFO per key
+_client_ord = {}           # client_ep -> connection ordinal (1st, 2nd, ... seen)
 
 
 def drop_should_drop(data, client_ep, direction, now):
@@ -197,12 +198,19 @@ def drop_should_drop(data, client_ep, direction, now):
 def delay_hold(data, client_ep, direction, now):
     """True if this datagram is held for --delay-ms before forwarding (the
     stage-2 experiment lever: deterministic asymmetric latency). Held
-    datagrams keep per-(client, direction) FIFO order."""
+    datagrams keep per-(client, direction) FIFO order. The victim is picked
+    by local port (--delay-peer) or by connection order (--delay-ordinal:
+    N = the Nth distinct client endpoint this relay has seen), whichever is
+    configured - the ordinal exists precisely because a shim's ephemeral
+    port is unknowable before it connects."""
     if not _delay_cfg or not _delay_cfg.delay_ms:
         return False
     if _delay_cfg.delay_dir not in ("both", direction):
         return False
     if _delay_cfg.delay_peer and client_ep[1] != _delay_cfg.delay_peer:
+        return False
+    if _delay_cfg.delay_ordinal and \
+            _client_ord.get(client_ep) != _delay_cfg.delay_ordinal:
         return False
     _delay_q.append((now + _delay_cfg.delay_ms / 1000.0, direction,
                      client_ep, data))
@@ -249,6 +257,10 @@ def parse_drop_args(argv):
     p.add_argument("--delay-peer", type=int, default=0, metavar="PORT",
                    help="hold datagrams for this client's local UDP port "
                         "(0 = all)")
+    p.add_argument("--delay-ordinal", type=int, default=0, metavar="N",
+                   help="hold datagrams for the Nth client to connect "
+                        "(1-based connection order; 0 = all) - lets you arm "
+                        "the relay before launching the games")
     p.add_argument("--delay-ms", type=int, default=0, metavar="MS",
                    help="hold every matching datagram MS milliseconds before "
                         "forwarding (0 = off) - the stage-2 experiment lever: "
@@ -273,9 +285,11 @@ def main():
         log("drop options present but --drop-every is 0 - loss injection off")
     if drop_args.delay_ms:
         _delay_cfg = drop_args
+        sel = (f"ordinal {drop_args.delay_ordinal}" if drop_args.delay_ordinal
+               else f"peer {drop_args.delay_peer}" if drop_args.delay_peer
+               else "all clients")
         log(f"delay injection armed: {drop_args.delay_ms} ms "
-            f"dir={drop_args.delay_dir} peer={drop_args.delay_peer or 'all'} "
-            f"(simulated slow link)")
+            f"dir={drop_args.delay_dir} victim={sel} (simulated slow link)")
     listen_port = drop_args.listen_port
 
     t = threading.Thread(target=resolver_thread, name="wsl-resolver", daemon=True)
@@ -346,7 +360,9 @@ def main():
                         up.connect((wsl_ip, WSL_PORT))
                         mappings[ep] = up
                         uplink_by_fd[up.fileno()] = ep
-                        log(f"efserver relay: new client {ep}")
+                        _client_ord.setdefault(ep, len(_client_ord) + 1)
+                        log(f"efserver relay: new client {ep} "
+                            f"(ordinal {_client_ord[ep]})")
                     last_seen[ep] = now
                     if not drop_should_drop(data, ep, "up", now) \
                             and not delay_hold(data, ep, "up", now):
