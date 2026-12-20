@@ -50,6 +50,20 @@ static const DWORD SR_COMMOUT_CALL     = 0x00439884;  // 'call dword ptr [esi+68
 static const DWORD SR_COMMOUT_POSTCALL = 0x00439889;  // loc_439889: test esi,esi ...
 static const DWORD SR_COMMOUT_MKILLCOMM = 0x4710;     // handler offset of mKillComm
 
+// Session-lifecycle fields. All are transitively pinned: they sit between
+// verified anchors (Me 0x10E0, Multiplayer 0x10E4, MaxGamePlayers 0x12DC,
+// GTDSerialNo 0x1DA0, PlayerOptions 0x1E34, sizeof 0x47D0), so any layout
+// drift would fail the existing static_asserts first.
+//   SessionGUID: the DP session instance GUID (copied from DPSESSIONDESC2 on
+//     Open/join, cleared on Close). Shared by every member of one lobby,
+//     unique per lobby -> the server-side room key.
+//   Pregame: lobby-phase flag (PregameCycle / ExitPregame); logged for the
+//     phase map, not used as the presence signal.
+static_assert(offsetof(TCommunications_Handler, SessionGUID)          == 0x1300, "handler layout drift: SessionGUID");
+static_assert(offsetof(TCommunications_Handler, ShuttingDown)         == 0x12AC, "handler layout drift: ShuttingDown");
+static_assert(offsetof(TCommunications_Handler, CommunicationsStatus) == 0x12D8, "handler layout drift: CommunicationsStatus");
+static_assert(offsetof(TCommunications_Handler, Pregame)              == 0x1D9C, "handler layout drift: Pregame");
+
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
 #endif
@@ -83,7 +97,9 @@ typedef HRESULT (__stdcall* dp_send_t)(void* dp, DPID from, DPID to, DWORD flags
 // ---------------------------------------------------------------------------
 // Global state
 // ---------------------------------------------------------------------------
-volatile LONG g_sr_state = 1;             // 1 = connecting (HELLO loop), 2 = active
+volatile LONG g_sr_state = 0;             // 0 = disconnected (no DP session),
+                                          // 1 = connecting (HELLO loop),
+                                          // 2 = active
 volatile LONG g_sr_rtt = 0;               // last server-reported RTT (ms); 0 = unknown
 volatile LONG g_sr_slot = 0;              // server-assigned slot (1..8)
 volatile LONG g_sr_grant = 2;             // stage-2 lever; constant per game
@@ -108,6 +124,15 @@ static DWORD g_sr_lastOverChat = 0;
 static DWORD g_sr_lastDropLog = 0;
 static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
 static bool g_sr_wasActive = false;        // socket thread: session was active before loss
+
+// Lobby lifecycle (game thread only). g_sr_roomKey is the DP session GUID of
+// the lobby we are in; the game thread writes it BEFORE raising g_sr_state to
+// 1 (x86 TSO + the Interlocked state store order it for the pump thread,
+// which reads it only while state == 1).
+static uint8_t g_sr_roomKey[16] = { 0 };
+static DWORD g_sr_absentSince = 0;        // 0 = present, else first-absent tick
+static DWORD g_sr_lastStateSig = 0;       // last logged session-state signature
+static DWORD g_sr_lastStateSigTime = 0;
 
 // chat pending bits (drained by sr_pump_pre on the game thread)
 #define SR_CHAT_JOINED       1
@@ -236,8 +261,97 @@ static void sr_note_oversize(uint8_t type, uint32_t len)
 // H2 pump (pre: field bracket + drain; post: field restore).
 // The bracket is a no-op while grant == 2 (i.e. throughout stage 1).
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Lobby lifecycle (polled on the game thread from sr_pump_pre - H2 runs the
+// engine comm pump in menus and lobbies alike, so no new seam is needed).
+//
+// Presence = a live DirectPlay session: !ShuttingDown && Multiplayer &&
+// SessionGUID != GUID_NULL. The GUID is set on DP Open/join and cleared on
+// Close; it is shared by every member of one lobby and unique per lobby, so
+// it doubles as the server-side room key.
+//   rising edge  -> capture the room key, start the HELLO loop (connect)
+//   falling edge -> debounced 5 s (DP churn), then BYE x2 + tear-down
+// ---------------------------------------------------------------------------
+static bool sr_session_present(TCommunications_Handler* h)
+{
+    if (!h) return false;
+    if (h->ShuttingDown) return false;
+    if (!h->Multiplayer) return false;
+    const uint8_t* g = (const uint8_t*)&h->SessionGUID;
+    for (int i = 0; i < 16; ++i)
+        if (g[i]) return true;
+    return false;                                   // GUID_NULL: no session
+}
+
+static void send_bye(void)
+{
+    if (!g_sr_token) return;
+    uint8_t d[SR_HEADER_LEN];
+    uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_BYE, 0, NULL, 0);
+    for (int i = 0; i < 2 && n; ++i)                // UDP dup: BYE is unconfirmed
+        sendto(g_sr_sock, (const char*)d, (int)n, 0,
+               (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+}
+
+static void poll_session_lifecycle(TCommunications_Handler* h)
+{
+    bool present = sr_session_present(h);
+    DWORD now = timeGetTime();
+    LONG st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+
+    // one-line phase-map trace whenever the state vector changes (cheap, and
+    // it makes the presence rule verifiable from a single session log)
+    {
+        DWORD sig = (present ? 1u : 0u)
+                  | (h && h->Multiplayer ? 2u : 0u)
+                  | (h && h->Pregame ? 4u : 0u)
+                  | (h && h->PlayerOptions.ProgramState == 5 ? 8u : 0u)
+                  | (h && h->ShuttingDown ? 16u : 0u);
+        if (sig != g_sr_lastStateSig && now - g_sr_lastStateSigTime > 1000) {
+            g_sr_lastStateSig = sig;
+            g_sr_lastStateSigTime = now;
+            SRVLOG("session-state: present=%d mp=%d pre=%d ps5=%d shut=%d",
+                   (present ? 1 : 0),
+                   (h && h->Multiplayer ? 1 : 0),
+                   (h && h->Pregame ? 1 : 0),
+                   (h && h->PlayerOptions.ProgramState == 5 ? 1 : 0),
+                   (h && h->ShuttingDown ? 1 : 0));
+        }
+    }
+
+    if (present) {
+        g_sr_absentSince = 0;
+        if (st == 0) {
+            memcpy(g_sr_roomKey, &h->SessionGUID, 16);
+            const uint32_t* w = (const uint32_t*)&h->SessionGUID;
+            log("serverrelay: DP session up (room %08X-%08X) -> connecting",
+                w[0], w[3]);
+            InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
+        }
+        return;
+    }
+
+    if (st == 0) return;                            // already disconnected
+    if (!g_sr_absentSince) {
+        g_sr_absentSince = now;                     // absent: start the debounce
+        return;
+    }
+    if (now - g_sr_absentSince < 5000) return;      // debounce DP churn
+
+    send_bye();
+    InterlockedExchange(&g_sr_state, 0);
+    InterlockedExchange(&g_sr_token, 0);
+    InterlockedExchange(&g_sr_slot, 0);
+    g_sr_absentSince = 0;
+    log("serverrelay: DP session down -> disconnected (%s)",
+        g_sr_wasActive ? "was active" : "was connecting");
+    g_sr_wasActive = false;
+}
+
 static void sr_pump_pre(TCommunications_Handler* h)
 {
+    poll_session_lifecycle(h);
+
     LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
     if (grant != 2 && h) {
         BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
@@ -455,8 +569,8 @@ static unsigned WINAPI sr_thread_proc(void*)
         // --- session upkeep ---
         if (st == 1 && now - lastHello >= 500) {           // connecting: HELLO loop
             lastHello = now;
-            uint8_t d[SR_HEADER_LEN];
-            uint32_t n = sr_build(d, sizeof d, 0, SR_T_HELLO, 0, NULL, 0);
+            uint8_t d[SR_HEADER_LEN + 16];                 // payload: 16-byte room key
+            uint32_t n = sr_build(d, sizeof d, 0, SR_T_HELLO, 0, g_sr_roomKey, 16);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
         if (st != 0 && now - lastKeepalive >= 1000) {
@@ -679,5 +793,5 @@ void setServerRelayHooks()
 
     g_sr_thread = sr_create_thread(sr_thread_proc);
     g_sr_watchdog = sr_create_thread(sr_watchdog_proc);
-    log("serverrelay: installed (server %s:%d; divert active in-game)", host, port);
+    log("serverrelay: installed (server %s:%d; connects on lobby entry)", host, port);
 }

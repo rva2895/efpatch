@@ -24,7 +24,7 @@ extern "C" {
 #define SR_HEADER_LEN    12
 
 enum {
-    SR_T_HELLO     = 1,  /* C->S  aux=0                       len=0, repeated until WELCOME   */
+    SR_T_HELLO     = 1,  /* C->S  aux=0                       len=16: room key (DP session GUID, all-zero = legacy default room); repeated until WELCOME */
     SR_T_WELCOME   = 2,  /* S->C  aux=slot                    payload: token,grant,rtt (u32x3)*/
     SR_T_DATA      = 3,  /* both  aux=originSlot              payload: game wire message      */
     SR_T_HEARTBEAT = 4,  /* S->C  aux=proto version           payload: rtt,grant (u32x2)      */
@@ -32,7 +32,7 @@ enum {
     SR_T_PROBE     = 6,  /* S->C  aux=0                       payload: tSent (u32)            */
     SR_T_PONG      = 7,  /* C->S  aux=0                       payload: tSent (u32)            */
     SR_T_DROPPED   = 8,  /* S->C  aux=slot                    len=0                           */
-    SR_T_BYE       = 9   /* C->S  aux=slot                    len=0                           */
+    SR_T_BYE       = 9   /* C->S  aux=slot                    len=0; client leaves its room   */
 };
 
 static inline uint16_t sr_le16(uint16_t v) { return v; }              /* LE host: identity */

@@ -41,14 +41,15 @@ def main():
     if rc != 0:
         print("BUILD FAILED"); sys.exit(1)
 
-    run(ssh, "pkill -f efserver; sleep 0.3; true")
-    # fire-and-forget: do not read the channel, the backgrounded process would
-    # hold it open; give the process a moment, then verify via pgrep
-    # (verbosity 2 = per-frame DATA/PONG/HEARTBEAT logging)
-    ssh.exec_command(
-        "cd /root/efserver-src/server && nohup ./efserver 4380 2 > /tmp/efserver.log 2>&1 < /dev/null &",
-        timeout=5)
-    time.sleep(1.0)
+    run(ssh, "pkill -x efserver; sleep 0.3; true")
+    # systemd owns the service when installed (install_service.py); fall back
+    # to a fire-and-forget nohup instance only on boxes without the unit.
+    rc, out, _ = run(ssh, "systemctl reset-failed efserver 2>/dev/null; systemctl restart efserver 2>/dev/null; systemctl is-active efserver 2>/dev/null")
+    if "active" not in out:
+        ssh.exec_command(
+            "cd /root/efserver-src/server && nohup ./efserver 4380 2 > /tmp/efserver.log 2>&1 < /dev/null &",
+            timeout=5)
+        time.sleep(1.0)
     rc, out, _ = run(ssh, "pgrep -af efserver | head -2")
     print("--- server ---")
     print(out.strip())

@@ -1,6 +1,6 @@
 # Server-Relay Networking Layer — Design & Implementation Status
 
-**Status:** stage 1 VERIFIED in-engine — root cause of the mid-match drop found and fixed (`sr_pump_pre` leaked `g_sr_inLock`, docs §2.5); 04:55 session: ~4 min 41 s of continuous relayed play, 976/954 diverts vs 974/954 injects, efserver `DATA relayed 1938`, zero watchdog/stall/recv-error lines, out-queue q ≤ 3 throughout
+**Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
 **Last updated:** 2026-12-20
 
@@ -113,7 +113,18 @@ Shim socket: `WSAIoctl(SIO_UDP_CONNRESET, FALSE)` — prevents stale ICMP port-u
 
 ## 5. Stage 1 — relay
 
-Field stays 2 everywhere. Pace = star-max via H3. Both directions verified working in-engine for ~120 frames per client in the 02:48 session (see §7 findings).
+Field stays 2 everywhere. Pace = star-max via H3. Verified in-engine: 04:55 session, ~4 min 41 s of continuous relayed play, 976/954 diverts vs 974/954 injects, efserver `DATA relayed 1938`, zero watchdog/stall/recv-error lines, out-queue `q ≤ 3` throughout.
+
+### 5.1 Lobby lifecycle (sessions scoped to the DP session)
+
+The connection now mirrors the DirectPlay session instead of living for the process lifetime:
+
+- **Presence signal** (polled on the game thread from `sr_pump_pre` — H2 runs in menus and lobbies alike, no new seam): `!ShuttingDown && Multiplayer && SessionGUID != GUID_NULL`. The handler carries the DP session desc (`SessionGUID` @ 0x1300, derived from the verified `MaxGamePlayers`/`PlayerOptions`/`sizeof` anchors — static_asserted), set on DP Open/join, cleared on Close.
+- **Lobby entry** (rising edge): capture `SessionGUID` as the 16-byte room key, HELLO loop starts → WELCOME assigns the room-local slot. HELLO payload is now the room key (all-zero payload = legacy default room for test tools).
+- **Match start / end**: ProgramState 5 diverts lockstep traffic only; the connection persists across matches within the same lobby (relay scope = lockstep `'>'/'D'/'M'` only — lobby-phase messages stay DP, docs §2.2).
+- **Lobby exit** (falling edge, debounced 5 s against DP churn): BYE ×2, state → disconnected, token/slot cleared. No chat spam — leaving a lobby is normal.
+- **Server**: rooms keyed by that GUID (`room_by_key`), per-room slots/tokens/heartbeats/timeouts, room-local DATA fan-out and DROPPED broadcasts, BYE frees the slot immediately, empty rooms GC'd after 20 s. Verified in-engine-adjacent: concurrent-lobby smoke test (`test_client.py <ip> <port> rooms`) — two lobbies with independent slot spaces, in-room DATA isolation, zero cross-lobby leak, BYE slot reuse — all PASS through the host relay.
+- The `session-state:` trace (present/mp/pregame/ps5/shutdown vector, logged on change) makes the presence rule verifiable from one session log; if the engine does not clear `SessionGUID` on Close, the falling-edge trace will show it and the rule gets an additional condition.
 
 ---
 
