@@ -771,6 +771,18 @@ void setServerRelayHooks()
     g_sr_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (g_sr_sock == INVALID_SOCKET) { log("serverrelay: socket failed (%d)", WSAGetLastError()); return; }
 
+    // bind to an ephemeral port up front: the pump thread recvfrom's before
+    // the first HELLO goes out (connect-on-lobby-entry), and recvfrom on an
+    // unbound socket returns WSAEINVAL once per report window
+    {
+        sockaddr_in local = {};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = INADDR_ANY;
+        local.sin_port = 0;
+        if (bind(g_sr_sock, (sockaddr*)&local, sizeof local) != 0)
+            log("serverrelay: bind failed (%d)", WSAGetLastError());
+    }
+
     DWORD rcvTO = 50;                                  // ms; pump keeps servicing the out queue
     setsockopt(g_sr_sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcvTO, sizeof rcvTO);
 
