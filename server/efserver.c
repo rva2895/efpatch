@@ -319,6 +319,19 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
     }
     int is_host = (flags & 1) != 0;
 
+    if (!self_dpid) {
+        /* selfDPID=0: the client's engine hadn't assigned its player id yet
+         * (Me/dcoID race at session entry) - seating it would poison the
+         * slot table with a zero DPID; the client re-HELLOs once it has one */
+        uint8_t buf[SR_HEADER_LEN];
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        if (total) send_raw(from, buf, total);
+        if (g_verbose >= 1)
+            logf_ts("HELLO from %s:%u refused: selfDPID 0 (client will retry)",
+                    inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+        return;
+    }
+
     /* relocated room: tombstone wins unless the client carries a newer epoch */
     Tomb* tb = tomb_by_key(key32);
     if (tb && tb->epoch >= epoch) {

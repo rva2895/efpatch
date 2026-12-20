@@ -76,6 +76,8 @@ static_assert(offsetof(TCommunications_Handler, SessionGUID)          == 0x1300,
 static_assert(offsetof(TCommunications_Handler, ShuttingDown)         == 0x12AC, "handler layout drift: ShuttingDown");
 static_assert(offsetof(TCommunications_Handler, CommunicationsStatus) == 0x12D8, "handler layout drift: CommunicationsStatus");
 static_assert(offsetof(TCommunications_Handler, Pregame)              == 0x1D9C, "handler layout drift: Pregame");
+static_assert(offsetof(TCommunications_Handler, current_turn)         == 0x10C8, "handler layout drift: current_turn");
+static_assert(offsetof(TCommunications_Handler, PlayerOptions.dcoID)  == 0x1E48, "handler layout drift: dcoID");
 
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
@@ -98,11 +100,15 @@ static const DWORD SR_HARD_MAX = 0x0FA0;
 #define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
 #endif
 
-// DPInterface global (verified: .lst data def 0x006A376C + network.cpp
-// sub_5D3540 'mov eax, 006A376Ch' repair-send path). NOT 0x6A4484 - that is
-// dcoID (the client's own session id); dereferencing it as an interface
-// pointer caused a random-EIP crash on the first non-diverted send.
+// DPInterface global (verified: .lst data def; network.cpp sub_5D3540 reads it)
+// and the SELF DPID global (verified: .data:006A4484 dcoID dd ? - written by
+// AddSelfPlayer's DP CreatePlayer and passed as the source DPID in DoCycle's
+// DP calls; GetDPLAYMessages/PreprocessMessages read it). NOT 0x6A4484-as-
+// array - dcoID[10] at PlayerOptions+0x14 is the per-player table; 0x6A4484
+// is the client's own session id. Dereferencing 0x6A376C-as-array caused a
+// random-EIP crash in early testing.
 #define SR_DPINTERFACE (*(void**)0x006A376C)
+#define SR_SELF_DPID   (*(uint32_t*)0x006A4484)
 
 typedef HRESULT (__stdcall* dp_send_t)(void* dp, DPID from, DPID to, DWORD flags,
                                        void* buf, DWORD len);
@@ -375,7 +381,12 @@ static void sr_disconnect(const char* why)
 static void sr_on_roster_changed(TCommunications_Handler* h)
 {
     if (!h) return;
-    g_sr_selfDPID = (h->Me >= 1 && h->Me <= 8) ? h->PlayerOptions.dcoID[h->Me] : 0;
+    // self DPID: the engine global (dcoID @ 0x6A4484) - authoritative at all
+    // times. The previous dcoID[Me] read raced the engine's Me reassignment
+    // (Me is dynamic: zeroed at level teardowns, reassigned in DoCycle) and
+    // could yield 0 - the joiner's HELLO then poisoned the server's slot
+    // table {2 -> 0} and the host dropped every joiner frame at inject.
+    g_sr_selfDPID = SR_SELF_DPID;
     uint16_t humans = 0;
     for (int i = 1; i <= 8; ++i)
         if (h->PlayerOptions.dcoID[i]) ++humans;
@@ -552,6 +563,28 @@ static void sr_pump_pre(TCommunications_Handler* h)
                 log("serverrelay: dropped inbound frame origin=%u (not in slot table)", origin);
                 break;
             }
+            // engine-truth filter: the origin must still be an active session
+            // member (Humanity 2/5 - the same occupancy the lockstep gate
+            // checks). Vanilla DP never delivers application frames from a
+            // player after their DESTROYPLAYER; the relay path has no such
+            // ordering, so frames racing the drop are filtered here - without
+            // this, post-drop frames from a quitting player reach
+            // PreprocessMessages with a dead DPID and break the handoff.
+            bool origin_active = false;
+            for (int i = 1; i <= 8; ++i) {
+                if (h->PlayerOptions.dcoID[i] == dcoFrom) {
+                    uint8_t hum = h->PlayerOptions.Humanity[i];
+                    origin_active = (hum == 2 || hum == 5);
+                    break;
+                }
+            }
+            if (!origin_active) {
+                DWORD now = timeGetTime();
+                if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
+                g_sr_lastDropLog = now;
+                log("serverrelay: dropped inbound frame origin=%u (member departed)", dcoFrom);
+                break;
+            }
             TCommunications_Handler__PreprocessMessages(h, len, (char*)payload, dcoFrom, 0, 0);
         } while (0);
 
@@ -574,6 +607,18 @@ static void sr_pump_post(TCommunications_Handler* h)
     // (EvaluateSystemMessage -> player add/remove): reconcile the relay room
     // state against the resulting roster
     sr_on_roster_changed(h);
+
+    // world-progress trace: world_time freezes exactly when the lockstep
+    // stalls; current_turn is the comm-layer turn. 1 Hz, in-game only.
+    static DWORD s_lastWorld = 0;
+    DWORD nowW = timeGetTime();
+    if (h && h->Multiplayer && base_game && *base_game && (*base_game)->world
+        && nowW - s_lastWorld >= 1000) {
+        s_lastWorld = nowW;
+        SRVLOG("world: time=%u turn=%u state=%d",
+               (*base_game)->world->world_time, h->current_turn,
+               h->PlayerOptions.ProgramState);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +961,29 @@ static unsigned WINAPI sr_thread_proc(void*)
             SRVLOG("pump: DATA pushed");
             break;
         }
+        case SR_T_SLOTTABLE: {
+            // payload: u8 n, n x {u8 memberId, u32 dpid} - the room's live
+            // membership; drives the DPID-direct inject resolution
+            InterlockedExchange(&g_sr_phase, SR_PHASE_SLOTTABLE);
+            if (plen < 1 || plen < (uint32_t)(1 + payload[0] * 5)) break;
+            uint8_t n = payload[0];
+            if (n > SR_MAX_SLOTS) break;
+            EnterCriticalSection(&g_sr_tblLock);
+            for (uint8_t i = 0; i < n; ++i) {
+                const uint8_t* e = payload + 1 + i * 5;
+                g_sr_tbl[i].id = e[0];
+                memcpy(&g_sr_tbl[i].dpid, e + 1, 4);
+            }
+            g_sr_tblCount = n;
+            LeaveCriticalSection(&g_sr_tblLock);
+            InterlockedExchange(&g_sr_tblValid, 1);
+            SRVLOG("pump: SLOTTABLE n=%u", (unsigned)n);
+            break;
+        }
+        case SR_T_NOROOM:
+            // joiner raced the host's create (or the room moved): keep FINDing
+            SRVLOG("pump: NOROOM - keep FINDing");
+            break;
         case SR_T_FLEET: {
             // payload: u8 n, n x {u32 ip, u16 port}
             InterlockedExchange(&g_sr_phase, SR_PHASE_FLEET);
