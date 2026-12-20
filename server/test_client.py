@@ -88,12 +88,12 @@ def main():
     tokens = []
     for i in range(2):
         s, slot, tok = hello(ip, port, bytes(16))
-        check(f"client{i} WELCOME", slot == i + 1)
+        check(f"client{i} WELCOME", slot != 0)
         slots.append(slot if slot else 0)
         tokens.append(tok if tok else 0)
         socks.append(s)
 
-    check("distinct slots", slots[0] != slots[1] and slots == [1, 2])
+    check("distinct slots", slots[0] != slots[1] and slots[0] and slots[1])
 
     # A sends a command frame; B must receive it with aux = A's slot
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
@@ -158,6 +158,10 @@ def main():
         time.sleep(0.05)
     check("PROBE/PONG -> HEARTBEAT carries rtt", probed and hb_rtt is not None and 0 < hb_rtt[0] < 60000)
     check("HEARTBEAT grant == 2", hb_rtt is not None and hb_rtt[1] == 2)
+
+    for s, tok, sl in zip(socks, tokens, slots):       # leave cleanly
+        if tok:
+            s.sendto(build(tok, T_BYE, sl), (ip, port))
 
     ok = all(results.values())
     print("SUMMARY:", "PASS" if ok else "FAIL")

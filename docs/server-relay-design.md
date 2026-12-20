@@ -98,6 +98,9 @@ Installed once at init by `setServerRelayHooks()` from `setHooksCC()`/`setHooksE
 | H2 | `setHook` | `0x00433C00` (`GetDPLAYMessages`) | `__fastcall(thisp, edx)` wrapper: field bracket + drain shim queue + call scratch (replays stolen `mov eax, DPInterface` 5-byte prologue + falls into original body). |
 | H3 | `setHook` | `0x00447920` (`SetActualLatency`) | `__fastcall(thisp, edx, playerNo, msec)` wrapper: substitute msec with server RTT before calling scratch. |
 | H4 | `setHook` | `0x00438B00` (`StoreForResend`, __thiscall: ecx=handler, stack serial/buf/size/destmap) | `__fastcall(thisp, edx, serial, buf, size, destmap)` wrapper: SRVLOG every frame stored for repair, then call scratch. |
+| H5 | `setHook` | `0x0043D160` (`UpdatePlayer`, __thiscall, IDB-verified) | `__fastcall(thisp, edx, PlayerNo, Notify)` wrapper: post-call roster event -> lobby connect / re-home. |
+| H6 | `setHook` | `0x0043B9D0` (`InitializePlayers`, __thiscall) | post-call roster reset event (comm init + session close) -> arms the leave debounce. |
+| H7 | `setHook` | `0x004369E0` (`DropDeadPlayer`, __thiscall) | post-call roster removal event. |
 
 Non-patching runtime access: `PlayerOptions.dcoID[]`, `CommandTurnIncrement`, `MaxGamePlayers`, `ProgramState` via named struct fields (layout pinned by `static_assert`); `comm` global 0x006A35E0; `DPInterface` global 0x006A376C.
 
@@ -117,14 +120,15 @@ Field stays 2 everywhere. Pace = star-max via H3. Verified in-engine: 04:55 sess
 
 ### 5.1 Lobby lifecycle (sessions scoped to the DP session)
 
-The connection now mirrors the DirectPlay session instead of living for the process lifetime:
+The connection now mirrors the DirectPlay session instead of living for the process lifetime, and it is **event-driven through engine hooks — no engine-state polling**:
 
-- **Presence signal** (polled on the game thread from `sr_pump_pre` — H2 runs in menus and lobbies alike, no new seam): `!ShuttingDown && Multiplayer && SessionGUID != GUID_NULL`. The handler carries the DP session desc (`SessionGUID` @ 0x1300, derived from the verified `MaxGamePlayers`/`PlayerOptions`/`sizeof` anchors — static_asserted), set on DP Open/join, cleared on Close.
-- **Lobby entry** (rising edge): capture `SessionGUID` as the 16-byte room key, HELLO loop starts → WELCOME assigns the room-local slot. HELLO payload is now the room key (all-zero payload = legacy default room for test tools).
-- **Match start / end**: ProgramState 5 diverts lockstep traffic only; the connection persists across matches within the same lobby (relay scope = lockstep `'>'/'D'/'M'` only — lobby-phase messages stay DP, docs §2.2).
-- **Lobby exit** (falling edge, debounced 5 s against DP churn): BYE ×2, state → disconnected, token/slot cleared. No chat spam — leaving a lobby is normal.
-- **Server**: rooms keyed by that GUID (`room_by_key`), per-room slots/tokens/heartbeats/timeouts, room-local DATA fan-out and DROPPED broadcasts, BYE frees the slot immediately, empty rooms GC'd after 20 s. Verified in-engine-adjacent: concurrent-lobby smoke test (`test_client.py <ip> <port> rooms`) — two lobbies with independent slot spaces, in-room DATA isolation, zero cross-lobby leak, BYE slot reuse — all PASS through the host relay.
-- The `session-state:` trace (present/mp/pregame/ps5/shutdown vector, logged on change) makes the presence rule verifiable from one session log; if the engine does not clear `SessionGUID` on Close, the falling-edge trace will show it and the rule gets an additional condition.
+- **Event sources (H5/H6/H7, post-hooks on the comm handler's player-table API, all IDB-verified addresses):** `UpdatePlayer` (roster change — fires right after the engine processes a DP add/"Rcvd DPID"), `InitializePlayers` (roster reset at comm init and session close), `DropDeadPlayer` (removal). All run on the game thread inside the engine's own call; each post-hook runs one cheap roster scan.
+- **Connect:** first roster event with a non-empty roster while in a multiplayer session (`Multiplayer != 0`, `!ShuttingDown`) → capture the room key → HELLO loop → WELCOME (room-local slot). HELLO payload is the 16-byte room key (all-zero payload = legacy default room for test tools).
+- **Room key** = the DPID of the first nonzero roster slot (`PlayerOptions.dcoID[1..8]`). DP player IDs are session-global — every member sees the same id for a given player — and minted per session, so the first member's DPID is shared by the whole lobby and unique across concurrent lobbies. Joiner roster sync can arrive in any order, so a key change while connected re-homes (BYE + reconnect under the new key).
+- **Match start / end:** the connection persists across matches within the same lobby; relay scope stays lockstep `'>'/'D'/'M'` only (docs §2.2).
+- **Leave:** roster-clear event (session close re-initializes the player table to empty) arms a 5 s debounce, fired by the pump upkeep tick → BYE ×2 → disconnect, token/slot cleared. No chat spam — leaving a lobby is normal. BYE frees the server slot immediately (no 10 s timeout).
+- **Server:** rooms keyed by that 16-byte key (`room_by_key`), per-room slots/tokens/heartbeats/timeouts, room-local DATA fan-out and DROPPED broadcasts, empty rooms GC'd after 20 s. Verified: concurrent-lobby smoke test (`test_client.py <ip> <port> rooms`) — two lobbies with independent slot spaces, in-room DATA isolation, zero cross-lobby leak, BYE slot reuse — all PASS through the host relay.
+- Observed fact (05:29 session): the handler's `SessionGUID` stays GUID_NULL through a normal hosted lobby, so the session GUID is NOT usable as presence/key — the roster DPIDs are. The field remains pinned by static_assert for layout documentation only.
 
 ---
 

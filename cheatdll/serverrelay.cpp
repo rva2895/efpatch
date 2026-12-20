@@ -12,10 +12,17 @@
 //       scratch (replays stolen prologue into the original body).
 //   H3  hooktramp 0x00447920 (SetActualLatency, __thiscall): __fastcall
 //       wrapper - substitute the Msec argument with the server-measured RTT.
+//   H4  hooktramp 0x00438B00 (StoreForResend, __thiscall): RESENDER trace.
+//   H5  hooktramp 0x0043D160 (UpdatePlayer, post): roster change event ->
+//       lobby connect / re-home decisions.
+//   H6  hooktramp 0x0043B9D0 (InitializePlayers, post): roster reset event
+//       (comm init + session close) -> arms the leave debounce.
+//   H7  hooktramp 0x004369E0 (DropDeadPlayer, post): roster removal event.
 //
 // All binary patching goes through common.cpp APIs (writeDword/writeData/
-// setHook/hooktramp_install). Dormant unless EFPATCH_SERVER is set; every
-// failure path falls back to the unmodified DP route per-message.
+// setHook/hooktramp_install). Dormant until the engine enters a DirectPlay
+// session (H5/H6/H7 events); every failure path falls back to the
+// unmodified DP route per-message.
 
 #include "stdafx.h"
 #include "serverrelay.h"
@@ -54,11 +61,11 @@ static const DWORD SR_COMMOUT_MKILLCOMM = 0x4710;     // handler offset of mKill
 // verified anchors (Me 0x10E0, Multiplayer 0x10E4, MaxGamePlayers 0x12DC,
 // GTDSerialNo 0x1DA0, PlayerOptions 0x1E34, sizeof 0x47D0), so any layout
 // drift would fail the existing static_asserts first.
-//   SessionGUID: the DP session instance GUID (copied from DPSESSIONDESC2 on
-//     Open/join, cleared on Close). Shared by every member of one lobby,
-//     unique per lobby -> the server-side room key.
-//   Pregame: lobby-phase flag (PregameCycle / ExitPregame); logged for the
-//     phase map, not used as the presence signal.
+// NOTE: SessionGUID stays GUID_NULL through a normal hosted/joined lobby
+// (observed 05:29 session) - it is pinned here for layout documentation but
+// is NOT the presence signal or the room key. The lobby lifecycle is
+// event-driven via the H5/H6/H7 hooks on the player table, and the room key
+// is the first roster DPID (session-global, unique per session).
 static_assert(offsetof(TCommunications_Handler, SessionGUID)          == 0x1300, "handler layout drift: SessionGUID");
 static_assert(offsetof(TCommunications_Handler, ShuttingDown)         == 0x12AC, "handler layout drift: ShuttingDown");
 static_assert(offsetof(TCommunications_Handler, CommunicationsStatus) == 0x12D8, "handler layout drift: CommunicationsStatus");
@@ -109,6 +116,9 @@ volatile LONG g_sr_quit = 0;
 void* g_sr_tramp_getdplay = nullptr;
 void* g_sr_tramp_sal = nullptr;
 void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
+void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
+void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
+void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
 
 static SOCKET g_sr_sock = INVALID_SOCKET;
 static HANDLE g_sr_thread = NULL;
@@ -125,14 +135,14 @@ static DWORD g_sr_lastDropLog = 0;
 static volatile LONG g_sr_chatPending = 0; // chat bits set by socket thread, drained on game thread
 static bool g_sr_wasActive = false;        // socket thread: session was active before loss
 
-// Lobby lifecycle (game thread only). g_sr_roomKey is the DP session GUID of
-// the lobby we are in; the game thread writes it BEFORE raising g_sr_state to
-// 1 (x86 TSO + the Interlocked state store order it for the pump thread,
-// which reads it only while state == 1).
+// Lobby lifecycle (event-driven via the H5/H6/H7 hooks - see below). The
+// hooks run on the game thread (DP message processing); the absent-debounce
+// timer is fired by the socket pump's upkeep tick. g_sr_roomKey is written
+// by the game thread BEFORE raising g_sr_state to 1 (x86 TSO + the
+// Interlocked state store order it for the pump thread, which reads it only
+// while state == 1).
 static uint8_t g_sr_roomKey[16] = { 0 };
-static DWORD g_sr_absentSince = 0;        // 0 = present, else first-absent tick
-static DWORD g_sr_lastStateSig = 0;       // last logged session-state signature
-static DWORD g_sr_lastStateSigTime = 0;
+static volatile DWORD g_sr_absentSince = 0;   // 0 = present, else first-absent tick (ms)
 
 // chat pending bits (drained by sr_pump_pre on the game thread)
 #define SR_CHAT_JOINED       1
@@ -262,25 +272,32 @@ static void sr_note_oversize(uint8_t type, uint32_t len)
 // The bracket is a no-op while grant == 2 (i.e. throughout stage 1).
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-// Lobby lifecycle (polled on the game thread from sr_pump_pre - H2 runs the
-// engine comm pump in menus and lobbies alike, so no new seam is needed).
+// Lobby lifecycle - EVENT-DRIVEN via engine hooks (H5/H6/H7, game thread).
 //
-// Presence = a live DirectPlay session: !ShuttingDown && Multiplayer &&
-// SessionGUID != GUID_NULL. The GUID is set on DP Open/join and cleared on
-// Close; it is shared by every member of one lobby and unique per lobby, so
-// it doubles as the server-side room key.
-//   rising edge  -> capture the room key, start the HELLO loop (connect)
-//   falling edge -> debounced 5 s (DP churn), then BYE x2 + tear-down
+// The comm handler's player-table API is the authoritative DP session
+// lifecycle: UpdatePlayer fires after the roster changes ("Rcvd DPID of ..."
+// -> "UpdatePlayer: player name" in the engine log), InitializePlayers is
+// the roster reset (comm init and session close), DropDeadPlayer removes a
+// player. Post-hooks on these three raise roster events; nothing polls
+// engine state.
+//
+// Room key = the DPID of the first nonzero roster slot. DP player IDs are
+// session-global (every member sees the same id for a given player) and
+// minted per session, so the first member's DPID is shared by the whole
+// lobby and unique across concurrent lobbies. Roster sync can arrive in any
+// order on a joiner, so a key change while connected re-homes the client.
 // ---------------------------------------------------------------------------
-static bool sr_session_present(TCommunications_Handler* h)
+static bool sr_roster_key(TCommunications_Handler* h, uint8_t out[16])
 {
-    if (!h) return false;
-    if (h->ShuttingDown) return false;
-    if (!h->Multiplayer) return false;
-    const uint8_t* g = (const uint8_t*)&h->SessionGUID;
-    for (int i = 0; i < 16; ++i)
-        if (g[i]) return true;
-    return false;                                   // GUID_NULL: no session
+    for (int i = 1; i <= 8; ++i) {
+        uint32_t dp = h->PlayerOptions.dcoID[i];
+        if (dp) {
+            memset(out, 0, 16);
+            memcpy(out, &dp, 4);
+            return true;
+        }
+    }
+    return false;
 }
 
 static void send_bye(void)
@@ -293,65 +310,78 @@ static void send_bye(void)
                (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
 }
 
-static void poll_session_lifecycle(TCommunications_Handler* h)
+// Shared by the game-thread hooks and the socket pump's absent timer.
+static void sr_disconnect(const char* why)
 {
-    bool present = sr_session_present(h);
-    DWORD now = timeGetTime();
-    LONG st = InterlockedCompareExchange(&g_sr_state, 0, 0);
-
-    // one-line phase-map trace whenever the state vector changes (cheap, and
-    // it makes the presence rule verifiable from a single session log)
-    {
-        DWORD sig = (present ? 1u : 0u)
-                  | (h && h->Multiplayer ? 2u : 0u)
-                  | (h && h->Pregame ? 4u : 0u)
-                  | (h && h->PlayerOptions.ProgramState == 5 ? 8u : 0u)
-                  | (h && h->ShuttingDown ? 16u : 0u);
-        if (sig != g_sr_lastStateSig && now - g_sr_lastStateSigTime > 1000) {
-            g_sr_lastStateSig = sig;
-            g_sr_lastStateSigTime = now;
-            SRVLOG("session-state: present=%d mp=%d pre=%d ps5=%d shut=%d",
-                   (present ? 1 : 0),
-                   (h && h->Multiplayer ? 1 : 0),
-                   (h && h->Pregame ? 1 : 0),
-                   (h && h->PlayerOptions.ProgramState == 5 ? 1 : 0),
-                   (h && h->ShuttingDown ? 1 : 0));
-        }
-    }
-
-    if (present) {
-        g_sr_absentSince = 0;
-        if (st == 0) {
-            memcpy(g_sr_roomKey, &h->SessionGUID, 16);
-            const uint32_t* w = (const uint32_t*)&h->SessionGUID;
-            log("serverrelay: DP session up (room %08X-%08X) -> connecting",
-                w[0], w[3]);
-            InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
-        }
-        return;
-    }
-
-    if (st == 0) return;                            // already disconnected
-    if (!g_sr_absentSince) {
-        g_sr_absentSince = now;                     // absent: start the debounce
-        return;
-    }
-    if (now - g_sr_absentSince < 5000) return;      // debounce DP churn
-
     send_bye();
     InterlockedExchange(&g_sr_state, 0);
     InterlockedExchange(&g_sr_token, 0);
     InterlockedExchange(&g_sr_slot, 0);
     g_sr_absentSince = 0;
-    log("serverrelay: DP session down -> disconnected (%s)",
+    log("serverrelay: %s -> disconnected (%s)", why,
         g_sr_wasActive ? "was active" : "was connecting");
     g_sr_wasActive = false;
 }
 
+// Roster event (game thread): the connect / re-home / arm-debounce decision.
+static void sr_on_roster_changed(TCommunications_Handler* h)
+{
+    if (!h) return;
+    uint8_t key[16] = { 0 };
+    bool roster = sr_roster_key(h, key);
+    LONG st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+
+    if (roster && !h->ShuttingDown && h->Multiplayer) {
+        g_sr_absentSince = 0;
+        if (st == 0) {
+            memcpy(g_sr_roomKey, key, 16);
+            log("serverrelay: DP session up (room %08X) -> connecting",
+                *(const uint32_t*)key);
+            InterlockedCompareExchange(&g_sr_state, 1, 0);   // 0 -> connecting
+        } else if (memcmp(key, g_sr_roomKey, 16) != 0) {
+            // roster changed underneath us (join-order sync, host migration):
+            // re-home under the new key
+            log("serverrelay: room key changed %08X -> %08X -> rejoining",
+                *(const uint32_t*)g_sr_roomKey, *(const uint32_t*)key);
+            sr_disconnect("room rekeyed");
+            memcpy(g_sr_roomKey, key, 16);
+            InterlockedExchange(&g_sr_state, 1);             // straight to HELLO
+        }
+        return;
+    }
+
+    if (st != 0 && !g_sr_absentSince)
+        g_sr_absentSince = timeGetTime();   // roster gone: arm the debounce
+                                            // (fired by the pump upkeep tick)
+}
+
+// H5: UpdatePlayer post-hook (__thiscall(this, PlayerNo, Notify))
+static void __fastcall sr_up_hook(TCommunications_Handler* thisp, void* edx,
+                                  uint32_t PlayerNo, int Notify)
+{
+    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, int))
+         g_sr_tramp_up)(thisp, edx, PlayerNo, Notify);
+    sr_on_roster_changed(thisp);
+}
+
+// H6: InitializePlayers post-hook (__thiscall(this)) - roster reset
+static void __fastcall sr_ip_hook(TCommunications_Handler* thisp, void* edx)
+{
+    ((void(__fastcall*)(TCommunications_Handler*, void*))g_sr_tramp_ip)(thisp, edx);
+    sr_on_roster_changed(thisp);
+}
+
+// H7: DropDeadPlayer post-hook (__thiscall(this, PlayerNo, PlayerDPID))
+static void __fastcall sr_ddp_hook(TCommunications_Handler* thisp, void* edx,
+                                   uint32_t PlayerNo, uint32_t PlayerDPID)
+{
+    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, uint32_t))
+         g_sr_tramp_ddp)(thisp, edx, PlayerNo, PlayerDPID);
+    sr_on_roster_changed(thisp);
+}
+
 static void sr_pump_pre(TCommunications_Handler* h)
 {
-    poll_session_lifecycle(h);
-
     LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
     if (grant != 2 && h) {
         BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
@@ -591,6 +621,12 @@ static unsigned WINAPI sr_thread_proc(void*)
             g_sr_lastSrvMs = 0;
         }
 
+        // lobby-left debounce armed by the H6/H7 roster-clear events
+        if (st != 0 && g_sr_absentSince && now - g_sr_absentSince > 5000) {
+            sr_disconnect("DP session down");
+            st = InterlockedCompareExchange(&g_sr_state, 0, 0);
+        }
+
         // --- receive ---
         InterlockedExchange(&g_sr_phase, SR_PHASE_RECV);
         sockaddr_in from; int flen = sizeof from;
@@ -782,6 +818,15 @@ void setServerRelayHooks()
 
     g_sr_tramp_sfr = hooktramp_install(0x00438B00, sr_sfr_hook, 5);
     if (!g_sr_tramp_sfr) log("serverrelay: StoreForResend trampoline refused (RESENDER logging off)");
+
+    // H5/H6/H7: comm-handler player-table events -> lobby lifecycle.
+    // Addresses from the verified IDB function table (idb_functions.h).
+    g_sr_tramp_up = hooktramp_install(0x0043D160, sr_up_hook, 5);
+    if (!g_sr_tramp_up) log("serverrelay: UpdatePlayer trampoline refused (lobby add events off)");
+    g_sr_tramp_ip = hooktramp_install(0x0043B9D0, sr_ip_hook, 5);
+    if (!g_sr_tramp_ip) log("serverrelay: InitializePlayers trampoline refused (roster reset events off)");
+    g_sr_tramp_ddp = hooktramp_install(0x004369E0, sr_ddp_hook, 5);
+    if (!g_sr_tramp_ddp) log("serverrelay: DropDeadPlayer trampoline refused (roster removal events off)");
 
     // H1: repoint the 'mov eax, DPInterface' immediate at our __stdcall hook
     // (opcode A1 at 0x00439872 stays), then turn the 3-byte vtable call into

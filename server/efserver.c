@@ -101,12 +101,14 @@ static void logf_ts(const char* fmt, ...)
 
 static const char* room_id(const Room* r)
 {
-    /* 8-hex-digit tag of the first key word, for logs */
-    static char id[16];
+    /* full 16-byte key as hex - unique per room, for logs */
+    static char id[33];
     static const char hex[] = "0123456789ABCDEF";
-    for (int i = 0; i < 8; ++i)
-        id[i] = hex[(r->key[i] >> (i % 2 ? 0 : 4)) & 0xF];
-    id[8] = 0;
+    for (int i = 0; i < 16; ++i) {
+        id[2 * i] = hex[r->key[i] >> 4];
+        id[2 * i + 1] = hex[r->key[i] & 0xF];
+    }
+    id[32] = 0;
     return id;
 }
 
@@ -144,19 +146,20 @@ static Member* member_by_token(uint32_t token, Room** room_out)
     return NULL;
 }
 
-static Room* room_by_key(const uint8_t* key)
+static Room* room_by_key(const uint8_t* key, int* created)
 {
     Room* free_room = NULL;
     for (unsigned ri = 0; ri < SR_MAX_ROOMS; ++ri) {
         Room* r = &g_rooms[ri];
         if (!r->used) { if (!free_room) free_room = r; continue; }
-        if (memcmp(r->key, key, 16) == 0) return r;
+        if (memcmp(r->key, key, 16) == 0) { if (created) *created = 0; return r; }
     }
     if (!free_room) return NULL;
     memset(free_room, 0, sizeof *free_room);
     free_room->used = 1;
     memcpy(free_room->key, key, 16);
     free_room->last_activity = now_ms();
+    if (created) *created = 1;
     return free_room;
 }
 
@@ -196,9 +199,12 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         /* room key = first 16 payload bytes (all-zero payload = legacy default room) */
         uint8_t key[16] = { 0 };
         if (len >= 16) memcpy(key, payload, 16);
-        Room* r = room_by_key(key);
+        int created = 0;
+        Room* r = room_by_key(key, &created);
         if (!r) { logf_ts("HELLO from %s:%u refused: room table full", inet_ntoa(from->sin_addr), ntohs(from->sin_port)); return; }
         r->last_activity = now_ms();
+        if (created && g_verbose >= 1)
+            logf_ts("room %s created", room_id(r));
         for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
             Member* m = &r->members[i];
             if (m->used &&
@@ -206,6 +212,8 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                 m->addr.sin_port == from->sin_port)
             {
                 m->last_seen = now_ms();
+                if (g_verbose >= 2)
+                    logf_ts("re-HELLO slot %u room %s (re-ack)", m->slot, room_id(r));
                 uint8_t pl[12];
                 uint32_t t = m->token;
                 memcpy(pl + 0, &t, 4); memcpy(pl + 4, &g_grant, 4); memcpy(pl + 8, &m->rtt, 4);
