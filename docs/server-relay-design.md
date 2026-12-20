@@ -204,6 +204,29 @@ Question this section answers experimentally: when a relayed frame is actually l
 4. Success criteria: per-serial verdicts show the dropped lockstep serials (`>`/`D`/`M`) as `dp-recover` (rx hold=0, no inject, peer txrpl) while healthy ones are `relay`; aux types (`rx` without inject) are expected DP-native; zero `WATCHDOG`/`DP fallback` lines (the shim and pump stay healthy — only the relay dropped DATA).
 5. Baseline: the same session without the drop options must produce zero `RESEND txrpl` lines and zero `hold=1` replays (any there = real DP-mesh loss, also visible).
 
+### 8.2 Experiment result (2026-12-20, 2 instances, `--drop-every 4 --drop-dir down --drop-after 300`)
+
+The relay dropped **402** DATA datagrams over an ~8 min match. Verdicts (trace_paths.py): **371 serials dp-recover** (arrived DP-native, no inject), **2141 relay**, **23 relay-hold**, ~175 aux-native. World trace: 333 samples, time 0→491476, **turn 4→1146, zero stalls ≥3 s**; zero WATCHDOG/DP-fallback lines. **The RESEND machinery delivered every forced loss; the turn stream never stalled.**
+
+Measured recovery shape (one window, receiver view):
+
+```
+43.712 inject 2600            ← relay
+43.897 rx hold=0 2601         ← 2601 relay-DROPPED, delivered DP-native
+43.961 inject 2602            ← relay
+43.961 rx hold=0 2602         ← DP repair copy lands in the same millisecond (deduped)
+44.706 rx hold=0 2605         ← relay-DROPPED, delivered DP-native, BEFORE the next relay frame
+44.955 inject 2606            ← relay
+```
+
+Key findings beyond the vanilla contract:
+
+1. **The repair channel is continuous, not gap-driven.** network13's per-peer 4 Hz `'X'` requests carry the requester's *next-expected* serial and advance with it (counter at handler+0x1DE4+4p, advanced in the live ==-branch at 0x00435425). The sender answers from its store (network14, DP-direct). Net effect: **both transports deliver the whole stream in parallel** — per frame, whichever copy lands first executes, the other is deduped by serial (the dup path's TXAcknowledgeMessage call is dead, so nothing extra is emitted). A relayed loss is filled within one repair tick (≤256 ms + RTT), before the lockstep can notice — hence zero stalls.
+2. rx-fresh volume ≈ inject volume per client: most frames arrive via both paths. `relay`/`dp-recover` verdicts attribute the FIRST delivery; dp-recover runs follow the forced drop pattern exactly (serials 4523/4527/4531... in the experiment log).
+3. **relay-hold is rare** (23 vs ~400 drops): the DP copy usually wins the race against the next relayed frame, so the hold ring rarely parks anything.
+4. `txrpl serial=1` hum (~4 Hz per peer): requests emitted before the requesting slot's counter has its first-contact init (counter 0 → request serial 1 → store lookup misses, nothing sent). Engine-native noise, harmless.
+5. Baseline confirmation: the loss-free minutes before arming produced no dp-recover serials.
+
 ---
 
 ## 9. Next steps

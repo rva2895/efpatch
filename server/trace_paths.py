@@ -80,12 +80,14 @@ def parse(path):
             body = line.split("serverrelay:", 1)[1].strip()
             m = RE_INJECT.search(body)
             if m:
-                ev["inject"].setdefault(int(m.group(4)), [int(m.group(3)), ts])
+                ev["inject"].setdefault(int(m.group(4)),
+                                    [int(m.group(3), 16), ts])   # type0 is %02X
                 continue
             m = RE_RX.search(body)
             if m:
                 kind = "rx0" if m.group(5) == "0" else "rx1"
-                ev[kind].setdefault(int(m.group(6)), [int(m.group(1)), ts])
+                ev[kind].setdefault(int(m.group(6)),
+                                    [int(m.group(1), 16), ts])   # type0 is %02X
                 continue
             m = RE_TXRPL.search(body)
             if m:
