@@ -255,23 +255,23 @@ def main():
     while True:
         now = time.time()
 
-        # the resolver thread owns WSL IP discovery; we only pick up changes
-        new_ip = current_wsl_ip()
-        if new_ip and new_ip != wsl_ip:
-            log(f"efserver relay: WSL IP changed {wsl_ip} -> {new_ip}")
-            wsl_ip = new_ip
-            for s in mappings.values():
-                s.connect((wsl_ip, WSL_PORT))     # re-point existing uplinks
-
-        # idle uplink garbage collection
-        for ep in [ep for ep, t2 in last_seen.items() if now - t2 > IDLE_TIMEOUT]:
-            s = mappings.pop(ep, None)
-            if s:
-                uplink_by_fd.pop(s.fileno(), None)
-                s.close()
-            last_seen.pop(ep, None)
-
         try:
+            # the resolver thread owns WSL IP discovery; we only pick up changes
+            new_ip = current_wsl_ip()
+            if new_ip and new_ip != wsl_ip:
+                log(f"efserver relay: WSL IP changed {wsl_ip} -> {new_ip}")
+                wsl_ip = new_ip
+                for s in mappings.values():
+                    s.connect((wsl_ip, WSL_PORT))     # re-point existing uplinks
+
+            # idle uplink garbage collection
+            for ep in [ep for ep, t2 in last_seen.items() if now - t2 > IDLE_TIMEOUT]:
+                s = mappings.pop(ep, None)
+                if s:
+                    uplink_by_fd.pop(s.fileno(), None)
+                    s.close()
+                last_seen.pop(ep, None)
+
             rl, _, _ = select.select(
                 [listen] + list(mappings.values()), [], [], 1.0)
 
