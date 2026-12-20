@@ -12,7 +12,7 @@
 //       scratch (replays stolen prologue into the original body).
 //   H3  hooktramp 0x00447920 (SetActualLatency, __thiscall): __fastcall
 //       wrapper - substitute the Msec argument with the server-measured RTT.
-//   H4  hooktramp 0x00438B00 (StoreForResend, __thiscall): RESENDER trace.
+//   H4  setHookCall 0x004398AA (the StoreForResend call site): RESENDER trace.
 //   H5  hooktramp 0x0043D160 (UpdatePlayer, post): roster change event ->
 //       lobby connect / re-home decisions.
 //   H6  hooktramp 0x0043B9D0 (InitializePlayers, post): roster reset event
@@ -125,7 +125,6 @@ volatile LONG g_sr_quit = 0;
 
 void* g_sr_tramp_getdplay = nullptr;
 void* g_sr_tramp_sal = nullptr;
-void* g_sr_tramp_sfr = nullptr;           // StoreForResend (RESENDER store)
 void* g_sr_tramp_up = nullptr;            // UpdatePlayer (lobby roster event)
 void* g_sr_tramp_ip = nullptr;            // InitializePlayers (roster reset)
 void* g_sr_tramp_ddp = nullptr;           // DropDeadPlayer (roster removal)
@@ -1079,9 +1078,9 @@ static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* /*edx*/,
 {
     SRVLOG("RESENDER store serial=%u size=%u type0=%02X",
            serial, size, buf ? (unsigned)((const uint8_t*)buf)[0] : 0);
-    return ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, const void*,
-                              uint32_t, const void*))g_sr_tramp_sfr)(
-        thisp, nullptr, serial, buf, size, destmap);
+    // the only call site (CommOut's GTD branch) is hooked via setHookCall;
+    // the callee entry is network.cpp's network12 reimplementation
+    return TCommunications_Handler__StoreForResend(thisp, serial, (char*)buf, size, (unsigned*)destmap);
 }
 
 // ---------------------------------------------------------------------------
@@ -1160,8 +1159,10 @@ void setServerRelayHooks()
     g_sr_tramp_sal = hooktramp_install(0x00447920, sr_sal_hook, 6);
     if (!g_sr_tramp_sal) log("serverrelay: SetActualLatency trampoline refused (RTT substitution off)");
 
-    g_sr_tramp_sfr = hooktramp_install(0x00438B00, sr_sfr_hook, 5);
-    if (!g_sr_tramp_sfr) log("serverrelay: StoreForResend trampoline refused (RESENDER logging off)");
+    // H4: the StoreForResend CALL SITE (the only one, inside CommOut's GTD
+    // branch right after the H1 hook point). The function entry is owned by
+    // network.cpp's network12 reimplementation, so the trace hooks the call.
+    setHookCall((void*)0x004398AA, sr_sfr_hook);
     // NOTE: StoreForResend returns int - the wrapper returns the tramp's
     // result (void-over-int was the same latent bug class as startGame's).
 
