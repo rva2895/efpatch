@@ -164,6 +164,9 @@ volatile LONG g_sr_slot = 0;              // server-assigned slot (1..8)
 volatile LONG g_sr_grant = 2;             // stage-2 lever; constant per game
 volatile LONG g_sr_inject_ok = 0;         // H2 installed
 volatile LONG g_sr_quit = 0;
+static RGE_Communications_Speed* g_sr_speedObj = nullptr; // H3: the pacing object
+                                                          // (cached at SetActualLatency;
+                                                          // the turn budget lives here)
 
 void* g_sr_tramp_getdplay = nullptr;
 void* g_sr_tramp_sal = nullptr;
@@ -794,19 +797,30 @@ static void sr_pump_post(TCommunications_Handler* h)
                         (h && h->PlayerOptions.ProgramState == 5) ? 1 : 0);
 
     // Periodic accumulated delivery report (docs §8.1): how many frames this
-    // client acted on per transport - detailed line -> log, one-liner (<=40
+    // client acted on per transport - detailed line -> log, one-liner (<=50
     // chars) -> chat. Fires every 30 s while lockstep frames still arrive.
-    // S3.2: the report carries the measured RTT (server probe value) and the
+    // S3.2: the report carries the measured RTT (server probe value), the
     // assigned turn offset (the grant - how deep this client's announces
-    // pre-stamp), plus the EFFECTIVE uplink RTT (first divert -> server-acked,
-    // including retransmission waits - the span the probe RTT cannot see).
+    // pre-stamp), the EFFECTIVE uplink RTT (first divert -> server-acked,
+    // including retransmission waits - the span the probe RTT cannot see),
+    // and the CURRENT TURN DURATION from the pacing object
+    // (RGE_Communications_Speed: CurrentBufferFrames x CurrentBufferGranularity).
     if (g_cnt_any) {
         DWORD nowC = timeGetTime();
         if (nowC - g_cnt_any < 30000 && nowC - g_cnt_rpt >= 30000) {
             unsigned el = g_cnt_rpt ? (nowC - g_cnt_rpt) / 1000 : 30;
+            uint32_t turnMs = 0, bufF = 0, bufG = 0;
+            RGE_Communications_Speed* sp = g_sr_speedObj;
+            TCommunications_Handler* hcur = *comm;
+            if (sp && hcur && sp->Comm == hcur) {
+                bufF = sp->CurrentBufferFrames;
+                bufG = sp->CurrentBufferGranularity;
+                turnMs = bufF * bufG;
+            }
             log("serverrelay: frames acted relay=%u dp=%u replayed=%u | "
                 "relay hold/dup=%u/%u dp hold/dup=%u/%u aux=%u other=%u | "
-                "last %us: relay+=%u dp+=%u rp+=%u | rtt=%u grant=%u ulwin=%u",
+                "last %us: relay+=%u dp+=%u rp+=%u | rtt=%u grant=%u ulwin=%u "
+                "turn=%ums (buf %ux%ums)",
                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
                 g_cnt_relay_hold, g_cnt_relay_dup,
                 g_cnt_dp_hold, g_cnt_dp_dup, g_cnt_aux, g_cnt_other, el,
@@ -814,11 +828,12 @@ static void sr_pump_post(TCommunications_Handler* h)
                 g_cnt_replay - s_prev_rp,
                 (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
                 (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0),
-                g_sr_ulWin);
-            chat("srv: relay=%u dp=%u rp=%u rtt=%u g=%u",
+                g_sr_ulWin, turnMs, bufF, bufG);
+            chat("srv: r=%u dp=%u rp=%u rtt=%u g=%u turn=%u",
                  g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
                  (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
-                 (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0));
+                 (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0),
+                 turnMs);
             s_prev_rel = g_cnt_relay_exec;
             s_prev_dp = g_cnt_dp_exec;
             s_prev_rp = g_cnt_replay;
@@ -900,6 +915,9 @@ static void __fastcall sr_gdm_hook(TCommunications_Handler* thisp, void* /*edx*/
 static void __fastcall sr_sal_hook(RGE_Communications_Speed* thisp, void* /*edx*/,
                                    uint32_t playerNo, uint32_t msec)
 {
+    g_sr_speedObj = thisp;    // S3.2: cache the pacing object - the turn budget
+                              // (CurrentBufferFrames x CurrentBufferGranularity)
+                              // lives here; the periodic report reads it
     LONG rtt = InterlockedCompareExchange(&g_sr_rtt, 0, 0);
     ((void(__fastcall*)(RGE_Communications_Speed*, void*, uint32_t, uint32_t))
          g_sr_tramp_sal)(thisp, nullptr, playerNo, rtt ? (uint32_t)rtt : msec);
