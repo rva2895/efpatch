@@ -14,13 +14,13 @@ import sys
 import time
 
 MAGIC = 0x53524742
-HDR = "<IIBBH"
+HDR = "<IIBBHI"        # v2: magic, token, type, aux, len, seq
 
 T_HELLO, T_WELCOME, T_DATA, T_HEARTBEAT = 1, 2, 3, 4
 T_KEEPALIVE, T_PROBE, T_PONG, T_DROPPED, T_BYE = 5, 6, 7, 8, 9
 T_FIND, T_NOROOM, T_REDIRECT, T_RELOCATE = 10, 11, 12, 13
 T_ROOM_CLOSED, T_LOCK, T_UNLOCK, T_SLOTTABLE, T_FLEET = 14, 15, 16, 17, 18
-T_PING, T_REPORT = 19, 20
+T_PING, T_REPORT, T_NACK = 19, 20, 21
 
 
 def join_payload(key, dpid, expected, host):
@@ -28,14 +28,15 @@ def join_payload(key, dpid, expected, host):
     return struct.pack("<IIIHBB", key, dpid, 0, expected, 1 if host else 0, 0)
 
 
-def build(token, t, aux, payload=b""):
-    return struct.pack(HDR, MAGIC, token, t, aux, len(payload)) + payload
+def build(token, t, aux, payload=b"", seq=0):
+    """v2 datagram: seq = per-direction DATA stream seq (0 on control frames)."""
+    return struct.pack(HDR, MAGIC, token, t, aux, len(payload), seq) + payload
 
 
 def parse(d):
-    magic, token, t, aux, ln = struct.unpack(HDR, d[:12])
+    magic, token, t, aux, ln, seq = struct.unpack(HDR, d[:16])
     assert magic == MAGIC, "bad magic"
-    return token, t, aux, d[12:12 + ln]
+    return token, t, aux, d[16:16 + ln], seq
 
 
 def hello(ip, port, key, dpid, expected, host):
@@ -51,7 +52,7 @@ def hello(ip, port, key, dpid, expected, host):
         s.sendto(build(0, t_send, 0, payload), (cur_ip, cur_port))
         try:
             d, _ = s.recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_WELCOME:
                 return s, aux, struct.unpack("<III", pl[:12])[0]
             if t == T_NOROOM:
@@ -102,7 +103,7 @@ def main():
         for s in socks:
             try:
                 d, _ = s.recvfrom(2048)
-                _, t, aux, pl = parse(d)
+                _, t, aux, pl, _seq = parse(d)
                 if t == T_SLOTTABLE and len(pl) >= 1 and pl[0] == 2:
                     got_tbl += 1
             except socket.timeout:
@@ -111,13 +112,13 @@ def main():
 
     # A sends a command frame; B must receive it with aux = A's member id
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
-    socks[0].sendto(build(tokens[0], T_DATA, slots[0], payload), (ip, port))
+    socks[0].sendto(build(tokens[0], T_DATA, slots[0], payload, seq=1), (ip, port))
     got = None
     deadline = time.time() + 2
     while time.time() < deadline and got is None:
         try:
             d, _ = socks[1].recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_DATA:
                 got = (aux, pl)
         except socket.timeout:
@@ -126,14 +127,14 @@ def main():
           got is not None and got[0] == slots[0] and got[1] == payload)
 
     # B must NOT receive its own DATA back
-    socks[1].sendto(build(tokens[1], T_DATA, slots[1], payload), (ip, port))
+    socks[1].sendto(build(tokens[1], T_DATA, slots[1], payload, seq=1), (ip, port))
     saw_own = False
     saw_other = False
     deadline = time.time() + 1.0
     while time.time() < deadline:
         try:
             d, _ = socks[0].recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_DATA and aux == slots[1]:
                 saw_other = True
         except socket.timeout:
@@ -142,14 +143,17 @@ def main():
     try:
         while True:
             d, _ = socks[1].recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_DATA and aux == slots[1]:
                 saw_own = True
     except socket.timeout:
         pass
     check("origin does not receive own DATA", saw_other and not saw_own)
 
-    # PROBE -> PONG; then expect HEARTBEAT with rtt set
+    # PROBE -> PONG; then expect HEARTBEAT with rtt set; v2 HEARTBEATs also
+    # piggyback the cumulative received-through uplink seq (S1 ACK): the
+    # seq-1 DATA sent above must have advanced the server's received-through
+    hb_ack = 0
     deadline = time.time() + 3
     probed = False
     hb_rtt = None
@@ -158,13 +162,15 @@ def main():
             s.sendto(build(tokens[0], T_KEEPALIVE, 0), (ip, port))
             try:
                 d, _ = s.recvfrom(2048)
-                _, t, aux, pl = parse(d)
+                _, t, aux, pl, _seq = parse(d)
                 if t == T_PROBE:
                     ts = struct.unpack("<I", pl[:4])[0]
                     s.sendto(build(tokens[0], T_PONG, 0, struct.pack("<I", ts)), (ip, port))
                     probed = True
                 elif t == T_HEARTBEAT:
                     rtt, grant = struct.unpack("<II", pl[:8])
+                    if len(pl) >= 12:
+                        hb_ack = max(hb_ack, struct.unpack("<I", pl[8:12])[0])
                     if rtt > 0:
                         hb_rtt = (rtt, grant)
             except socket.timeout:
@@ -172,6 +178,7 @@ def main():
         time.sleep(0.05)
     check("PROBE/PONG -> HEARTBEAT carries rtt", probed and hb_rtt is not None and 0 <= hb_rtt[0] < 60000)
     check("HEARTBEAT grant == 2", hb_rtt is not None and hb_rtt[1] == 2)
+    check("HEARTBEAT piggybacks received-through seq (S1 ACK)", hb_ack >= 1)
 
     for s, tok, sl in zip(socks, tokens, slots):       # leave cleanly
         if tok:
@@ -199,7 +206,7 @@ def run_rooms_test(ip, port):
     check("room B slots 1,2 (independent)", b1slot == 1 and b2slot == 2)
 
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
-    a1.sendto(build(a1tok, T_DATA, a1slot, payload), (ip, port))
+    a1.sendto(build(a1tok, T_DATA, a1slot, payload, seq=1), (ip, port))
     _, a2_got, a2_any = recv_data(a2, want_from=a1slot)
     check("DATA crosses within room A", a2_got and a2_any)
     _, b1_leak, b1_any = recv_data(b1, timeout=1.0)
@@ -226,7 +233,7 @@ def recv_data(s, want_from=None, timeout=2.0):
     while time.time() < deadline:
         try:
             d, _ = s.recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_DATA:
                 got = True
                 if want_from is not None and aux == want_from:
@@ -267,7 +274,7 @@ def run_relocate_test(ip, port):
         for s in (a1, a2):
             try:
                 d, _ = s.recvfrom(2048)
-                _, t, aux, pl = parse(d)
+                _, t, aux, pl, _seq = parse(d)
                 if t == T_RELOCATE and len(pl) >= 14:
                     k = struct.unpack("<I", pl[:4])[0]
                     assert k == key, "RELOCATE for wrong room"
@@ -287,7 +294,7 @@ def run_relocate_test(ip, port):
     check("room re-formed on B (slots 1,2)", b1slot == 1 and b2slot == 2)
 
     payload = bytes([0x3E, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00]) + b"cmd123"
-    b1.sendto(build(b1tok, T_DATA, b1slot, payload), (rip, rport))
+    b1.sendto(build(b1tok, T_DATA, b1slot, payload, seq=1), (rip, rport))
     got, _, _ = recv_data(b2, want_from=b1slot)
     check("DATA relays after relocation", got)
 
@@ -302,7 +309,7 @@ def run_relocate_test(ip, port):
         c3.sendto(build(0, T_FIND, 0, join_payload(key, 5000, 2, False)), (cur_ip, cur_port))
         try:
             d, _ = c3.recvfrom(2048)
-            _, t, aux, pl = parse(d)
+            _, t, aux, pl, _seq = parse(d)
             if t == T_REDIRECT and len(pl) >= 14:
                 k = struct.unpack("<I", pl[:4])[0]
                 assert k == key, "REDIRECT for wrong room"
@@ -323,7 +330,7 @@ def run_relocate_test(ip, port):
             c3.sendto(build(0, T_FIND, 0, join_payload(key, 5000, 2, False)), (cur_ip, cur_port))
             try:
                 d, _ = c3.recvfrom(2048)
-                _, t, aux, pl = parse(d)
+                _, t, aux, pl, _seq = parse(d)
                 if t == T_WELCOME:
                     c3slot = aux
                     break

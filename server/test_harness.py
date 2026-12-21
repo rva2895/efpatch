@@ -4,12 +4,23 @@
 Client: one UDP socket + a receive thread + a 1 Hz keepalive thread. Tracks
 WELCOME/NOROOM/REDIRECT/RELOCATE/SLOTTABLE/ROOM_CLOSED/DROPPED and collects
 DATA frames (origin, ExecuteOnTurn, payload) with timestamps. Answers server
-PROBEs (keeps seat RTT measurement alive).
+PROBEs (keeps seat RTT measurement alive). Implements the S1 reliable-uplink
+side: hole-free uplink seq, send ring trimmed by the HEARTBEAT's cumulative
+ACK, SR_T_NACK answered by re-sending the requested range.
 
 Suites (called from run_tests.py):
   suite_full8(a_ip, a_port)            8 players, full mesh fan-out, 9th refused
   suite_churn(a_ip, a_port, b_ip, b_port)   pregame join/leave churn + relocation
   suite_ingame(a_ip, a_port)           synthetic lockstep turns + mid-game quit/rejoin
+  suite_updrop(a_ip, a_port, seconds)  S1: relay armed with an uplink loss lever
+                                       (every-Kth drop or a 100% blackout window);
+                                       turn streams must stay gapless + exactly-once,
+                                       the connection must survive, and the
+                                       NACK/re-send exchange must be visible
+  suite_highrtt(a_ip, a_port, seconds) S1+stage-2: relay armed with a 400 ms
+                                       uplink delay on one client; grant deepens
+                                       on the victim, floor on the clean peer,
+                                       bounded movement (anti-flap), gapless streams
 """
 import random
 import socket
@@ -18,13 +29,13 @@ import threading
 import time
 
 MAGIC = 0x53524742
-HDR = "<IIBBH"
+HDR = "<IIBBHI"        # v2: magic, token, type, aux, len, seq
 
 T_HELLO, T_WELCOME, T_DATA, T_HEARTBEAT = 1, 2, 3, 4
 T_KEEPALIVE, T_PROBE, T_PONG, T_DROPPED, T_BYE = 5, 6, 7, 8, 9
 T_FIND, T_NOROOM, T_REDIRECT, T_RELOCATE = 10, 11, 12, 13
 T_ROOM_CLOSED, T_LOCK, T_UNLOCK, T_SLOTTABLE, T_FLEET = 14, 15, 16, 17, 18
-T_PING, T_REPORT = 19, 20
+T_PING, T_REPORT, T_NACK = 19, 20, 21
 
 CANCEL_MARKER = 666            # showCountdown(666) = launch cancelled
 SR_MAX_SLOTS = 8
@@ -36,8 +47,9 @@ def join_payload(key, dpid, expected, host, epoch=0):
                        1 if host else 0, 0)
 
 
-def build(token, t, aux, payload=b""):
-    return struct.pack(HDR, MAGIC, token, t, aux, len(payload)) + payload
+def build(token, t, aux, payload=b"", seq=0):
+    """v2 datagram: seq = per-direction DATA stream seq (0 on control frames)."""
+    return struct.pack(HDR, MAGIC, token, t, aux, len(payload), seq) + payload
 
 
 def d_frame(seq, turn, size=24):
@@ -87,8 +99,22 @@ class Client:
         self.room_closed = threading.Event()
         self.dropped_ids = set()                # member ids seen in DROPPED
         self.slot_table = {}                    # memberId -> dpid (latest)
+        self.slottables = []                    # (mono, table) history
         self.data = []                          # (mono, origin, turn, type0, payload)
         self.data_by_origin = {}                # origin -> [turns]
+        # S1 reliable uplink (docs §9 S1): hole-free per-session uplink seq,
+        # send ring retained until the server's cumulative HEARTBEAT ACK
+        # covers it, SR_T_NACK answered by re-sending the requested range,
+        # and a stall timer re-sending unacked frames (tail-loss coverage) -
+        # the same machinery the shim itself runs
+        self.tx_seq = 0                         # last stamped uplink DATA seq
+        self.ring = {}                          # seq -> (payload, sent_at)
+        self.nacks_rx = 0
+        self.resends_tx = 0
+        self.acked_through = 0                  # server's cumulative received-through
+        self.grants = []                        # (mono, grant) heartbeat history
+        self.rtts = []                          # (mono, rtt) heartbeat history
+        self._last_retransmit = 0.0
         self.lock = threading.Lock()
         self.keepalive = True
         self._stop = threading.Event()
@@ -98,9 +124,9 @@ class Client:
         self._ka_t.start()
 
     # -- plumbing -----------------------------------------------------------
-    def _send(self, t, aux, payload, token=None, addr=None):
+    def _send(self, t, aux, payload, token=None, addr=None, seq=0):
         tok = self.token if token is None else token
-        pkt = build(tok, t, aux, payload)
+        pkt = build(tok, t, aux, payload, seq=seq)
         a = addr or self.server
         if a:
             self.sock.sendto(pkt, a)
@@ -110,17 +136,51 @@ class Client:
             try:
                 d, frm = self.sock.recvfrom(2048)
             except socket.timeout:
+                self._retransmit_stale()       # 50 ms cadence stall check
+                continue
+            except ConnectionResetError:
+                # Windows surfaces a stale ICMP port-unreachable as
+                # WSAECONNRESET on the next recvfrom (ephemeral ports are
+                # reused across suite runs, and a relay instance dying
+                # mid-flight owes one to the next socket on its port). It is
+                # transient - swallow it and keep receiving; killing the
+                # receive thread here cost the delayed-uplink suites their
+                # first WELCOME. SIO_UDP_CONNRESET=FALSE does NOT suppress
+                # it on current Windows (verified: the ioctl succeeds but
+                # the error still surfaces), so the catch is the real
+                # defense - the same pattern udp_relay uses.
                 continue
             except OSError:
                 return
             try:
-                _, token, t, aux, ln = struct.unpack(HDR, d[:12])
-                pl = d[12:12 + ln]
+                _, token, t, aux, ln, seq = struct.unpack(HDR, d[:16])
+                pl = d[16:16 + ln]
                 now = time.monotonic()
                 with self.lock:
                     if t == T_WELCOME:
+                        # adopt the server's expected uplink seq ONLY on a
+                        # genuine (re)join: a duplicate/re-ack WELCOME (the
+                        # join loop's extra HELLO answering late) must not
+                        # reset the counter backward mid-session - that
+                        # collides seqs, the server dup-drops a REAL frame
+                        # and the turn stream gets a hole (found by the
+                        # jitter suite: a delayed HELLO answers slower than
+                        # the 0.25 s join poll, the re-ack WELCOME lands
+                        # after the drive started)
+                        fresh = self.member_id is None
                         self.member_id = aux
                         self.token = struct.unpack("<I", pl[:4])[0]
+                        if fresh:
+                            # v2: adopt the server's expected uplink seq (1 on
+                            # a fresh seat, the retained counter on a re-ack
+                            # after a real reconnect) and trim the ring of
+                            # what it already holds
+                            exp = struct.unpack("<I", pl[12:16])[0] if len(pl) >= 16 else 1
+                            if not exp:
+                                exp = 1
+                            self.tx_seq = exp - 1
+                            for k in [k for k in self.ring if k < exp]:
+                                del self.ring[k]
                         self.joined.set()
                     elif t == T_SLOTTABLE:
                         cnt = pl[0]
@@ -134,6 +194,37 @@ class Client:
                         turn = struct.unpack("<I", pl[4:8])[0] if len(pl) >= 8 else 0
                         self.data.append((now, aux, turn, pl[0], bytes(pl)))
                         self.data_by_origin.setdefault(aux, []).append(turn)
+                    elif t == T_HEARTBEAT and len(pl) >= 8:
+                        hrtt, hgrant = struct.unpack("<II", pl[:8])
+                        self.rtts.append((now, hrtt))
+                        self.grants.append((now, hgrant))
+                        if len(pl) >= 12:
+                            # v2 payload +4 B: cumulative received-through uplink
+                            # seq -> ring trim (offsets 0/4 stay rtt/grant)
+                            ack = struct.unpack("<I", pl[8:12])[0]
+                            if ack > self.acked_through:
+                                self.acked_through = ack
+                            for k in [k for k in self.ring if k <= ack]:
+                                del self.ring[k]
+                    elif t == T_NACK and len(pl) >= 8:
+                        # S1: the server found an uplink hole - re-send the
+                        # requested range from the ring (the server dedups,
+                        # so overlap with in-flight frames is harmless)
+                        lo, hi = struct.unpack("<II", pl[:8])
+                        self.nacks_rx += 1
+                        resent = 0
+                        if lo and hi >= lo:
+                            if hi - lo + 1 > 32:       # mirror the server's burst cap
+                                hi = lo + 31
+                            for k in range(lo, hi + 1):
+                                e = self.ring.get(k)
+                                if e is not None:
+                                    pkt = build(self.token, T_DATA, self.member_id,
+                                                e[0], seq=k)
+                                    if self.server:
+                                        self.sock.sendto(pkt, self.server)
+                                    resent += 1
+                            self.resends_tx += resent
                     elif t == T_RELOCATE and len(pl) >= 14:
                         k = struct.unpack("<I", pl[:4])[0]
                         ip = socket.inet_ntoa(pl[4:8])
@@ -202,7 +293,44 @@ class Client:
 
     # -- traffic ------------------------------------------------------------
     def send_data(self, payload):
-        self._send(T_DATA, self.member_id, payload)
+        """Send one DATA frame with the next hole-free uplink seq and retain
+        it in the send ring until the server's cumulative ACK covers it
+        (S1: the NACK handler and the stall timer re-send from the ring)."""
+        with self.lock:
+            self.tx_seq += 1
+            seq = self.tx_seq
+            self.ring[seq] = (payload, time.monotonic())
+        self._send(T_DATA, self.member_id, payload, seq=seq)
+
+    def _retransmit_stale(self):
+        """S1 sender-side tail recovery (mirrors the shim's pump timer):
+        re-send unacked frames once the oldest has been outstanding > 2 s
+        (two missed heartbeats - the healthy ACK cadence covers everything
+        within ~1 s). The server NACK can only name gaps it has later
+        traffic behind; a frame lost with nothing following (end of a
+        100%-loss window, end of the drive) is invisible to it. Duplicate
+        re-sends are deduped by the server's seq tracking."""
+        now = time.monotonic()
+        stale = []
+        with self.lock:
+            if now - self._last_retransmit < 0.5:
+                return
+            for k, (p, st) in sorted(self.ring.items()):
+                if now - st > 2.0:
+                    stale.append((k, p))
+                if len(stale) >= 128:
+                    break
+            if stale:
+                self._last_retransmit = now
+        for k, p in stale:
+            if self.server and self.token:
+                try:
+                    self.sock.sendto(build(self.token, T_DATA, self.member_id,
+                                           p, seq=k), self.server)
+                    with self.lock:
+                        self.resends_tx += 1
+                except OSError:
+                    return
 
     def send_report(self, key, vector):
         """vector: [(ip, port, rtt)] for fleet peers."""
@@ -356,6 +484,50 @@ def verify_lockstep(clients, origins=None, timeout=3.0):
                     c.name, sorted({f[1] for f in c.data}), len(c.data)))
         problems.append('incomplete origin coverage; seen: %s'
                         % '; '.join(seen))
+    return False, problems
+
+
+def verify_lockstep_gapless(clients, sent=None, timeout=3.0):
+    """S1 (docs §9 S1): per-origin turn streams must be COMPLETE under loss -
+    the sorted turns are exactly consecutive (+1), each frame exactly once,
+    no holes and no duplicates. ORDER-INSENSITIVE by design: a NACK re-send
+    can arrive after the frame that exposed the hole (the engine parks such
+    frames in its hold ring and replays in order, docs §2.6), so arrival
+    order is not asserted here - completeness is.
+
+    sent: {member_id: frames_sent} - when given, every receiver must have
+    seen exactly that many frames per origin (decisive hole+dup check)."""
+    ids = {c.member_id for c in clients}
+    deadline = time.monotonic() + timeout
+    problems = []
+    while time.monotonic() < deadline:
+        problems = []
+        for c in clients:
+            turns = {}
+            with c.lock:
+                for _, origin, turn, _, _ in c.data:
+                    turns.setdefault(origin, []).append(turn)
+            expected = ids - {c.member_id}
+            if set(turns) != expected:
+                problems.append("%s origins %s != expected %s"
+                                % (c.name, sorted(set(turns)), sorted(expected)))
+            for o, seq in turns.items():
+                s = sorted(seq)
+                if len(set(s)) != len(s):
+                    problems.append("%s origin %d duplicate frames (%d for %d unique)"
+                                    % (c.name, o, len(s), len(set(s))))
+                for a, b in zip(s, s[1:]):
+                    if b != a + 1:
+                        problems.append("%s origin %d HOLE %d..%d (turn stream incomplete)"
+                                        % (c.name, o, a, b))
+                if sent and o in sent and len(s) != sent[o]:
+                    problems.append("%s origin %d got %d frames, sender sent %d"
+                                    % (c.name, o, len(s), sent[o]))
+        if not problems and len(clients) >= 2 and ids:
+            return True, []
+        time.sleep(0.1)
+    if not problems:
+        problems.append("no per-origin data at all")
     return False, problems
 
 
@@ -554,4 +726,159 @@ def suite_ingame(ip, port, seconds=8):
     for c in clients + [back]:
         c.bye()
         c.close()
+    return not problems, checks
+
+
+def suite_updrop(ip, port, seconds=9, key=0x40000):
+    """S1 uplink reliability (docs §9 S1): the relay serving (ip, port) must
+    be armed with an uplink loss lever (--drop-dir up --drop-every K, or a
+    --blackout-up window). Uplink DATA datagrams are then blackholed
+    deterministically; the shim/harness send ring + server NACK + cumulative
+    HEARTBEAT ACK + stall timer must recover every one, so the receiving
+    clients' per-origin turn streams remain COMPLETE (no holes, no
+    duplicates) DESPITE the drops, the connection survives the loss window,
+    and the NACK/re-send exchange is visible in the harness counters.
+
+    Without S1 the dropped uplink frame never reaches efserver: the GTD
+    frame is lost to the turn stream and every receiver's stream has a
+    permanent hole - this suite fails on the gapless check."""
+    checks = {}
+    problems = []
+
+    def check(name, ok, extra=""):
+        checks[name] = ok
+        print(("PASS " if ok else "FAIL ") + name + ("  " + extra if extra else ""))
+        if not ok:
+            problems.append(name + " " + extra)
+
+    clients, ok = form_room(ip, port, key, [700, 800], expected=2)
+    check("2 players seated (through the loss-injecting relay)",
+          ok and len(clients) == 2 and all(c.member_id is not None for c in clients))
+    # the lockstep drive through the dropping relay; every client's uplink
+    # takes deterministic losses (every Kth DATA per client, or a 100%
+    # blackout window - whichever the relay was armed with)
+    threads, stops = lockstep_drive(clients, seconds, tps=3)
+    time.sleep(seconds)
+    for s in stops:
+        s.set()
+    time.sleep(2.5)          # NACK cycles + the stall timer cover any tail
+
+    sent = {c.member_id: c.tx_seq for c in clients}
+    ok_v, probs = verify_lockstep_gapless(clients, sent=sent, timeout=6.0)
+    check("per-origin turn streams gapless + exactly-once WITH uplink loss",
+          ok_v, "; ".join(probs[:3]))
+
+    nacks = sum(c.nacks_rx for c in clients)
+    resends = sum(c.resends_tx for c in clients)
+    check("NACK/re-send exchange observed", nacks > 0 and resends > 0,
+          "nacks_rx=%d resends_tx=%d (0 => the relay loss lever is not armed)"
+          % (nacks, resends))
+
+    acked = all(c.acked_through > 0 for c in clients)
+    check("cumulative ACK (HEARTBEAT received-through) advanced", acked,
+          "acked_through=%s" % [c.acked_through for c in clients])
+
+    # the connection must have SURVIVED the loss window: both members still
+    # seated and relaying (a timeout drop would end one stream early - the
+    # exactly-once check above would already fail; this proves it forward)
+    ok_f, probs = fanout_round(clients, timeout=6.0)
+    check("connection survived the loss window (post-loss fan-out)", ok_f,
+          "; ".join(probs[:2]))
+
+    for c in clients:
+        c.bye()
+        c.close()
+    time.sleep(0.3)      # let delayed BYEs flush before the relay dies
+    return not problems, checks
+
+
+def grant_stability_problems(grants):
+    """Anti-flap invariants (docs §6.1 hardening) over a heartbeat grant
+    history [(mono, grant)]:
+      - consecutive heartbeats may move the grant at most one step (the
+        +-1-step rate limit - deterministic, catches the stage-2 spike);
+      - the grant must not churn on most heartbeats (the 2-heartbeat
+        persistence should keep changes well under the sample count)."""
+    probs = []
+    vals = [g for _, g in grants]
+    for a, b in zip(vals, vals[1:]):
+        if abs(b - a) > 1:
+            probs.append("grant jumped %d->%d between heartbeats" % (a, b))
+    changes = sum(1 for a, b in zip(vals, vals[1:]) if a != b)
+    if len(vals) >= 6 and changes > len(vals) // 2 + 2:
+        probs.append("grant churned %d times in %d heartbeats" % (changes, len(vals)))
+    return probs
+
+
+def suite_highrtt(ip, port, seconds=11, expect_nacks=False, key=0x50000):
+    """High-RTT / unstable-RTT client (docs §6 stage-2 semantics over the v2
+    protocol): the relay serving (ip, port) must be armed with a DELAY lever
+    on the first client's uplink (--delay-ordinal 1 --delay-dir up), either a
+    flat --delay-ms or --delay-ms + --delay-jitter (per-datagram random extra
+    = unstable RTT + deliberate reordering). Expectations:
+      - the delayed client's server-measured RTT rises (~delay) and its AUTO
+        grant deepens (>= 3) while the clean client stays at the floor (2);
+      - grants stay BOUNDED (anti-flap: 2-heartbeat persistence + +-1-step
+        rate limit must keep the span small - the stage-2 defect was a
+        3<->4 flap 79 times with a spike to 6);
+      - the turn streams stay gapless + exactly-once (delay alone must
+        never lose or duplicate a frame; jitter's reordering exercises the
+        server's out-of-order window and the NACK path)."""
+    checks = {}
+    problems = []
+
+    def check(name, ok, extra=""):
+        checks[name] = ok
+        print(("PASS " if ok else "FAIL ") + name + ("  " + extra if extra else ""))
+        if not ok:
+            problems.append(name + " " + extra)
+
+    clients, ok = form_room(ip, port, key, [900, 901], expected=2)
+    check("2 players seated (through the delayed-uplink relay)",
+          ok and len(clients) == 2 and all(c.member_id is not None for c in clients))
+
+    threads, stops = lockstep_drive(clients, seconds, tps=3)
+    time.sleep(seconds)
+    for s in stops:
+        s.set()
+    time.sleep(1.5)          # let delayed in-flight frames land
+
+    sent = {c.member_id: c.tx_seq for c in clients}
+    ok_v, probs = verify_lockstep_gapless(clients, sent=sent, timeout=6.0)
+    check("per-origin turn streams gapless + exactly-once under high RTT",
+          ok_v, "; ".join(probs[:3]))
+
+    # victim = the client whose server-measured RTT responded to the delay
+    victim = max(clients, key=lambda c: max((r for _, r in c.rtts), default=0))
+    clean = [c for c in clients if c is not victim][0]
+    vr = max((r for _, r in victim.rtts), default=0)
+    cr = max((r for _, r in clean.rtts), default=0)
+    check("delayed client's server RTT rose (victim=%s)" % victim.name,
+          vr >= 250, "victim max rtt=%d ms, clean max rtt=%d ms" % (vr, cr))
+
+    vg = [g for _, g in victim.grants]
+    cg = [g for _, g in clean.grants]
+    check("delayed client's grant deepened (>= 3)", vg and max(vg) >= 3,
+          "victim grants=%s" % vg)
+    check("clean client stayed at the grant floor (2)", cg and max(cg) <= 2,
+          "clean grants=%s" % cg)
+    probs_g = grant_stability_problems(victim.grants) + grant_stability_problems(clean.grants)
+    check("grant anti-flap invariants (+-1 step/heartbeat, no churn)",
+          not probs_g, "; ".join(probs_g[:3]))
+    span = (max(vg) - min(vg)) if vg else 99
+    check("grant stayed within the sane envelope", span <= 6,
+          "victim grant span=%d (max=%s min=%s)"
+          % (span, max(vg) if vg else "-", min(vg) if vg else "-"))
+
+    if expect_nacks:
+        # jitter reorders datagrams within the delayed client's stream: the
+        # server sees out-of-order seqs and must NACK (re-sends + dedup)
+        nacks = sum(c.nacks_rx for c in clients)
+        check("reordering NACKs observed (unstable RTT)", nacks > 0,
+              "nacks_rx=%d" % nacks)
+
+    for c in clients:
+        c.bye()
+        c.close()
+    time.sleep(0.3)      # let delayed BYEs flush before the relay dies
     return not problems, checks

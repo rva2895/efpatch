@@ -1,19 +1,40 @@
 #!/usr/bin/env python3
 """Server-relay test suite runner.
 
-Suites (each is a test_client.py mode):
+Suites (each is a test_client.py mode or a test_harness.py suite):
   basic     2 clients, one server: WELCOME/slots/DATA fan-out/PROBE/HEARTBEAT
-            + SLOTTABLE broadcast. Runs from the host THROUGH the relay.
+            + SLOTTABLE broadcast + the S1 HEARTBEAT ACK piggyback. Runs from
+            the host THROUGH the relay.
   rooms     two concurrent lobbies: slot isolation, no cross-room leak,
             BYE seat reuse. Runs from the host THROUGH the relay.
+  full8     8 players, full mesh fan-out, 9th refused (test_harness).
+  ingame    synthetic lockstep turns + mid-game quit/rejoin (test_harness).
+  updrop    S1 uplink reliability (docs §9 S1): a private relay instance
+            armed with --drop-dir up --drop-every 3 asserts gapless
+            exactly-once per-origin turn streams, connection survival and a
+            visible NACK/re-send exchange. The standing relay is untouched.
+  updrop50  S1 stress: 50% uplink loss (every 2nd DATA) - re-sends race the
+            drop lever; the server dedup must keep delivery exactly-once.
+  upblackout
+            S1: a 100% uplink loss window (3 s) mid-drive - the server is
+            blind while it lasts; recovery on resume via NACK + the sender
+            stall timer; the seat must survive (keepalives pass).
+  highrtt   400 ms uplink delay on one client: AUTO grant deepens on the
+            victim, clean peer stays at 2, bounded grant movement
+            (anti-flap), gapless streams.
+  jitter    unstable RTT: 200 ms base + 0..300 ms per-datagram jitter
+            reorders the stream on purpose -> out-of-order window, NACKs,
+            grant stability.
+  churn     two peer-configured efservers: pregame join/leave churn +
+            relocation. Runs INSIDE the WSL box (the clients reach both
+            instances directly); the systemd service is stopped for the
+            duration and restored after.
   relocate  two peer-configured efservers: REPORT -> RELOCATE -> room
-            re-formed on the peer -> straggler REDIRECT. Runs INSIDE the WSL
-            box (the clients reach both instances directly); the systemd
-            service is stopped for the duration and restored after.
+            re-formed on the peer -> straggler REDIRECT. Also inside the box.
 
 Usage:
   python run_tests.py                     # deploy + all suites
-  python run_tests.py --suite relocate    # one suite
+  python run_tests.py --suite updrop      # one suite
   python run_tests.py --no-deploy         # skip upload/make (binaries current)
 
 The in-engine (shim) behaviour is verified manually: launch two game
@@ -21,6 +42,7 @@ instances and check the client logs for the world/turn trace, the countdown
 lock lines, and the absence of inject drops.
 """
 import io
+import os
 import sys
 import time
 import subprocess
@@ -35,6 +57,7 @@ LOCAL = r"C:\Users\Vasya\source\repos\efpatch\server"
 DIR = "/root/efserver-src/server"
 UPLOAD = ("efserver.c", "protocol.h", "test_client.py")
 TEST = LOCAL + r"\test_client.py"
+RELAY = LOCAL + r"\udp_relay.py"
 
 RESULTS = {}
 
@@ -186,6 +209,39 @@ def main():
     if suite in ("all", "ingame"):
         print("== suite: ingame (host, through the relay) ==")
         run_harness_suite(lambda: th.suite_ingame("127.0.0.1", 4380))
+    if suite in ("all", "updrop"):
+        # S1: deterministic every-3rd uplink loss -> gapless streams + NACK/re-send
+        run_relay_suite("updrop", 4390,
+                        ["--drop-dir", "up", "--drop-every", "3", "--drop-after", "1"],
+                        lambda: th.suite_updrop("127.0.0.1", 4390))
+    if suite in ("all", "updrop50"):
+        # S1 stress: 50% uplink loss - re-sends race the drop lever, dedup holds
+        run_relay_suite("updrop50", 4391,
+                        ["--drop-dir", "up", "--drop-every", "2", "--drop-after", "1"],
+                        lambda: th.suite_updrop("127.0.0.1", 4391, seconds=11, key=0x41000))
+    if suite in ("all", "upblackout"):
+        # S1: a 100% uplink loss window mid-drive; recovery on resume
+        run_relay_suite("upblackout", 4392,
+                        ["--blackout-up", "8", "--blackout-ms", "3000"],
+                        lambda: th.suite_updrop("127.0.0.1", 4392, seconds=12, key=0x42000))
+    if suite in ("all", "highrtt"):
+        # high-RTT client: 400 ms uplink delay -> grant deepens on the victim,
+        # floor on the clean peer, bounded movement, gapless streams
+        run_relay_suite("highrtt", 4393,
+                        ["--delay-ordinal", "1", "--delay-dir", "up", "--delay-ms", "400"],
+                        lambda: th.suite_highrtt("127.0.0.1", 4393))
+    if suite in ("all", "jitter"):
+        # unstable RTT: 200 ms base + 0..700 ms per-datagram jitter - the
+        # jitter exceeds the send interval (333 ms at 3 tps), so datagrams
+        # genuinely REORDER within the victim's stream -> out-of-order seqs
+        # at the server -> NACK + re-send + dedup, under a noisy grant input.
+        # Own room key: a stale seat from the highrtt run (its delayed BYE
+        # can die with the relay) must not host-dissolve this room mid-drive
+        run_relay_suite("jitter", 4394,
+                        ["--delay-ordinal", "1", "--delay-dir", "up",
+                         "--delay-ms", "200", "--delay-jitter", "700", "--seed", "1234"],
+                        lambda: th.suite_highrtt("127.0.0.1", 4394, seconds=12,
+                                                 expect_nacks=True, key=0x60000))
     if suite in ("all", "churn"):
         print("== suite: churn (inside the box, two peer servers) ==")
         run_churn_suite(ssh)
@@ -209,6 +265,65 @@ def run_harness_suite(fn):
     for name, passed in checks.items():
         RESULTS["harness: " + name] = passed
     RESULTS["harness suite"] = ok
+
+
+def run_relay_suite(name, port, relay_args, suite_fn):
+    """Run a test_harness suite through its OWN relay instance armed with
+    `relay_args` (loss/delay levers), on a private listen port so the
+    standing relay stays untouched. Both relays forward to the same efserver;
+    the relay reads type/aux at fixed header offsets, which v2 preserves.
+    The relay log lines appended during the run double as loss evidence."""
+    print("== %s: relay %d %s ==" % (name, port, " ".join(relay_args)))
+    log_path = os.path.join(LOCAL, "udp_relay.log")
+    try:
+        log_off = os.path.getsize(log_path)
+    except OSError:
+        log_off = 0
+    proc = subprocess.Popen(
+        [sys.executable, RELAY, "--listen-port", str(port)] + relay_args,
+        cwd=LOCAL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        # the relay binds only after its WSL IP resolve; wait for the bound
+        # line in the shared relay log (grep the port - the standing relay
+        # logs into the same file)
+        bound = False
+        deadline = time.time() + 45
+        while time.time() < deadline and not bound:
+            try:
+                with open(log_path, errors="replace") as fp:
+                    tail = fp.read()[-8000:]
+                bound = ("127.0.0.1:%d ->" % port) in tail
+            except OSError:
+                pass
+            if not bound:
+                time.sleep(0.5)
+        if not bound:
+            print("FAIL %s relay bind (no '127.0.0.1:%d ->' line in "
+                  "server/udp_relay.log within 45 s)" % (name, port))
+            RESULTS[name] = False
+            return
+        ok, checks = suite_fn()
+        for cname, passed in checks.items():
+            RESULTS["%s: %s" % (name, cname)] = passed
+        RESULTS[name] = ok
+        # evidence from the relay log lines appended during this run
+        try:
+            with open(log_path, errors="replace") as fp:
+                fp.seek(log_off)
+                fresh = fp.read().splitlines()
+            events = {tag: sum(1 for line in fresh if tag in line)
+                      for tag in ("DROP #", "BLACKOUT")}
+            for tag, n in events.items():
+                if n:
+                    print("   relay injected %d %s events during this run" % (n, tag))
+        except OSError:
+            pass
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 if __name__ == "__main__":

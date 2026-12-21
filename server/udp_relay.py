@@ -24,6 +24,8 @@ Run at logon (Startup folder entry) via pythonw.
 """
 import socket
 import select
+import ctypes
+import random
 import subprocess
 import tempfile
 import threading
@@ -132,11 +134,35 @@ def current_wsl_ip():
         return _wsl_ip
 
 
+SIO_UDP_CONNRESET = 0x9800000F   # _WSAIOW(IOC_VENDOR,12): IOC_IN|0x18000000|12.
+                                 # (0x1800000F - the value some references and
+                                 # our shim define carried - is wrong; only
+                                 # 0x9800000F is accepted by WSAIoctl.)
+
+
 def no_reset(s):
-    """Stop Windows reporting stale ICMP port-unreachable as WSAECONNRESET
-    on recvfrom (the classic Windows UDP reset wedge)."""
+    """Ask Windows not to report stale ICMP port-unreachable as WSAECONNRESET
+    on recvfrom (the classic Windows UDP reset wedge). NOTE: on Windows 10/11
+    the error still surfaces even with the ioctl accepted - the load-bearing
+    defense is the ConnectionResetError catch-and-continue in both forward
+    loops below; this call only reduces the noise. socket.ioctl cannot be
+    used (Python 3.13 dropped the SIO_UDP_CONNRESET constant and rejects
+    non-whitelisted ioctl values), so WSAIoctl goes through ctypes."""
+    if os.name != "nt":
+        return
     try:
-        s.ioctl(socket.SIO_UDP_CONNRESET, False)
+        ws2_32 = ctypes.WinDLL("ws2_32", use_last_error=True)
+        ws2_32.WSAIoctl.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                    ctypes.c_void_p, ctypes.c_ulong,
+                                    ctypes.c_void_p, ctypes.c_ulong,
+                                    ctypes.POINTER(ctypes.c_ulong),
+                                    ctypes.c_void_p, ctypes.c_void_p]
+        ws2_32.WSAIoctl.restype = ctypes.c_int
+        zero = ctypes.c_ulong(0)
+        ret = ctypes.c_ulong(0)
+        ws2_32.WSAIoctl(ctypes.c_void_p(s.fileno()), SIO_UDP_CONNRESET,
+                        ctypes.byref(zero), ctypes.sizeof(zero),
+                        None, 0, ctypes.byref(ret), None, None)
     except (AttributeError, OSError):
         pass
 
@@ -158,8 +184,20 @@ SR_T_DATA = 3
 
 _drop_cfg = None           # argparse namespace, None = disabled
 _delay_cfg = None          # argparse namespace, None = disabled
+_blackout_cfg = None       # argparse namespace, None = disabled
+_blackout_state = {"n": 0, "last": 0.0}
 _delay_q = []              # (due_monotonic, direction, ep, data) - FIFO per key
 _client_ord = {}           # client_ep -> connection ordinal (1st, 2nd, ... seen)
+_rng = random.Random()     # seeded in main() (for --delay-jitter)
+
+
+def is_sr_data(data):
+    """True if this datagram is an SR_T_DATA frame (the only traffic the
+    loss levers may touch - control frames always pass so the seat, the
+    heartbeat and the S1 ACK/NACK exchange all stay alive)."""
+    return len(data) >= 12 \
+        and int.from_bytes(data[0:4], "little") == SR_MAGIC \
+        and data[8] == SR_T_DATA
 
 
 def drop_should_drop(data, client_ep, direction, now):
@@ -197,12 +235,15 @@ def drop_should_drop(data, client_ep, direction, now):
 
 def delay_hold(data, client_ep, direction, now):
     """True if this datagram is held for --delay-ms before forwarding (the
-    stage-2 experiment lever: deterministic asymmetric latency). Held
-    datagrams keep per-(client, direction) FIFO order. The victim is picked
-    by local port (--delay-peer) or by connection order (--delay-ordinal:
-    N = the Nth distinct client endpoint this relay has seen), whichever is
-    configured - the ordinal exists precisely because a shim's ephemeral
-    port is unknowable before it connects."""
+    stage-2 experiment lever: deterministic asymmetric latency). With
+    --delay-jitter, uniform random 0..MS is added PER DATAGRAM - the
+    unstable-RTT lever: it breaks per-client FIFO ordering on purpose, so
+    the server's out-of-order window, the NACK path and the anti-flap grant
+    persistence all get exercised. The victim is picked by local port
+    (--delay-peer) or by connection order (--delay-ordinal: N = the Nth
+    distinct client endpoint this relay has seen), whichever is configured -
+    the ordinal exists precisely because a shim's ephemeral port is
+    unknowable before it connects."""
     if not _delay_cfg or not _delay_cfg.delay_ms:
         return False
     if _delay_cfg.delay_dir not in ("both", direction):
@@ -212,14 +253,17 @@ def delay_hold(data, client_ep, direction, now):
     if _delay_cfg.delay_ordinal and \
             _client_ord.get(client_ep) != _delay_cfg.delay_ordinal:
         return False
-    _delay_q.append((now + _delay_cfg.delay_ms / 1000.0, direction,
-                     client_ep, data))
+    ms = _delay_cfg.delay_ms
+    if _delay_cfg.delay_jitter:
+        ms += _rng.uniform(0, _delay_cfg.delay_jitter)
+    _delay_q.append((now + ms / 1000.0, direction, client_ep, data))
     return True
 
 
 def delay_flush(mappings, listen):
-    """Forward held datagrams whose delay elapsed. Preserves FIFO order per
-    (client, direction); entries for dead uplinks are dropped."""
+    """Forward held datagrams whose delay elapsed; entries for dead uplinks
+    are dropped. With --delay-jitter the due order is arrival order (no
+    longer FIFO per client) - that reordering is the point of the lever."""
     now = time.time()
     due = [e for e in _delay_q if e[0] <= now]
     if not due:
@@ -235,6 +279,30 @@ def delay_flush(mappings, listen):
                 listen.sendto(data, ep)
         except OSError:
             pass
+
+
+def blackout_should_drop(data, direction, now):
+    """True inside the armed window: every uplink DATA datagram is
+    blackholed - a 100% packet-loss window (control frames always pass, so
+    the seat and the heartbeat stay alive; only the sim stream is severed).
+    While the window lasts the server is blind to the holes (nothing arrives
+    behind them); recovery must come from the S1 lane once traffic resumes:
+    out-of-order arrivals NACK the backlog, and the sender's stall timer
+    covers anything the window swallowed with no follower."""
+    if not _blackout_cfg or direction != "up":
+        return False
+    if not is_sr_data(data):
+        return False
+    start = _blackout_cfg.t0 + _blackout_cfg.blackout_up
+    end = start + _blackout_cfg.blackout_ms / 1000.0
+    if not (start <= now <= end):
+        return False
+    st = _blackout_state
+    st["n"] += 1
+    if now - st["last"] >= 1.0:
+        st["last"] = now
+        log(f"BLACKOUT dir=up count={st['n']} (100% uplink DATA loss window)")
+    return True
 
 
 def parse_drop_args(argv):
@@ -267,13 +335,30 @@ def parse_drop_args(argv):
                         "asymmetric latency to verify per-client grants")
     p.add_argument("--delay-dir", choices=("down", "up", "both"), default="down",
                    help="which direction to delay (default down)")
+    p.add_argument("--delay-jitter", type=int, default=0, metavar="MS",
+                   help="add uniform random 0..MS per held datagram on top "
+                        "of --delay-ms (0 = off) - unstable-RTT lever: "
+                        "reorders datagrams within a client stream on "
+                        "purpose, exercising the server's out-of-order "
+                        "window, the NACK path and grant anti-flap")
+    p.add_argument("--seed", type=int, default=0, metavar="N",
+                   help="RNG seed for --delay-jitter (0 = system entropy)")
+    p.add_argument("--blackout-up", type=float, default=0.0, metavar="S",
+                   help="arm a 100%% uplink DATA loss window at S seconds "
+                        "after relay start (0 = off): every uplink DATA "
+                        "datagram inside the window is blackholed, control "
+                        "frames pass")
+    p.add_argument("--blackout-ms", type=int, default=3000, metavar="MS",
+                   help="duration of the --blackout-up window (default 3000)")
     args, _ = p.parse_known_args(argv)
     return args
 
 
 def main():
-    global _drop_cfg, _delay_cfg
+    global _drop_cfg, _delay_cfg, _blackout_cfg, _rng
     drop_args = parse_drop_args(sys.argv[1:])
+    if drop_args.seed:
+        _rng.seed(drop_args.seed)
     if drop_args.drop_every:
         drop_args.t0 = time.time()
         drop_args.counts = {}
@@ -288,8 +373,15 @@ def main():
         sel = (f"ordinal {drop_args.delay_ordinal}" if drop_args.delay_ordinal
                else f"peer {drop_args.delay_peer}" if drop_args.delay_peer
                else "all clients")
-        log(f"delay injection armed: {drop_args.delay_ms} ms "
+        jit = f" +0..{drop_args.delay_jitter} ms jitter" if drop_args.delay_jitter else ""
+        log(f"delay injection armed: {drop_args.delay_ms} ms{jit} "
             f"dir={drop_args.delay_dir} victim={sel} (simulated slow link)")
+    if drop_args.blackout_up:
+        if not hasattr(drop_args, "t0"):
+            drop_args.t0 = time.time()
+        _blackout_cfg = drop_args
+        log(f"blackout armed: 100% uplink DATA loss {drop_args.blackout_up:g}s "
+            f".. +{drop_args.blackout_ms} ms (control frames pass)")
     listen_port = drop_args.listen_port
 
     t = threading.Thread(target=resolver_thread, name="wsl-resolver", daemon=True)
@@ -364,7 +456,8 @@ def main():
                         log(f"efserver relay: new client {ep} "
                             f"(ordinal {_client_ord[ep]})")
                     last_seen[ep] = now
-                    if not drop_should_drop(data, ep, "up", now) \
+                    if not blackout_should_drop(data, "up", now) \
+                            and not drop_should_drop(data, ep, "up", now) \
                             and not delay_hold(data, ep, "up", now):
                         try:
                             up.send(data)
