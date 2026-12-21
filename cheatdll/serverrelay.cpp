@@ -311,6 +311,21 @@ static DWORD g_sr_lastNackLog = 0;      // socket thread only (throttled log)
 static DWORD g_sr_lastStallLog = 0;     // socket thread only (throttled log)
 static DWORD g_sr_lastTxStall = 0;      // socket thread only (stall pass spacing)
 
+// S2 downlink reliability (docs §9 S2) - socket thread only: the server
+// stamps each fan-out datagram with a hole-free per-destination seq; the
+// pump tracks contiguity, NACKs holes (C->S SR_T_NACK, rate-limited),
+// suppresses duplicate re-stream copies before the inject, and abandons a
+// hole after 2 s (the DP peer-pull still covers it until S3). Injection is
+// NEVER gated on this state - out-of-order frames inject immediately and
+// the engine's hold ring replays them in order (§2.6); the tracking exists
+// only to drive the NACK requests.
+static uint32_t g_sr_dlNext = 1;        // next expected downlink DATA seq
+static uint32_t g_sr_dlHigh = 0;        // highest downlink seq seen
+static uint64_t g_sr_dlOoo = 0;         // received-beyond-contiguous bitmap
+static DWORD g_sr_dlGapSince = 0;       // ms the oldest hole opened (0 = none)
+static DWORD g_sr_dlLastNack = 0;       // ms of the last downlink NACK sent
+static DWORD g_sr_dlLastNackLog = 0;    // socket thread only (throttled log)
+
 // Socket-pump liveness (docs/server-relay-design.md §2.5). The 03:19 and
 // 02:48 sessions both lost the relay mid-match with the out-queue climbing
 // monotonically and the socket pump never looping again - the pump stopped
@@ -901,6 +916,35 @@ static unsigned WINAPI sr_watchdog_proc(void*)
 }
 
 // ---------------------------------------------------------------------------
+// S2: request the server re-stream downlink seqs [from, to] from its per-
+// member replay ring (C->S SR_T_NACK). Rate-limited to 250 ms - further
+// out-of-order arrivals and the pump upkeep keep re-firing while a hole
+// persists, so a lost NACK self-heals. Socket thread only.
+// ---------------------------------------------------------------------------
+static void sr_dl_nack(uint32_t from, uint32_t to)
+{
+    if (from == 0 || from > to) return;
+    if (to - from + 1 > 32) to = from + 31;        // mirror the server's burst cap
+    DWORD now = timeGetTime();
+    if (g_sr_dlLastNack && now - g_sr_dlLastNack < 250) return;
+    g_sr_dlLastNack = now;
+    uint8_t pl[8];
+    memcpy(pl, &from, 4);
+    memcpy(pl + 4, &to, 4);
+    uint8_t d[SR_HEADER_LEN + 8];
+    uint32_t n = sr_build(d, sizeof d,
+                          (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
+                          SR_T_NACK, 0, 0, pl, 8);
+    if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
+                  (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+    SRVLOG("pump: dl NACK seqs %u..%u", from, to);
+    if (now - g_sr_dlLastNackLog >= 1000) {        // rare event: throttled log
+        g_sr_dlLastNackLog = now;
+        log("serverrelay: downlink NACK seqs %u..%u -> re-stream requested", from, to);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Socket thread
 // ---------------------------------------------------------------------------
 static unsigned WINAPI sr_thread_proc(void*)
@@ -969,10 +1013,14 @@ static unsigned WINAPI sr_thread_proc(void*)
         }
         if (st != 0 && now - lastKeepalive >= 1000) {
             lastKeepalive = now;
-            uint8_t d[SR_HEADER_LEN];
+            // S2: payload +4 B = received-through downlink seq - efserver's
+            // stall timer re-streams fan-out datagrams this ack lags (the
+            // downlink tail-loss mirror of the uplink stall re-send)
+            uint32_t dlack = g_sr_dlNext - 1;
+            uint8_t d[SR_HEADER_LEN + 4];
             uint32_t n = sr_build(d, sizeof d,
                                   (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
-                                  SR_T_KEEPALIVE, 0, 0, NULL, 0);
+                                  SR_T_KEEPALIVE, 0, 0, (uint8_t*)&dlack, 4);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
 
@@ -1022,6 +1070,25 @@ static unsigned WINAPI sr_thread_proc(void*)
                 }
             }
             LeaveCriticalSection(&g_sr_ringLock);
+        }
+
+        // --- S2 downlink: keep NACKing an open hole; abandon after 2 s ---
+        if (st == 2 && g_sr_dlOoo) {
+            sr_dl_nack(g_sr_dlNext, g_sr_dlHigh - 1);      // rate-limited internally
+            if (g_sr_dlGapSince && now - g_sr_dlGapSince > 2000) {
+                // the server's replay ring no longer holds the hole (ring
+                // wrap / re-streams also lost): accept the loss - the DP
+                // peer-pull still covers those frames until S3 - and resume
+                // at the oldest out-of-order frame already held
+                uint32_t shift = 0;
+                uint64_t bits = g_sr_dlOoo;
+                while (!(bits & 1ull)) { bits >>= 1; ++shift; }
+                log("serverrelay: downlink gap %u..%u unrecoverable after 2 s - resuming at seq %u",
+                    g_sr_dlNext, g_sr_dlNext + shift - 1, g_sr_dlNext + shift);
+                g_sr_dlOoo >>= shift;
+                g_sr_dlNext += shift;
+                g_sr_dlGapSince = 0;
+            }
         }
 
         // --- fleet probing + RTT reporting (only while seated and unlocked;
@@ -1137,6 +1204,13 @@ static unsigned WINAPI sr_thread_proc(void*)
                     }
                 }
                 LeaveCriticalSection(&g_sr_ringLock);
+                // S2: fresh downlink seq space on a genuine (re)join; on a
+                // re-ack the server's per-destination counter is retained
+                // and both sides keep counting
+                g_sr_dlNext = 1;
+                g_sr_dlHigh = 0;
+                g_sr_dlOoo = 0;
+                g_sr_dlGapSince = 0;
             }
             bool first = !was_active;
             InterlockedExchange(&g_sr_state, 2);
@@ -1235,6 +1309,38 @@ static unsigned WINAPI sr_thread_proc(void*)
             if (!session_active() || !g_sr_inject_ok) {
                 SRVLOG("pump: DATA skip (state/inject gate)");
                 break;
+            }
+            // S2 downlink tracking (socket thread only): duplicate re-stream
+            // copies are dropped BEFORE the inject (the original was already
+            // handed to the engine); holes NACK back. Injection itself is
+            // never gated - ordering is the engine's hold-ring job.
+            if (seq) {
+                if (seq < g_sr_dlNext ||
+                    (seq - g_sr_dlNext < 64 &&
+                     ((g_sr_dlOoo >> (seq - g_sr_dlNext)) & 1ull))) {
+                    SRVLOG("pump: DATA dseq %u duplicate (dl_next %u) - not injected",
+                           seq, g_sr_dlNext);
+                    break;
+                }
+                if (seq - g_sr_dlNext >= 64) {
+                    // way ahead of the contiguous edge: the buried seqs are
+                    // unrecoverable here - NACK the first chunk and resume
+                    log("serverrelay: downlink seq %u beyond window (dl_next %u) - resuming",
+                        seq, g_sr_dlNext);
+                    sr_dl_nack(g_sr_dlNext, g_sr_dlNext + 31);
+                    g_sr_dlNext = seq + 1;
+                    g_sr_dlOoo = 0;
+                    g_sr_dlGapSince = 0;
+                } else {
+                    if (seq > g_sr_dlNext) {
+                        if (!g_sr_dlGapSince) g_sr_dlGapSince = now;
+                        sr_dl_nack(g_sr_dlNext, seq - 1);
+                    }
+                    g_sr_dlOoo |= 1ull << (seq - g_sr_dlNext);
+                    while (g_sr_dlOoo & 1ull) { g_sr_dlOoo >>= 1; ++g_sr_dlNext; }
+                    if (!g_sr_dlOoo) g_sr_dlGapSince = 0;   // gap filled
+                }
+                if (seq > g_sr_dlHigh) g_sr_dlHigh = seq;
             }
             std::string frame;
             frame.reserve(1 + plen);
