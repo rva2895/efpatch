@@ -265,6 +265,19 @@ static void send_raw(const struct sockaddr_in* to, const uint8_t* buf, uint32_t 
     ssize_t rc = sendto(g_sock, buf, n, 0, (const struct sockaddr*)to, sizeof *to);
     if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
         logf_ts("sendto failed: %s", strerror(errno));
+    /* S3.2 diagnostics: the raw TX hex (verbose 2) - pairs with the RX dump:
+     * the token the server SENDS (WELCOME) vs the token the client USES
+     * (keepalives) is visible at both ends */
+    if (g_verbose >= 2) {
+        printf("[%010u] UDP %u B -> %s:%u | ", (uint32_t)now_ms(), n,
+               inet_ntoa(to->sin_addr), ntohs(to->sin_port));
+        {
+            const uint8_t* p = (const uint8_t*)buf;
+            for (uint32_t i = 0; i < n; ++i) printf("%02x", p[i]);
+        }
+        printf("\n");
+        fflush(stdout);
+    }
 }
 
 static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
@@ -624,25 +637,32 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         }
     }
 
-    /* S3.2: DPID re-seat - a client re-HELLOing with a DPID that matches a
-     * seated member re-claims that seat in place (a crashed/restarted
-     * client, or a relay uplink change): the stale seat is replaced instead
-     * of leaking a slot and a zombie member that later times out. The
-     * creator role is preserved across the re-seat. */
+    /* S3.2: DPID re-claim - a client re-HELLOing with a DPID that matches a
+     * seated member re-ACKs that seat in place (a crashed/restarted client,
+     * or a relay uplink change): the seat is refreshed instead of leaking a
+     * duplicate seat and a zombie member.
+     * The seat's TOKEN is PRESERVED: a racing join retry may have already
+     * delivered a WELCOME carrying it, and re-tokening here would leave the
+     * client holding a stale token (every keepalive/probe answer/report
+     * then hits "unknown token" - last_seen freezes, the members time out,
+     * the room dissolves: the intermittent full-run join failures).
+     * Without the guard this also converts the racing-HELLO duplicate-seat
+     * class into a harmless re-ack. Seat claiming is unauthenticated by
+     * design (the join phase has no pre-shared secret; the token gates the
+     * DATA streams) - documented in docs §5. */
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* om = &r->members[i];
         if (om->used && om->dpid == self_dpid) {
-            int was_creator = (r->creator_token == om->token);
+            uint32_t keep_token = om->token;
             memset(om, 0, sizeof *om);
             om->used = 1;
             om->slot = (uint8_t)i;
-            om->token = rand32();
+            om->token = keep_token;
             om->dpid = self_dpid;
             om->addr = *from;
             om->last_seen = om->last_heartbeat = om->last_probe = now_ms();
             om->rx_next = 1;
             om->grant = grant_for(om, r->turn_ms);
-            if (was_creator) r->creator_token = om->token;
             uint8_t pl[16];
             uint32_t t = om->token;
             uint32_t wexp = om->rx_next;
@@ -651,7 +671,7 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
             memcpy(pl + 8, &om->rtt, 4);
             memcpy(pl + 12, &wexp, 4);
             send_to(r, om, SR_T_WELCOME, i, pl, 16);
-            logf_ts("slot %u re-seated (DPID %08X re-claim) [room %s]",
+            logf_ts("slot %u re-acked (DPID %08X re-claim, token kept) [room %s]",
                     i, self_dpid, room_id(r));
             return;
         }
@@ -719,6 +739,14 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 {
     uint32_t token = 0, seq = 0; uint8_t type = 0, aux = 0; const uint8_t* payload = NULL;
     uint16_t len = sr_parse(d, dlen, &token, &type, &aux, &seq, &payload);
+    if (len == 0 && type == 0) {
+        /* S3.2: malformed datagram (bad magic/length) - logged so nothing
+         * disappears between "arrived at the socket" and "processed" */
+        if (g_verbose >= 2)
+            logf_ts("DROP malformed (%u bytes) from %s:%u", dlen,
+                    inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+        return;
+    }
 
     switch (type)
     {
@@ -803,8 +831,21 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 
     case SR_T_KEEPALIVE: {
         Member* m = member_by_token(token, NULL);
-        if (!m) return;
+        if (!m) {
+            /* S3.2: unknown-token keepalives are the stale-seat signature
+             * (a client holding a token from a re-tokened seat) - log at
+             * most 1/s so a stale client cannot flood the verbose log */
+            static uint32_t unk_last = 0;
+            uint32_t nowU = (uint32_t)now_ms();
+            if (g_verbose >= 2 && nowU - unk_last >= 1000) {
+                unk_last = nowU;
+                logf_ts("KEEPALIVE unknown token %08X (stale seat signature)", token);
+            }
+            return;
+        }
         m->last_seen = now_ms();
+        if (g_verbose >= 2)
+            logf_ts("KEEPALIVE slot %u (ack %u, dl_seq %u)", m->slot, m->dl_ack, m->dl_seq);
         /* S2: +4 B payload = received-through downlink seq. The stall timer
          * in tick() re-streams anything unacked beyond SR_DL_STALL_MS - the
          * downlink mirror of the shim's uplink stall timer (a fan-out
@@ -853,7 +894,11 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
     case SR_T_PONG: {
         Room* r = NULL;
         Member* m = member_by_token(token, &r);
-        if (!m || len != 4) return;
+        if (!m || len != 4) {
+            if (g_verbose >= 2)
+                logf_ts("PONG rejected (token %08X, len %u)", token, len);
+            return;
+        }
         uint32_t tSent;
         memcpy(&tSent, payload, 4);
         uint64_t now = now_ms();
@@ -1080,6 +1125,8 @@ static void tick(void)
                 m->last_probe = now;
                 uint32_t t = (uint32_t)now;
                 send_to(r, m, SR_T_PROBE, 0, (uint8_t*)&t, 4);
+                if (g_verbose >= 2)
+                    logf_ts("PROBE slot %u (tSent %u)", m->slot, t);
             }
         }
         members += room_members;
@@ -1199,7 +1246,23 @@ int main(int argc, char** argv)
         struct sockaddr_in from;
         socklen_t flen = sizeof from;
         ssize_t r = recvfrom(g_sock, buf, sizeof buf, 0, (struct sockaddr*)&from, &flen);
-        if (r >= 0) handle(buf, (uint32_t)r, &from);
+        if (r >= 0) {
+            /* S3.2 diagnostics: raw hex dump of EVERY datagram before any
+             * processing - the complete datagram-level trace (arrival bytes,
+             * then what the handlers did with them; no holes). Verbose 2. */
+            if (g_verbose >= 2) {
+                printf("[%010u] UDP %u B <- %s:%u | ",
+                       (uint32_t)now_ms(), (unsigned)r,
+                       inet_ntoa(from.sin_addr), ntohs(from.sin_port));
+                {
+                    const uint8_t* p = (const uint8_t*)buf;
+                    for (ssize_t i = 0; i < r; ++i) printf("%02x", p[i]);
+                }
+                printf("\n");
+                fflush(stdout);
+            }
+            handle(buf, (uint32_t)r, &from);
+        }
         else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { perror("recvfrom"); }
         uint64_t now = now_ms();
         if (now - last_tick >= SR_TICK_MS) { last_tick = now; tick(); }
