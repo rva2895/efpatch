@@ -2,7 +2,7 @@
 
 **Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
-**Last updated:** 2026-12-21 (§9 S1 + S2 IMPLEMENTED + suite-verified: reliable uplink, downlink replay, protocol v2, updrop/updrop50/upblackout/dndrop/dnblackout/highrtt/jitter suites; complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
+**Last updated:** 2026-12-21 (§9 S1 + S2 IMPLEMENTED + suite-verified: reliable uplink, downlink replay, protocol v2, updrop/updrop50/upblackout/dndrop/dnblackout/highrtt/jitter suites; S3 RESEND retirement for sim types + S3.1 tail-latency hardening; S3.2 grant/recovery overhaul: effective-RTT grant input, hysteresis, DUP-SEND stopgap, DPID re-ack; complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
 
 ## Constraint summary
 
@@ -360,7 +360,7 @@ Event vocabulary (all prefixed "serverrelay:"; message type is always
 - `RESEND txreq-hit serial=S to=N: store hit|store miss` — repair pull; hit =
   copy re-sent DP-direct, miss = pull pointed past the send pointer (§8.3)
 - `world: time=T turn=U state=S` — 1 Hz world health trace
-- `frames acted relay=R dp=D replayed=P | relay hold/dup=A/B dp hold/dup=C/E aux=F other=G | last Ns: relay+=r dp+=d rp+=p` — every 30 s while lockstep flows: the accumulated **acted-on** counts per transport (the engine executes the first copy of a serial — the next-expected counter delta around the processing call classifies each frame executed / parked / duplicate), plus the 10s..30s deltas. The same report goes to the in-game chat as a one-liner: `srv: relay=R dp=D rp=P`.
+- `frames acted relay=R dp=D replayed=P | relay hold/dup=A/B dp hold/dup=C/E aux=F other=G | last Ns: relay+=r dp+=d rp+=p` — every 30 s while lockstep flows: the accumulated **acted-on** counts per transport (the engine executes the first copy of a serial — the next-expected counter delta around the processing call classifies each frame executed / parked / duplicate), plus the 10s..30s deltas. The same report goes to the in-game chat as a one-liner: `srv: r=%u dp=%u rp=%u rtt=%u g=%u turn=%u` (chat is not mirrored into the client log; the full line above is).
   Buckets: `relay` = executed from the shim-injected copy; `dp` = executed from an engine-native copy (RESEND repair + race-wins); `replayed` = executed from the hold ring after a gap filled; `hold` = parked; `dup` = discarded later copy; `aux`/`other` = non-lockstep/control traffic. Counters reset on roster reset (H6).
 
 **The procedure (2 instances, relayed room):**
@@ -448,6 +448,33 @@ Ground rules carried from the audits: single-writer (§2.9 intro), type-split re
 - **S3.1 hardening (landed)**: tail-recovery latency cut ~2.5× — server heartbeat 1 s → 500 ms (uplink ACK cadence; grant anti-flap now evaluates 2×/s, still ±1 step/heartbeat), shim uplink stall timer 2 s → 800 ms, shim keepalive 1 Hz → 300 ms (downlink ACK cadence), server downlink stall threshold 2 s → 800 ms; harness mirrors both. Loss suites re-run PASS on the new cadences. **The structural fix for "slow client stalls the field" is S4/S5** — the server turn clock never gates on client acknowledgments; slow clients trail privately (§6.2's conclusion).
 - Gate: satisfied — landed only after S1+S2 were verified (without them this step converts repairable loss into a freeze).
 
+**S3.2 — grant/recovery overhaul (loss-driven grant) — IMPLEMENTED + FULL SUITE VERIFIED 2026-12-21**
+
+Motivation: the S3 in-engine loss run proved the stage-2 grant blind to loss — its input was PROBE RTT (control frames the loss lever never drops), so loss-induced delay never deepened the pipeline. The overhaul re-derives the grant from the quantity that actually stalls the gate: the effective round trip of a DATA frame, measured where each half is observable.
+
+*Grant input — the 1→3 effective RTT, per leg:*
+
+- Effective RTT = first send → delivered/acked, per leg: the **uplink** leg is measured by the shim (divert → server-acked per frame; reported on the keepalive), the **downlink** leg by efserver (fan-out → acked per frame). DATA only — control frames are never the input, so loss is inherently visible.
+- Both legs are **MAX-over-window** statistics (8 × 1 s buckets): the gate stalls on the *tail* of the delay distribution, so the grant covers the tail, not the mean.
+- Samples are corrected for ack-cadence quantization by the **FULL interval** (heartbeat 250 ms / keepalive 150 ms): a MAX statistic sits at the quantization ceiling by construction; half-corrections leave it pinned there and churn.
+- `turn_ms` (the ms→turns denominator) is measured **per origin** — each origin's own DATA frame gaps are its turn cadence. The old room-wide gap EWMA measured ~τ/N across N origins and halved the conversion.
+
+*Hysteresis (anti-flap; replaces the stage-2 ±1-step/heartbeat limiter):*
+
+- **Deepen** when need > 125% of the covered depth (`g × turn_ms`); **shallow** when need < 75% of the next-shallower depth; **HOLD** between. Sticky-deep: a constant predictable command delay beats a shorter oscillating one.
+- **Release damper:** 3 consecutive down-evaluations required to shallow. Evaluation window 1 s; movement is inherently ±1 step/evaluation.
+- **Floor 2 = vanilla parity + 1 turn of recovery slack — DO NOT LOWER.** The hysteresis bands rest on it; S5 retires the field entirely.
+- `grant_eval()` returns g / g+1 / g−1; adoption: deepen after 2 consecutive evals, shallow after 3 (`SR_GRANT_RELEASE_N`).
+- Chat report: `srv: r=%u dp=%u rp=%u rtt=%u g=%u turn=%u` (50-char budget; `turn` = CurrentBufferFrames × CurrentBufferGranularity read from the H3-cached `RGE_Communications_Speed` object, validated by its Comm back-pointer).
+
+*Recovery hardening landed in the same commit:*
+
+- **DUP-SEND (STOPGAP):** every DATA datagram is sent twice, both directions — a single loss is covered by its twin at zero recovery latency. Deliberately flagged as a stopgap: protocol v3 replaces it with an **8 B reverse-state trailer `{rack, hmask}`** appended to every DATA datagram (reverse ack + hole mask, tail detection at frame cadence), retiring the duplicate sends; standalone re-streams remain the payload carrier. (Direction user-approved; not landed.)
+- **DPID re-ack (critical fix):** a re-HELLO carrying an already-seated DPID re-acks the seat **in place with the token preserved**. Re-tokening raced the WELCOME fan-out and left clients holding stale tokens (unknown-token keepalives → member timeouts → room dissolves). No staleness guard on the re-ack: the duplicate-seat class was worse. Seat claiming is unauthenticated by design (documented).
+- **Creator timeout no longer closes the room** — only a deliberate BYE does.
+
+*Tests (server/run_tests.py)*: `grant` (deterministic floor/widen/HOLD/heal via the `force_ul_rtt` knob), `grantsweep` (RTT 0/400/800 × jitter 0/300 × loss 0/30/60 matrix + cross-scenario ordering), `loss90` (90% both directions: grant inflates, streams complete exactly-once given time), `updrop`/`updrop50`/`dndrop`/`dnblackout` (randomized `--drop-pct` levers — p² kills both dup copies, genuinely exercising NACK/stall), `upblackout`/`highrtt`/`jitter`, plus the pre-existing `basic`/`rooms`/`full8`/`ingame`/`churn`/`relocate`.
+
 **S4 — server turn stamping (protocol level)** *(efserver + shim)*
 - efserver assigns ExecuteOnTurn at admission (arrival order within the turn-collection window; late commands → next turn), stamps the streamed frames, and fans out to **all** members including the originator.
 - **Test (protocol-level)**: harness clients send commands; verify monotonic server stamps, echo to the originator, and identical turn assignment on every receiving client.
@@ -465,6 +492,8 @@ Exit criteria for the whole stage: the Stage-2 asymmetric test re-run — clean 
 ---
 
 ## 10. Open items
+
+0. **Ingame/churn suite flakiness — root-caused + fixed 2026-12-21.** `remaining 3 clients exchange after mid-game quit` (ingame) failed bistably: the **standing relay silently dropped fan-out bursts** — its per-client uplink sockets and the shared listen socket had the small default UDP send buffer, the forward `sendto` swallowed EAGAIN, and a burst (4 members × dup twins + re-streams) overflowed it, killing a datagram AND its adjacent dup twin for several members at once. Fixed with 256 KB SO_SNDBUF/SO_RCVBUF on every relay socket (`udp_relay.py`); ingame has been clean since (was ~50% flaky). `no frames from the departed origin` needed its settle extended 0.6 s → 2 s: the quitter's pre-BYE frames land within the 400 ms stall + re-stream transit envelope, and survivors genuinely need them for gapless streams. A related idea — making the downlink stall clock progress-aware (ack advance resets the re-stream clock) — was **A/B-tested and REVERTED**: it starved the relentless legacy re-firing that churn's re-form rounds depend on (churn round 0 failed 2/2 with it, passed without). Residual: churn round 0 flaked once with a single vanished straggler frame (server relayed it, both survivors missed it — in-box, relay-free, mechanism not fully pinned); watch it during protocol v3, whose reverse-state trailer retires the dup-send burst-pair exposure entirely.
 
 1. `SRH_RXPackets` offset (0x10FC) unverified — marked TODO in code.
 2. Waypoint-count soft bound (player-spammable) — no engine constant found.
