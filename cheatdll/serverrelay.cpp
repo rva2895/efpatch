@@ -29,10 +29,10 @@
 //   R2  setHookCall 0x00435342 (the live 'call TXResendReply' in Preprocess-
 //       Messages' RX-'X' branch): a peer's repair pull arrived. The wrapper
 //       mirrors network14's store-ring lookup (0x1FFF slots x 16 B, Serial
-//       at +4) to name hit vs miss: 'RESEND txreq-hit serial=%u to=%u: ...'.
-//       A MISS means the pull pointed at a serial the sender has not diverted
-//       yet (the counter outran the send pointer) - no copy goes out. Always
-//       logged.
+//       at +4) to name hit vs miss. Since S3 the store holds AUX frames
+//       only: a HIT is a real aux repair (always logged); a MISS is the
+//       expected steady state for sim serials - the store never holds them
+//       and nothing is sent (verbose only).
 //   (The vanilla TXAcknowledgeMessage / TXResendRequest / SendStoredMessages
 //   / PurgeAcknowledgedStoredMessages entries are disabled or pre-hooked by
 //   network.cpp's setNetworkHooks - see the R-seam block in the body.)
@@ -1492,22 +1492,34 @@ DWORD sr_send_hook_addr = (DWORD)&sr_send_hook;
 // expected order (the naked body reads the stack itself).
 void network12();
 #define SR_NETWORK12(thisp, serial, buf, size, destmap) \
-    ((void(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*, \
-                        uint32_t, uint32_t*))network12)\
+    ((int(__fastcall*)(TCommunications_Handler*, void*, uint32_t, char*, \
+                       uint32_t, uint32_t*))network12)\
         ((thisp), nullptr, (serial), (buf), (size), (destmap))
 
 // H4: the StoreForResend entry hook (setHook at 0x00438B00 - the address
-// network.cpp's own network12 hook occupied). The wrapper traces the RESENDER
-// store and calls network12 (the new implementation) with the original entry
-// ABI. EAX passes through to the engine's caller unchanged.
-static void __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
-                                   uint32_t serial, char* buf,
-                                   uint32_t size, uint32_t* destmap)
+// network.cpp's own network12 hook occupied). S3 (docs §2.9/§9): SIM types
+// ('>'/'D'/'M' - exactly the H1 divert set) SKIP the store entirely - the
+// engine's repair store never holds sim frames, so no reply path can ever
+// serve a pre-authority copy of one (the intro hazard is structurally
+// absent); their repair lane is the shim<->server S1/S2 machinery. AUX
+// types keep the full lane (options/kick/vote integrity on non-guaranteed
+// DP). StoreForResend returns int in the IDB - network12's naked body
+// leaves a ring pointer or 0 in EAX and the engine caller at 0x004398AA
+// does not consume it; the skip returns a fixed success value so EAX is
+// never garbage, the aux path passes network12's EAX through unchanged.
+static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
+                                  uint32_t serial, char* buf,
+                                  uint32_t size, uint32_t* destmap)
 {
+    uint8_t t0 = (buf && size >= 1) ? (uint8_t)buf[0] : 0;
+    if (t0 == '>' || t0 == 'D' || t0 == 'M') {
+        SRVLOG("RESEND store SKIP t=%c(0x%02X) serial=%u (sim type - server lane owns recovery)",
+               sr_tchar(t0), (unsigned)t0, serial);
+        return 1;
+    }
     SRVLOG("RESENDER store serial=%u size=%u t=%c(0x%02X)",
-           serial, size, sr_tchar(buf ? (uint8_t)buf[0] : 0),
-           buf ? (unsigned)(uint8_t)buf[0] : 0u);
-    SR_NETWORK12(thisp, serial, buf, size, destmap);
+           serial, size, sr_tchar(t0), (unsigned)t0);
+    return SR_NETWORK12(thisp, serial, buf, size, destmap);
 }
 
 // ---------------------------------------------------------------------------
@@ -1608,15 +1620,25 @@ static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
 static int __fastcall sr_txrpl_hook(TCommunications_Handler* thisp, void* edx,
                                     uint32_t serial, uint32_t toPlayer)
 {
-    const char* outcome = "store miss (serial not sent yet / slot overwritten)";
+    bool hit = false;
     if (thisp->Resend) {
         uint32_t stored;
         memcpy(&stored, (const uint8_t*)thisp->Resend + 16u * (serial & 0x1FFFu) + 4, 4);
-        if (stored == serial)
-            outcome = "store hit - copy re-sent DP-direct";
+        hit = (stored == serial);
     }
-    log("serverrelay: RESEND txreq-hit serial=%u to=%u: %s",
-        serial, toPlayer, outcome);
+    if (hit) {
+        // a HIT is a real aux-frame repair (sim serials are unstored since
+        // S3) - rare, always logged
+        log("serverrelay: RESEND txrpl serial=%u to=%u: store hit - copy re-sent DP-direct (aux)",
+            serial, toPlayer);
+    } else {
+        // S3 steady state: a peer's 'X' pull for a SIM serial finds nothing
+        // (the store never holds sim frames) and sends nothing - expected,
+        // verbose only. Same line still names pulls ahead of the send
+        // pointer (docs §8.3).
+        SRVLOG("RESEND txrpl serial=%u to=%u: store miss (no stored copy: sim serial unstored since S3 / pull ahead of the send pointer)",
+               serial, toPlayer);
+    }
     return TCommunications_Handler__TXResendReply(thisp, serial, toPlayer);
 }
 
@@ -1704,10 +1726,12 @@ void setServerRelayHooks()
     if (!g_sr_tramp_sal) log("serverrelay: SetActualLatency trampoline refused (RTT substitution off)");
 
     // H4: the StoreForResend ENTRY (the address network.cpp's own network12
-    // hook occupied - now commented out in network.cpp).
+    // hook occupied - now commented out in network.cpp). S3: the wrapper
+    // skips network12 for sim types - the store keeps aux frames only.
     setHook((void*)0x00438B00, sr_sfr_hook);
-    // NOTE: StoreForResend returns int - the wrapper returns the tramp's
-    // result (void-over-int was the same latent bug class as startGame's).
+    // NOTE: StoreForResend returns int - the wrapper is int and returns
+    // network12's EAX on the aux path, a fixed success value on the sim
+    // skip (void-over-int was the same latent bug class as startGame's).
 
     // H5/H6/H7: comm-handler player-table events -> lobby lifecycle.
     // Addresses from the verified IDB function table (idb_functions.h).
