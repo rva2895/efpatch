@@ -475,6 +475,24 @@ Motivation: the S3 in-engine loss run proved the stage-2 grant blind to loss —
 
 *Tests (server/run_tests.py)*: `grant` (deterministic floor/widen/HOLD/heal via the `force_ul_rtt` knob), `grantsweep` (RTT 0/400/800 × jitter 0/300 × loss 0/30/60 matrix + cross-scenario ordering), `loss90` (90% both directions: grant inflates, streams complete exactly-once given time), `updrop`/`updrop50`/`dndrop`/`dnblackout` (randomized `--drop-pct` levers — p² kills both dup copies, genuinely exercising NACK/stall), `upblackout`/`highrtt`/`jitter`, plus the pre-existing `basic`/`rooms`/`full8`/`ingame`/`churn`/`relocate`.
 
+**S3.2.1 — protocol v3: reverse-state trailer (piggybacking) — IMPLEMENTED 2026-12-21**
+
+Replaces the S3.2 DUP-SEND stopgap. Every `SR_T_DATA` datagram gains an 8 B trailer **appended after the payload** — `[u32 rack][u32 hmask]` — describing the sender's **reverse-stream** view:
+
+- `rack` — the sender's contiguous received-through seq on the reverse stream (shim→server datagrams carry the shim's *downlink* view; efserver→member datagrams carry that member's *uplink* view). `0` = nothing received yet.
+- `hmask` — bit *i* = reverse seq `rack+1+i` **already received** (the low 32 of the receiver's ooo bitmap; mirrors the existing bitmap convention). Repair duty: holes = seqs in `(rack, my_sent_seq]` with bit **clear** → re-send/re-stream once per newly-confirmed hole; each later trailer still showing the hole re-arms one attempt — the retry cadence *is* the frame cadence.
+
+Design properties:
+
+- **No header bump.** `sr_parse` already tolerates trailing bytes; v3 presence is derived from `type==SR_T_DATA && dlen >= 16+len+8`. The relay is untouched (type/aux at fixed offsets). Mixed fleets degrade to v2 recovery (trailer ignored), never break.
+- **Retired: DUP-SEND** (both directions, shim `sr_send_dg` duplicate param, efserver `send_raw` ×2, harness `send_data` ×2). Net DATA traffic halves; +8 B/datagram (~2%) overhead; single-loss recovery ≤ 1 frame cadence + RTT instead of 0 ms at 2× cost.
+- **Kept as backstops:** `SR_T_NACK` (the churn A/B lesson — never starve legacy recovery in the step that adds new machinery) and both stall timers (the only coverage for a *true* tail). HEARTBEAT/KEEPALIVE acks remain the S3.2 grant-input RTT source.
+- **Stale trailers:** ring-replayed datagrams embed send-time trailers — receivers take `max(rack)` per peer (monotonic guard + trailer-change check) and ignore the rest.
+- **Mask depth** 32 seqs above the frontier (the NACK cap's worth); deeper catastrophe falls to the stall timers.
+- **RTT-aware age gate:** a sent datagram younger than the measured round trip (+50 ms) is *in flight*, not lost — re-sending it would triple traffic under pure delay (the first v3 suite run showed exactly that on the 400/800 ms delay suites). True losses re-send once their age exceeds the gate; each later trailer still showing the hole re-arms the attempt. Gate defaults to aggressive when no RTT is measured yet.
+- New/changed state: efserver per-member `tr_rack`/`tr_hmask` (memset-zeroed on fresh seats, preserved on re-acks); shim `g_sr_trRack`/`g_sr_trHmask` (reset on genuine rejoins, preserved on re-acks); harness `Client.tr_rack/tr_hmask/tr_resends_tx`. Trace: efserver `trailer slot=%u rack=%u -> %u downlink re-streamed` (verbose 2), shim throttled `uplink trailer rack=%u -> %u re-sent from send ring`, harness `TRAILER <name> rack=%d -> %d uplink re-sent`.
+- Suite impact: the uplink recovery-exchange check accepts trailer-driven re-sends (`tr_resends`) alongside server NACKs — either proves the loss lever armed and recovery fired.
+
 **S4 — server turn stamping (protocol level)** *(efserver + shim)*
 - efserver assigns ExecuteOnTurn at admission (arrival order within the turn-collection window; late commands → next turn), stamps the streamed frames, and fans out to **all** members including the originator.
 - **Test (protocol-level)**: harness clients send commands; verify monotonic server stamps, echo to the originator, and identical turn assignment on every receiving client.
