@@ -302,11 +302,13 @@ class Client:
                 pass                                  # harness: never die on a bad datagram
 
     def _ka_loop(self):
-        while not self._stop.wait(1.0):
+        while not self._stop.wait(0.3):
             if self.keepalive and self.member_id is not None and self.server:
                 # S2: payload +4 B = received-through downlink seq - efserver's
                 # stall timer re-streams fan-out datagrams this ack lags (the
-                # downlink tail-loss mirror of the uplink stall re-send)
+                # downlink tail-loss mirror of the uplink stall re-send);
+                # 300 ms cadence keeps the lag detectable inside the 800 ms
+                # stall threshold
                 with self.lock:
                     dlack = self.dl_next - 1
                 self._send(T_KEEPALIVE, 0, struct.pack("<I", dlack))
@@ -412,7 +414,7 @@ class Client:
             if now - self._last_retransmit < 0.5:
                 return
             for k, (p, st) in sorted(self.ring.items()):
-                if now - st > 2.0:
+                if now - st > 0.8:
                     stale.append((k, p))
                 if len(stale) >= 128:
                     break
@@ -543,44 +545,6 @@ def lockstep_drive(clients, seconds, tps=3, quiet=True):
     for t in threads:
         t.start()
     return threads, stops
-
-
-def verify_lockstep(clients, origins=None, timeout=3.0):
-    """Per-origin ExecuteOnTurn must be monotonic (+1 or more) and every
-    client must see every OTHER origin (the relay excludes the origin's own
-    frames from its fan-out, so N clients see N-1 origin streams)."""
-    ids = {c.member_id for c in clients}
-    deadline = time.monotonic() + timeout
-    problems = []
-    while time.monotonic() < deadline:
-        problems = []
-        for c in clients:
-            turns = {}
-            with c.lock:
-                for _, origin, turn, _, _ in c.data:
-                    turns.setdefault(origin, []).append(turn)
-            expected = ids - {c.member_id}
-            if set(turns) != expected:
-                problems.append("%s origins %s != expected %s"
-                                % (c.name, sorted(set(turns)), sorted(expected)))
-            for o, seq in turns.items():
-                for a, b in zip(seq, seq[1:]):
-                    if b <= a:
-                        problems.append("%s origin %d non-monotonic %d->%d"
-                                        % (c.name, o, a, b))
-        if not problems and len(clients) >= 2 and ids:
-            return True, []
-        time.sleep(0.1)
-    if not problems:
-        # completeness failed: report what each client actually saw
-        seen = []
-        for c in clients:
-            with c.lock:
-                seen.append('%s: origins=%s frames=%d' % (
-                    c.name, sorted({f[1] for f in c.data}), len(c.data)))
-        problems.append('incomplete origin coverage; seen: %s'
-                        % '; '.join(seen))
-    return False, problems
 
 
 def verify_lockstep_gapless(clients, sent=None, timeout=3.0):
@@ -768,15 +732,19 @@ def suite_ingame(ip, port, seconds=8):
     check("4 players seated", ok and len(clients) == 4 and
           all(c.member_id is not None for c in clients))
 
-    # the lockstep drive: turns + '>'/'M' interspersed
+    # the lockstep drive: turns + '>'/'M' interspersed. Completeness is
+    # asserted with the ORDER-INSENSITIVE gapless check: since S2, a hole's
+    # re-stream can arrive after the frames that exposed it (the engine's
+    # hold ring owns ordering), so arrival-order monotonicity is no longer a
+    # system invariant - a hole+dup-free stream is the contract.
     threads, stops = lockstep_drive(clients, seconds, tps=3)
     time.sleep(seconds)
     for s in stops:
         s.set()
     time.sleep(0.5)
 
-    ok_v, probs = verify_lockstep(clients)
-    check("per-origin turn stream monotonic + complete on all clients",
+    ok_v, probs = verify_lockstep_gapless(clients)
+    check("per-origin turn stream gapless + complete on all clients",
           ok_v, "; ".join(probs[:3]))
 
     # mid-game graceful quit: one client BYEs; the others keep exchanging
