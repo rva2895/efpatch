@@ -51,7 +51,10 @@ enum {
     SR_T_DATA      = 3,  /* both  aux=originMemberId payload: game wire message; seq = stream seq   */
     SR_T_HEARTBEAT = 4,  /* S->C  aux=proto version  payload: rtt,grant,ack (u32x3; ack = received
                                 through uplink seq, cumulative)                                    */
-    SR_T_KEEPALIVE = 5,  /* C->S  aux=0                       len=0                               */
+    SR_T_KEEPALIVE = 5,  /* C->S  aux=0  payload: empty, or +4 B u32 dl_ack =
+                                received-through DOWNLINK seq (S2: lets efserver
+                                re-stream fan-out datagrams its stall timer
+                                finds unacked)                                    */
     SR_T_PROBE     = 6,  /* S->C  aux=0                       payload: tSent (u32)                */
     SR_T_PONG      = 7,  /* C->S  aux=0                       payload: tSent (u32)                */
     SR_T_DROPPED   = 8,  /* S->C  aux=memberId                len=0                               */
@@ -67,8 +70,10 @@ enum {
     SR_T_FLEET     = 18, /* S->C  payload: u8 n, n x {u32 ip, u16 port} (relay peers)             */
     SR_T_PING      = 19, /* C->S  payload: u32 tSent (stateless fleet probe; peer replies PONG)   */
     SR_T_REPORT    = 20, /* C->S  payload: u32 roomKey, u8 n, n x {u32 ip, u16 port, u32 rtt}     */
-    SR_T_NACK      = 21  /* S->C  payload: u32 from_seq, u32 to_seq - re-send the uplink seqs in
-                                [from_seq, to_seq] from the shim's send ring (docs §9 S1)        */
+    SR_T_NACK      = 21  /* both  payload: u32 from_seq, u32 to_seq - re-send the seqs in
+                                [from_seq, to_seq] from the sender's send/replay ring.
+                                S->C: the shim's UPLINK send ring (S1);
+                                C->S: efserver's per-member DOWNLINK replay ring (S2) */
 };
 
 static inline uint16_t sr_le16(uint16_t v) { return v; }              /* LE host: identity */

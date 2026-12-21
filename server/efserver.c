@@ -28,9 +28,13 @@
  * deliberately NOT tracked in GTD-serial space: aux frames interleave the
  * shared GTD serials and never reach the server (docs §2.2/§2.9).
  *
- * Stage 3 additions (scheduler, downlink NACK + replay window) are layered
- * on this same loop; see docs §9 (S2 and on - the v2 seq field already
- * carries the downlink stream seq per destination).
+ * S2 downlink replay (docs §9 S2): every fan-out datagram is built into a
+ * per-member replay ring (byte-identical, indexed by the downlink seq);
+ * a shim NACK (C->S SR_T_NACK) re-streams the requested range. The shim
+ * tracks the downlink seq, NACKs holes, dedups re-stream copies and
+ * abandons a hole after 2 s (the DP peer-pull covers it until S3).
+ *
+ * Stage 3 additions (scheduler) are layered on this same loop; see docs §9.
  *
  * Build: make   (Linux, no dependencies beyond libc)
  * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"] [grant]
@@ -81,6 +85,7 @@
 #define SR_RX_WINDOW            64u      /* out-of-order tracking window (bitmap) */
 #define SR_NACK_MS              250u     /* min spacing between NACKs to one member */
 #define SR_NACK_MAX             32u      /* seqs requested per NACK (burst cap) */
+#define SR_DL_STALL_MS          2000u    /* downlink unacked this long => re-stream */
 
 typedef struct {
     int used;
@@ -102,7 +107,18 @@ typedef struct {
     uint32_t rx_high;      /* S1: highest uplink seq seen */
     uint64_t rx_ooo;       /* S1: received-beyond-contiguous bitmap, [rx_next..rx_next+63] */
     uint64_t last_nack;    /* S1: ms of the last NACK sent (rate limit) */
-    uint32_t dl_seq;       /* S1: downlink DATA seq stamped on fan-out (shim NACKs in S2) */
+    uint32_t dl_seq;       /* S1/S2: downlink DATA seq stamped on fan-out (shim NACKs it) */
+    uint32_t dl_ack;       /* S2: member's received-through downlink seq (keepalive) */
+    uint64_t dl_unack_since; /* S2: ms dl_seq first seen beyond dl_ack (0 = none) */
+    /* S2 downlink replay ring: fan-out datagrams retained byte-identical for
+     * this member, indexed dl_seq & 127 - a shim NACK re-streams from here
+     * (docs §9 S2). ~144 KB per member; stale slots are harmless (the
+     * stored seq must match the requested one). */
+    struct DlRing {
+        uint32_t seq;                                  /* 0 = empty slot */
+        uint32_t len;
+        uint8_t dg[SR_HEADER_LEN + SR_MAX_PAYLOAD];
+    } dl_ring[128];
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -203,11 +219,24 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
                     const uint8_t* payload, uint16_t len)
 {
     (void)r;
-    /* S1: downlink DATA carries a per-destination stream seq (hole-free
-     * fan-out order) so S2 can NACK downlink gaps over the same field */
-    uint32_t seq = (type == SR_T_DATA) ? ++m->dl_seq : 0;
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD];
-    uint32_t n = sr_build(buf, sizeof buf, m->token, type, aux, seq, payload, len);
+    if (type == SR_T_DATA) {
+        /* S1/S2: downlink DATA carries a per-destination stream seq (hole-
+         * free fan-out order) and is built straight into the member's
+         * replay ring slot - retained byte-identical for shim NACK
+         * re-streams. The seq commits only after a successful build. */
+        struct DlRing* e;
+        uint32_t n, seq = m->dl_seq + 1;
+        e = &m->dl_ring[seq & 127];
+        n = sr_build(e->dg, sizeof e->dg, m->token, type, aux, seq, payload, len);
+        if (!n) return;
+        e->seq = seq;
+        e->len = n;
+        m->dl_seq = seq;
+        send_raw(&m->addr, e->dg, n);
+        return;
+    }
+    uint32_t n = sr_build(buf, sizeof buf, m->token, type, aux, 0, payload, len);
     if (!n) return;
     send_raw(&m->addr, buf, n);
 }
@@ -363,6 +392,8 @@ static void drop_member(Room* r, Member* m, const char* reason)
     m->rx_ooo = 0;
     m->last_nack = 0;
     m->dl_seq = 0;
+    m->dl_ack = 0;
+    m->dl_unack_since = 0;
     send_slottable(r);
 }
 
@@ -522,6 +553,24 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
             inet_ntoa(from->sin_addr), ntohs(from->sin_port), t);
 }
 
+/* S2: re-stream the retained fan-out datagrams [from, to] to the member,
+ * byte-identical from its replay ring. Ring slots whose seq moved on (wrap
+ * / late request) miss cleanly and are skipped. Returns the count sent. */
+static int dl_restream(Member* m, uint32_t from, uint32_t to)
+{
+    if (from == 0 || to < from) return 0;
+    if (to - from + 1 > SR_NACK_MAX) to = from + SR_NACK_MAX - 1;
+    int n = 0;
+    for (uint32_t s = from; s <= to; ++s) {
+        struct DlRing* e = &m->dl_ring[s & 127];
+        if (e->seq == s && e->len) {
+            send_raw(&m->addr, e->dg, e->len);
+            ++n;
+        }
+    }
+    return n;
+}
+
 static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 {
     uint32_t token = 0, seq = 0; uint8_t type = 0, aux = 0; const uint8_t* payload = NULL;
@@ -610,7 +659,19 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 
     case SR_T_KEEPALIVE: {
         Member* m = member_by_token(token, NULL);
-        if (m) m->last_seen = now_ms();
+        if (!m) return;
+        m->last_seen = now_ms();
+        /* S2: +4 B payload = received-through downlink seq. The stall timer
+         * in tick() re-streams anything unacked beyond SR_DL_STALL_MS - the
+         * downlink mirror of the shim's uplink stall timer (a fan-out
+         * dropped with nothing behind it is invisible to NACK). */
+        if (len >= 4) {
+            uint32_t ack;
+            memcpy(&ack, payload, 4);
+            if (ack > m->dl_ack) m->dl_ack = ack;
+            if (m->dl_ack >= m->dl_seq) m->dl_unack_since = 0;
+            else if (!m->dl_unack_since) m->dl_unack_since = now_ms();
+        }
         return;
     }
 
@@ -641,6 +702,27 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         r->last_activity = now;
         if (g_verbose >= 2)
             logf_ts("PONG slot %u rtt %u ms", m->slot, m->rtt);
+        return;
+    }
+
+    case SR_T_NACK: {
+        /* S2: the shim found a hole in its DOWNLINK seq stream - re-stream
+         * the retained fan-out datagrams byte-identical from its replay
+         * ring. (The same type flows the other way in S1: efserver -> shim
+         * re-send requests for the shim's uplink send ring.) The shim
+         * rate-limits its requests; honoring each is bounded by the cap. */
+        Room* r = NULL;
+        Member* m = member_by_token(token, &r);
+        if (!m || len < 8) return;
+        uint32_t from, to;
+        memcpy(&from, payload, 4);
+        memcpy(&to, payload + 4, 4);
+        if (from == 0 || to < from) return;
+        m->last_seen = now_ms();
+        int n = dl_restream(m, from, to);
+        if (g_verbose >= 1)
+            logf_ts("REPLAY slot %u seqs %u..%u: %u re-streamed (downlink gap)",
+                    m->slot, from, to, n);
         return;
     }
 
@@ -751,6 +833,19 @@ static void tick(void)
              * been lost); nack_range applies the rate limit */
             if (m->rx_ooo && m->rx_high > m->rx_next)
                 nack_range(r, m, m->rx_next, m->rx_high - 1);
+            /* S2: downlink stall timer - the mirror of the shim's uplink
+             * timer. A fan-out dropped with nothing behind it never
+             * triggers a NACK (no out-of-order follower); once the member's
+             * keepalive ack has lagged the fan-out seq for SR_DL_STALL_MS,
+             * re-stream the unacked range (dedup makes it idempotent). */
+            if (m->dl_seq > m->dl_ack && m->dl_unack_since &&
+                now - m->dl_unack_since > SR_DL_STALL_MS) {
+                int n = dl_restream(m, m->dl_ack + 1, m->dl_seq);
+                m->dl_unack_since = now;         // retry on the next stall pass
+                if (n && g_verbose >= 1)
+                    logf_ts("REPLAY slot %u seqs %u..%u: %u re-streamed (stall timer)",
+                            m->slot, m->dl_ack + 1, m->dl_seq, n);
+            }
             if (now - m->last_heartbeat >= SR_HEARTBEAT_MS) {
                 m->last_heartbeat = now;
                 /* anti-flap: a new depth is adopted only after two
