@@ -209,7 +209,8 @@ static Tomb g_tombs[SR_MAX_ROOMS];
 static int g_sock = -1;
 static volatile sig_atomic_t g_stop = 0;
 static uint16_t g_port = 4380;
-static int g_verbose = 1;                    /* 0 quiet, 1 session events, 2 + per-frame */
+static int g_verbose = 1;                    /* 0 quiet, 1 session events, 2 + per-frame,
+                                              * 3 + raw UDP hex dump */
 static uint32_t g_grant = 0;                 /* stage 2: 0 = AUTO per-member grant (docs §6);
                                               * nonzero = fixed override (argv[4]) */
 static uint32_t g_data_relayed = 0;
@@ -265,10 +266,10 @@ static void send_raw(const struct sockaddr_in* to, const uint8_t* buf, uint32_t 
     ssize_t rc = sendto(g_sock, buf, n, 0, (const struct sockaddr*)to, sizeof *to);
     if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
         logf_ts("sendto failed: %s", strerror(errno));
-    /* S3.2 diagnostics: the raw TX hex (verbose 2) - pairs with the RX dump:
+    /* S3.2 diagnostics: the raw TX hex (verbose 3) - pairs with the RX dump:
      * the token the server SENDS (WELCOME) vs the token the client USES
      * (keepalives) is visible at both ends */
-    if (g_verbose >= 2) {
+    if (g_verbose >= 3) {
         printf("[%010u] UDP %u B -> %s:%u | ", (uint32_t)now_ms(), n,
                inet_ntoa(to->sin_addr), ntohs(to->sin_port));
         {
@@ -1249,8 +1250,8 @@ int main(int argc, char** argv)
         if (r >= 0) {
             /* S3.2 diagnostics: raw hex dump of EVERY datagram before any
              * processing - the complete datagram-level trace (arrival bytes,
-             * then what the handlers did with them; no holes). Verbose 2. */
-            if (g_verbose >= 2) {
+             * then what the handlers did with them; no holes). Verbose 3. */
+            if (g_verbose >= 3) {
                 printf("[%010u] UDP %u B <- %s:%u | ",
                        (uint32_t)now_ms(), (unsigned)r,
                        inet_ntoa(from.sin_addr), ntohs(from.sin_port));
