@@ -58,12 +58,12 @@
 #include <arpa/inet.h>
 
 #define SR_KEEPALIVE_TIMEOUT_MS 10000u
-#define SR_HEARTBEAT_MS         500u    /* uplink ACK cadence: the shim's stall timer
+#define SR_HEARTBEAT_MS         250u    /* uplink ACK cadence: the shim's stall timer
                                          * compares against this - tail-hole recovery
                                          * latency scales with it (S3 finding: 1 s
                                          * heartbeats made every tail hole a ~2 s
                                          * field stall; grant anti-flap now evaluates
-                                         * 2x/s, still +-1 step per heartbeat) */
+                                         * 4x/s, still +-1 step per heartbeat) */
 #define SR_PROBE_MS             2000u
 #define SR_TICK_MS              100u
 #define SR_MAX_ROOMS            16u
@@ -78,6 +78,30 @@
 #define SR_RELOC_IMPUTE_RTT     500u     /* pessimistic imputation for missing samples */
 #define SR_GRANT_MAX            10u      /* pipeline-depth ceiling (turns ahead) */
 #define SR_TURN_MS_DEFAULT      250u     /* room turn-period estimate before DATA is seen */
+#define SR_GRANT_EVAL_MS        1000u    /* grant evaluation window (docs §9 S3.2): the
+                                         * candidate is recomputed + the anti-flap
+                                         * applied on THIS cadence, not per heartbeat -
+                                         * a 250 ms evaluation churned the grant on a
+                                         * clean lane (sweep finding: baseline 2..5) */
+#define SR_GRANT_RELEASE_N      3u       /* grant release damper: the down-band must hold
+                                         * this many evaluations before the grant
+                                         * shallows (a brief quiet gap inside a lossy
+                                         * episode must not re-shallow it) */
+#define SR_GRANT_WIN_S          8u       /* grant window: the WORST effective delivery
+                                         * delay over this many seconds sizes the
+                                         * pipeline - the gate stalls on the tail, not
+                                         * the mean (EWMA measured ~400 ms while the
+                                         * stalls ran 1-2.5 s) */
+#define SR_KA_QUANT_MS          150u     /* keepalive cadence: the ack rides it, so every
+                                         * sample carries 0..150 ms of pure reporting
+                                         * lag - a MAX statistic sits at the ceiling,
+                                         * so the FULL cadence is subtracted (a
+                                         * half-correction leaves the ceiling in place
+                                         * and the grant churns on clean lanes); the
+                                         * residual under-counts healthy frames by
+                                         * ~cadence/2 but loss spikes dominate the max */
+#define SR_HB_QUANT_MS          250u     /* heartbeat cadence: same correction on the
+                                         * shim's uplink samples */
 #define SR_GRANT_DROP_MS        80u      /* DATA gaps below this are intra-batch, not turns */
 
 /* S1 reliable uplink (docs §9 S1): contiguity is tracked per member in the
@@ -90,8 +114,10 @@
 #define SR_RX_WINDOW            64u      /* out-of-order tracking window (bitmap) */
 #define SR_NACK_MS              250u     /* min spacing between NACKs to one member */
 #define SR_NACK_MAX             32u      /* seqs requested per NACK (burst cap) */
-#define SR_DL_STALL_MS          800u     /* downlink unacked this long => re-stream (S3 finding:
-                                         * 2 s made every tail hole a ~2 s field stall) */
+#define SR_DL_STALL_MS          400u     /* downlink unacked this long => re-stream (S3 finding:
+                                         * 2 s made every tail hole a ~2 s field stall; the
+                                         * 150 ms keepalive ack cadence detects the lag
+                                         * well inside this) */
 
 typedef struct {
     int used;
@@ -119,12 +145,32 @@ typedef struct {
     /* S2 downlink replay ring: fan-out datagrams retained byte-identical for
      * this member, indexed dl_seq & 127 - a shim NACK re-streams from here
      * (docs §9 S2). ~144 KB per member; stale slots are harmless (the
-     * stored seq must match the requested one). */
+     * stored seq must match the requested one). `when` feeds the per-member
+     * delivery-delay measurement (fan-out -> ack), the loss-aware grant's
+     * input (docs §9 S3.2). */
     struct DlRing {
         uint32_t seq;                                  /* 0 = empty slot */
         uint32_t len;
+        uint64_t when;                                 /* fan-out ms */
         uint8_t dg[SR_HEADER_LEN + SR_MAX_PAYLOAD];
     } dl_ring[128];
+    /* S3.2 grant window (docs §9): the grant sizes from the WORST effective
+     * delivery delay over a sliding window (SR_GRANT_WIN_S x 1 s buckets) -
+     * the ack-lockstep gate stalls on the worst delivery, not the mean, so
+     * the pipeline must cover the tail (the EWMA measured ~400 ms while the
+     * stalls ran 1-2.5 s). Samples are corrected for the ack-cadence
+     * quantization (half the reporting interval - pure reporting lag, not
+     * delivery delay). The uplink leg arrives shim-reported (the sender
+     * knows the first-send time; only it can measure the 1->3 span). */
+    uint32_t dl_cur_max;    /* worst dl sample since the last rotation */
+    uint32_t dl_buck[SR_GRANT_WIN_S];  /* per-second worst dl samples */
+    uint32_t dl_win_max;    /* window max (recomputed at each rotation) */
+    uint32_t ul_win_max;    /* shim-reported window max (uplink leg) */
+    uint64_t last_data_when;/* S3.2: ms of this origin's last DATA - per-origin frame
+                               gaps measure the TURN cadence for the grant (robust to
+                               N-client interleaving and to the proactive duplicates;
+                               the room-level last_data cannot do both) */
+    uint64_t last_grant_eval;/* ms of the last grant evaluation (1 s window) */
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -230,7 +276,11 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
         /* S1/S2: downlink DATA carries a per-destination stream seq (hole-
          * free fan-out order) and is built straight into the member's
          * replay ring slot - retained byte-identical for shim NACK
-         * re-streams. The seq commits only after a successful build. */
+         * re-streams. The seq commits only after a successful build.
+         * S3.2: the datagram is sent TWICE (proactive duplicate) - a single
+         * lost datagram is covered by its twin at zero recovery latency;
+         * the member's stream-seq dedup absorbs the copy, and the
+         * NACK/stall machinery remains the backstop for double losses. */
         struct DlRing* e;
         uint32_t n, seq = m->dl_seq + 1;
         e = &m->dl_ring[seq & 127];
@@ -238,7 +288,9 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
         if (!n) return;
         e->seq = seq;
         e->len = n;
+        e->when = now_ms();
         m->dl_seq = seq;
+        send_raw(&m->addr, e->dg, n);
         send_raw(&m->addr, e->dg, n);
         return;
     }
@@ -372,18 +424,25 @@ static void send_fleet(const Member* m)
     if (total) send_raw(&m->addr, buf, total);
 }
 
-static void drop_member(Room* r, Member* m, const char* reason)
+static void drop_member(Room* r, Member* m, const char* reason, int close_if_creator)
 {
     int was_creator = (m->token == r->creator_token);
     logf_ts("slot %u dropped (%s) [room %s]", m->slot, reason, room_id(r));
     broadcast(r, SR_T_DROPPED, m->slot, NULL, 0, m->slot);
-    if (was_creator) {
-        /* host left the lobby: the room dissolves */
+    if (was_creator && close_if_creator) {
+        /* a DELIBERATE creator BYE dissolves the room (the host left the
+         * lobby - docs §5). A creator TIMEOUT only drops the seat: the room
+         * survives for the live members (a stale creator seat timing out
+         * used to close the whole room and evict a next run's members
+         * mid-drive); an emptied room is freed by the idle GC. */
         broadcast(r, SR_T_ROOM_CLOSED, 0, NULL, 0, m->slot);
         logf_ts("room %s closed (host left)", room_id(r));
         r->used = 0;
         return;
     }
+    if (was_creator)
+        logf_ts("room %s: creator seat dropped (%s) - room kept for live members",
+                room_id(r), reason);
     m->used = 0;
     m->token = 0;
     m->rtt = 0;
@@ -400,6 +459,12 @@ static void drop_member(Room* r, Member* m, const char* reason)
     m->dl_seq = 0;
     m->dl_ack = 0;
     m->dl_unack_since = 0;
+    m->dl_cur_max = 0;
+    memset(m->dl_buck, 0, sizeof m->dl_buck);
+    m->dl_win_max = 0;
+    m->ul_win_max = 0;
+    m->last_data_when = 0;
+    m->last_grant_eval = 0;
     send_slottable(r);
 }
 
@@ -410,19 +475,56 @@ static uint32_t rand32(void)
     return ((uint32_t)rand() << 16) ^ (uint32_t)rand() ^ (uint32_t)now_ms();
 }
 
-/* Stage 2 (docs §6): the grant deepens the member's own command pipeline so
- * its RTT stops gating the whole field's turn advance. Vanilla grant 2
- * already covers about one turn period of transit; the AUTO grant adds one
- * turn per additional (rtt+jitter) of turn period:
- *   grant = 1 + ceil((rtt_ewma + jitter) / turn_ms), clamped [2, SR_GRANT_MAX]
- * Loopback/LAN (rtt < turn period) computes to 1 -> floored to 2: stage 2
- * only deepens the pipeline once RTT actually exceeds the turn cadence.
- * g_grant (argv[4]) overrides AUTO with a fixed depth. */
+/* S3.2 grant hysteresis (docs §9): the grant moves only when the measured
+ * window-max delay clearly outgrows the current pipeline (up: > 125% of the
+ * depth the current grant covers) or clearly fits the next-shallower one
+ * (down: < 75%); between the bands: HOLD. The asymmetric bands + sticky-
+ * deep bias give a constant, predictable command delay - a client hovering
+ * at a boundary never flips (the ceil() knife-edge flapped adjacent levels
+ * on random RTT variation; the sweep's baseline churned 2..5 on a clean
+ * lane). The deepen direction carries no extra damper (the window max is
+ * the worst sample over SR_GRANT_WIN_S - sustained by construction); the
+ * release direction requires SR_GRANT_RELEASE_N consecutive evaluations. */
+static uint32_t grant_eval(const Member* m, uint32_t turn_ms)
+{
+    uint32_t g = m->grant ? m->grant : 2;
+    uint32_t eff = m->ul_win_max + m->dl_win_max;
+    uint32_t probe = m->rtt_ewma + m->jitter;
+    uint32_t need = (eff > probe) ? eff : probe;
+    uint32_t covered = g * turn_ms;
+    if (need > covered + covered / 4)               /* > 125%: deepen */
+        return g + 1;
+    if (g > 2) {
+        uint32_t shallower = (g - 1) * turn_ms;
+        if (need + shallower / 4 < shallower)       /* < 75%: shallow */
+            return g - 1;
+    }
+    return g;                                        /* hold */
+}
+
+/* Stage 2 (docs §6) + S3.2: the grant deepens the member's own command
+ * pipeline so its delivery delay stops gating the whole field's turn
+ * advance. The window is sized from the WORST effective round trip over a
+ * sliding SR_GRANT_WIN_S window - the ack-lockstep gate stalls on the tail,
+ * not the mean, so the pipeline must cover the worst recovery episode seen
+ * recently (the EWMA measured the mean and the field crawled whenever a
+ * sample exceeded it):
+ *   grant = 1 + ceil((ul_win_max + dl_win_max) / turn_ms)
+ * ul_win_max is the shim-reported worst divert->ack (the sender knows the
+ * first-send time - the 1->3 span the probe RTT can never see); dl_win_max
+ * the server-measured worst fan-out->ack; the legs chain (late data -> late
+ * announce -> late transit) so the SUM is the trail budget. Both samples
+ * are corrected for the ack-cadence quantization (half the reporting
+ * interval). The denominator stays a MEAN: the per-origin turn cadence -
+ * the numerator is already the tail, max there would double-count. Fallback
+ * to the probe RTT while no DATA has flowed. g_grant (argv[4]) overrides. */
 static uint32_t grant_for(const Member* m, uint32_t turn_ms)
 {
     if (g_grant) return g_grant;
     if (!m->have_rtt || !turn_ms) return 2;
-    uint32_t need = m->rtt_ewma + m->jitter;
+    uint32_t eff = m->ul_win_max + m->dl_win_max;
+    uint32_t probe = m->rtt_ewma + m->jitter;
+    uint32_t need = (eff > probe) ? eff : probe;
     uint32_t g = 1 + (need + turn_ms - 1) / turn_ms;
     if (g < 2) g = 2;
     if (g > SR_GRANT_MAX) g = SR_GRANT_MAX;
@@ -522,6 +624,39 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         }
     }
 
+    /* S3.2: DPID re-seat - a client re-HELLOing with a DPID that matches a
+     * seated member re-claims that seat in place (a crashed/restarted
+     * client, or a relay uplink change): the stale seat is replaced instead
+     * of leaking a slot and a zombie member that later times out. The
+     * creator role is preserved across the re-seat. */
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* om = &r->members[i];
+        if (om->used && om->dpid == self_dpid) {
+            int was_creator = (r->creator_token == om->token);
+            memset(om, 0, sizeof *om);
+            om->used = 1;
+            om->slot = (uint8_t)i;
+            om->token = rand32();
+            om->dpid = self_dpid;
+            om->addr = *from;
+            om->last_seen = om->last_heartbeat = om->last_probe = now_ms();
+            om->rx_next = 1;
+            om->grant = grant_for(om, r->turn_ms);
+            if (was_creator) r->creator_token = om->token;
+            uint8_t pl[16];
+            uint32_t t = om->token;
+            uint32_t wexp = om->rx_next;
+            memcpy(pl + 0, &t, 4);
+            memcpy(pl + 4, &om->grant, 4);
+            memcpy(pl + 8, &om->rtt, 4);
+            memcpy(pl + 12, &wexp, 4);
+            send_to(r, om, SR_T_WELCOME, i, pl, 16);
+            logf_ts("slot %u re-seated (DPID %08X re-claim) [room %s]",
+                    i, self_dpid, room_id(r));
+            return;
+        }
+    }
+
     uint8_t slot = free_slot(r);
     if (!slot) {
         logf_ts("HELLO from %s:%u refused: room %s full",
@@ -561,7 +696,9 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
 
 /* S2: re-stream the retained fan-out datagrams [from, to] to the member,
  * byte-identical from its replay ring. Ring slots whose seq moved on (wrap
- * / late request) miss cleanly and are skipped. Returns the count sent. */
+ * / late request) miss cleanly and are skipped. Returns the count sent.
+ * S3.2: each datagram goes out twice (same redundancy as fresh fan-out) -
+ * the re-stream itself must survive the lossy leg. */
 static int dl_restream(Member* m, uint32_t from, uint32_t to)
 {
     if (from == 0 || to < from) return 0;
@@ -570,6 +707,7 @@ static int dl_restream(Member* m, uint32_t from, uint32_t to)
     for (uint32_t s = from; s <= to; ++s) {
         struct DlRing* e = &m->dl_ring[s & 127];
         if (e->seq == s && e->len) {
+            send_raw(&m->addr, e->dg, e->len);
             send_raw(&m->addr, e->dg, e->len);
             ++n;
         }
@@ -636,22 +774,22 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         }
         if (seq > m->rx_high) m->rx_high = seq;
 
-        /* turn-period estimate: EWMA of relayed-DATA gaps. Gaps below
-         * SR_GRANT_DROP_MS are intra-batch (several frames per tick), not
-         * turns - ignore them so batching cannot collapse the estimate.
-         * last_data also drives the in-game relocation guard, so it always
-         * updates. */
+        /* S3.2 grant cadence: the turn period is measured PER ORIGIN - this
+         * origin's own frame-to-frame gaps are its turn cadence, robust to
+         * N-client interleaving (a room-level gap EWMA measures the combined
+         * frame cadence, ~tau/N, and halves the ms->turns conversion) and to
+         * the proactive duplicates (intra-pair gaps fall under the 80 ms
+         * filter). Room.last_data stays for the relocation guard. */
         uint64_t nowD = now_ms();
-        if (r->last_data) {
-            uint64_t gap = nowD - r->last_data;
+        if (m->last_data_when) {
+            uint64_t gap = nowD - m->last_data_when;
             if (gap >= SR_GRANT_DROP_MS && gap <= 5000u) {
                 uint32_t sample = gap > 2000u ? 2000u : (uint32_t)gap;
-                /* 1/8 EWMA: the estimate must not chase burst noise - the
-                 * first session's 1/4 rate made turn_ms swing 145..414 ms
-                 * and the grant flap 3<->4 every heartbeat */
+                /* 1/8 EWMA: the estimate must not chase burst noise */
                 r->turn_ms = (r->turn_ms * 7u + sample) / 8u;
             }
         }
+        m->last_data_when = nowD;
         r->last_data = nowD;
         if (g_verbose >= 2)
             logf_ts("DATA slot %u seq %u -> room %s (len %u, t %c(0x%02X))",
@@ -674,9 +812,40 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         if (len >= 4) {
             uint32_t ack;
             memcpy(&ack, payload, 4);
-            if (ack > m->dl_ack) m->dl_ack = ack;
+            if (ack > m->dl_ack) {
+                /* S3.2 grant window: delivery delay of the worst
+                 * newly-acked frame (the recovered hole - the OLDEST of the
+                 * range), corrected for the ack-cadence quantization (the
+                 * ack rides the 150 ms keepalive; the FULL interval is
+                 * reporting lag - a MAX statistic sits at the ceiling), into
+                 * the member's window max */
+                uint32_t old = m->dl_ack;
+                struct DlRing* e = &m->dl_ring[(old + 1) & 127];
+                if (e->seq == old + 1 && e->when) {
+                    uint64_t nowA = now_ms();
+                    uint32_t sample = (uint32_t)(nowA > e->when ? nowA - e->when : 0);
+                    sample = (sample > SR_KA_QUANT_MS) ? sample - SR_KA_QUANT_MS : 0;
+                    if (sample > m->dl_cur_max) m->dl_cur_max = sample;
+                }
+                m->dl_ack = ack;
+            }
+            /* S3.2: the stall-timer arm - maintained on EVERY keepalive, not
+             * only on ack advances: the tail-loss case (a fan-out dropped
+             * with nothing behind it) never produces an ack advance, and
+             * arming only on advances made the stall timer blind to exactly
+             * the case it exists for (the post-drain fan-out failure) */
             if (m->dl_ack >= m->dl_seq) m->dl_unack_since = 0;
             else if (!m->dl_unack_since) m->dl_unack_since = now_ms();
+            if (len >= 8) {
+                /* S3.2: the shim's EFFECTIVE uplink RTT window max (first
+                 * divert -> server-acked, including retransmission waits,
+                 * quantization-corrected) - the probe RTT is a 2->3
+                 * measurement that never sees the 1->2 loss segment (the
+                 * stage-2 finding: grant=2 through a 25% loss session) */
+                uint32_t ulrtt;
+                memcpy(&ulrtt, payload + 4, 4);
+                if (ulrtt <= 60000u) m->ul_win_max = ulrtt;
+            }
         }
         return;
     }
@@ -735,7 +904,7 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
     case SR_T_BYE: {
         Room* r = NULL;
         Member* m = member_by_token(token, &r);
-        if (m) drop_member(r, m, "BYE");
+        if (m) drop_member(r, m, "BYE", 1);
         return;
     }
 
@@ -833,7 +1002,7 @@ static void tick(void)
             Member* m = &r->members[i];
             if (!m->used) continue;
             room_members++;
-            if (now - m->last_seen > SR_KEEPALIVE_TIMEOUT_MS) { drop_member(r, m, "timeout"); continue; }
+            if (now - m->last_seen > SR_KEEPALIVE_TIMEOUT_MS) { drop_member(r, m, "timeout", 0); continue; }
             /* S1: a still-open uplink gap re-fires even when no further
              * out-of-order DATA arrives (the NACK datagram itself may have
              * been lost); nack_range applies the rate limit */
@@ -854,28 +1023,6 @@ static void tick(void)
             }
             if (now - m->last_heartbeat >= SR_HEARTBEAT_MS) {
                 m->last_heartbeat = now;
-                /* anti-flap: a new depth is adopted only after two
-                 * consecutive heartbeats compute it, and even then it moves
-                 * at most one step per heartbeat (the first session showed
-                 * 79 grant changes / 3<->4 flapping from a noisy turn
-                 * estimate - the envelope must not oscillate) */
-                uint32_t c = grant_for(m, r->turn_ms);
-                if (c == m->grant) {
-                    m->grant_cand_n = 0;
-                } else if (c == m->grant_cand &&
-                           ++m->grant_cand_n >= 2) {
-                    uint32_t gr = m->grant;
-                    if (c > gr) gr = gr + 1 < c ? gr + 1 : c;
-                    else gr = gr - 1 > c ? gr - 1 : c;
-                    logf_ts("grant slot %u -> %u (rtt ewma %u ms, jitter %u ms, "
-                            "turn ~%u ms)",
-                            m->slot, gr, m->rtt_ewma, m->jitter, r->turn_ms);
-                    m->grant = gr;
-                    m->grant_cand_n = 0;
-                } else {
-                    m->grant_cand = c;
-                    m->grant_cand_n = 1;
-                }
                 uint32_t gr = m->grant ? m->grant : 2;
                 uint32_t ack = m->rx_next - 1;  /* S1: cumulative received-through */
                 uint8_t pl[12];
@@ -886,6 +1033,48 @@ static void tick(void)
                 if (g_verbose >= 2)
                     logf_ts("HEARTBEAT slot %u (rtt %u, grant %u, ack %u)",
                             m->slot, m->rtt, gr, ack);
+            }
+            /* S3.2 grant evaluation on its own 1 s window (docs §9): the
+             * heartbeat still rides every 250 ms; the DECISION is what is
+             * slow - a 250 ms evaluation churned the grant on a clean lane
+             * (the sweep's baseline measured 2..5) */
+            if (now - m->last_grant_eval >= SR_GRANT_EVAL_MS) {
+                m->last_grant_eval = now;
+                /* rotate the downlink window: this second's worst sample
+                 * joins the buckets and the window max is recomputed - a
+                 * spike holds the grant for SR_GRANT_WIN_S, then ages out */
+                for (int bi = SR_GRANT_WIN_S - 1; bi > 0; --bi)
+                    m->dl_buck[bi] = m->dl_buck[bi - 1];
+                m->dl_buck[0] = m->dl_cur_max;
+                m->dl_cur_max = 0;
+                m->dl_win_max = 0;
+                for (unsigned bi = 0; bi < SR_GRANT_WIN_S; ++bi)
+                    if (m->dl_buck[bi] > m->dl_win_max) m->dl_win_max = m->dl_buck[bi];
+                /* S3.2 hysteresis adoption: the band evaluator returns g, g+1
+                 * or g-1; the target accumulates across evaluations - the
+                 * DEEPEN direction adopts after 2 (the window max is
+                 * sustained by construction), the RELEASE direction after
+                 * SR_GRANT_RELEASE_N (the damper: a brief quiet gap inside a
+                 * lossy episode must not shallow the grant right before the
+                 * next burst). Movement is inherently +-1 step per
+                 * evaluation - the band evaluator cannot skip levels. */
+                uint32_t c = grant_eval(m, r->turn_ms);
+                if (c == m->grant) {
+                    m->grant_cand_n = 0;
+                } else {
+                    uint32_t need_n = (c > m->grant) ? 2u : SR_GRANT_RELEASE_N;
+                    if (c == m->grant_cand && ++m->grant_cand_n >= need_n) {
+                        logf_ts("grant slot %u -> %u (probe rtt %u ms, ul win %u ms, "
+                                "dl win %u ms, turn ~%u ms)",
+                                m->slot, c, m->rtt_ewma, m->ul_win_max,
+                                m->dl_win_max, r->turn_ms);
+                        m->grant = c;
+                        m->grant_cand_n = 0;
+                    } else if (c != m->grant_cand) {
+                        m->grant_cand = c;
+                        m->grant_cand_n = 1;
+                    }
+                }
             }
             if (now - m->last_probe >= SR_PROBE_MS) {
                 m->last_probe = now;
