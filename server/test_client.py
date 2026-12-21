@@ -163,14 +163,18 @@ def main():
         except socket.timeout:
             break
     socks[1].settimeout(0.5)
-    try:
-        while True:
+    # bounded drain (deadline, not timeout-exit): the server heartbeats every
+    # 500 ms since S3.1, so a recvfrom timeout can STARVE forever - an
+    # unbounded while-True loop here never terminated (the basic-suite hang)
+    drain_deadline = time.time() + 1.0
+    while time.time() < drain_deadline:
+        try:
             d, _ = socks[1].recvfrom(2048)
             _, t, aux, pl, _seq = parse(d)
             if t == T_DATA and aux == slots[1]:
                 saw_own = True
-    except socket.timeout:
-        pass
+        except socket.timeout:
+            break
     check("origin does not receive own DATA", saw_other and not saw_own)
 
     # PROBE -> PONG; then expect HEARTBEAT with rtt set; v2 HEARTBEATs also

@@ -576,10 +576,12 @@ def form_room(ip, port, key, dpids, expected=None, follow=True, timeout=6.0):
     return clients, ok
 
 
-def fanout_round(clients, payloads=None, timeout=3.0):
+def fanout_round(clients, payloads=None, timeout=6.0):
     """Every client sends one DATA frame; every client must receive exactly
     one frame per other origin with the matching payload. Returns
-    (ok, problems)."""
+    (ok, problems). The window must cover the recovery envelope, not just
+    wire latency: a burst drop takes a datagram AND its dup-send twin, and
+    the stall/NACK re-stream lands ~0.4-1 s later."""
     payloads = payloads or [bytes([0x3E, i & 0xFF, 0, 0]) + bytes(30)
                             for i in range(len(clients))]
     marks = []
@@ -851,14 +853,16 @@ def suite_ingame(ip, port, seconds=8):
 
     # mid-game graceful quit: one client BYEs; the others keep exchanging.
     # The quit-window marks are taken AFTER a settle (in-flight dup copies
-    # of pre-quit frames legitimately land for ~0.5 s after the BYE)
+    # and stall-re-streamed pre-quit frames legitimately land for a while
+    # after the BYE - the S1/S2 recovery envelope: 400 ms stall detection +
+    # re-stream transit; the shim-side analogue is 10 s abandonment)
     quitter = clients[1]
     quitter_bye_id = quitter.member_id
     quitter.bye()
-    time.sleep(0.6)
+    time.sleep(2.0)
     marks = [len(c.data) for c in clients]
     rest = [c for c in clients if c is not quitter]
-    ok_f, probs = fanout_round(rest, timeout=3.0)
+    ok_f, probs = fanout_round(rest, timeout=6.0)
     check("remaining 3 clients exchange after mid-game quit", ok_f,
           "; ".join(probs[:2]))
 
