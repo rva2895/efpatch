@@ -302,14 +302,31 @@ static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + 
 // the DP peer-pull until S3 retires it.
 // ---------------------------------------------------------------------------
 #define SR_RING_SIZE 128                // power of two (seq & mask indexing)
-#define SR_TX_STALL_MS 800              // unacked this long => sender re-sends (S3 finding:
+#define SR_TX_STALL_MS 400              // unacked this long => sender re-sends (S3 finding:
                                         // 2 s turned every tail hole into a field stall;
-                                        // healthy acks arrive <= ~550 ms at the 500 ms
-                                        // heartbeat cadence, so 800 never false-fires)
-#define SR_TX_RESEND_MS 500             // min spacing between stall re-send passes
+                                        // healthy acks arrive <= ~300 ms at the 250 ms
+                                        // heartbeat cadence, so 400 never false-fires)
+#define SR_TX_RESEND_MS 200             // min spacing between stall re-send passes
 static CRITICAL_SECTION g_sr_ringLock;
 static struct { uint32_t seq; std::string dg; DWORD when; } g_sr_ring[SR_RING_SIZE];
 static uint32_t g_sr_seq = 0;           // last stamped uplink seq (ringLock)
+// S3.2: the EFFECTIVE uplink RTT window (docs §9) - the WORST divert ->
+// server-acked span over a sliding SR_UL_WIN_S-second window, quantization-
+// corrected (the heartbeat ack cadence adds 0..250 ms of pure reporting lag
+// to every sample; half of it is subtracted per sample). This is the 1->3
+// span (first send -> delivered/acked) the server's probe RTT can never
+// see - the grant window sizes from it, reported on the keepalive. Only the
+// sender knows the first-send time, hence measured here.
+#define SR_UL_WIN_S 8                   // window seconds (mirrors efserver)
+#define SR_HB_QUANT_MS 250              // heartbeat cadence: the ack rides it - subtract
+                                        // the FULL interval per sample (a MAX statistic
+                                        // sits at the quantization ceiling; see
+                                        // efserver SR_KA_QUANT_MS)
+static uint32_t g_sr_ulCur = 0;         // worst sample since the last rotation
+static uint32_t g_sr_ulBuck[SR_UL_WIN_S];  // per-second worst samples
+static uint32_t g_sr_ulWin = 0;         // window max (reported)
+static uint64_t g_sr_ulRot = 0;         // ms of the last window rotation
+static uint32_t g_sr_ulAcked = 0;       // last server-acked uplink seq (sampling edge)
 static DWORD g_sr_lastNackLog = 0;      // socket thread only (throttled log)
 static DWORD g_sr_lastStallLog = 0;     // socket thread only (throttled log)
 static DWORD g_sr_lastTxStall = 0;      // socket thread only (stall pass spacing)
@@ -779,20 +796,29 @@ static void sr_pump_post(TCommunications_Handler* h)
     // Periodic accumulated delivery report (docs §8.1): how many frames this
     // client acted on per transport - detailed line -> log, one-liner (<=40
     // chars) -> chat. Fires every 30 s while lockstep frames still arrive.
+    // S3.2: the report carries the measured RTT (server probe value) and the
+    // assigned turn offset (the grant - how deep this client's announces
+    // pre-stamp), plus the EFFECTIVE uplink RTT (first divert -> server-acked,
+    // including retransmission waits - the span the probe RTT cannot see).
     if (g_cnt_any) {
         DWORD nowC = timeGetTime();
         if (nowC - g_cnt_any < 30000 && nowC - g_cnt_rpt >= 30000) {
             unsigned el = g_cnt_rpt ? (nowC - g_cnt_rpt) / 1000 : 30;
             log("serverrelay: frames acted relay=%u dp=%u replayed=%u | "
                 "relay hold/dup=%u/%u dp hold/dup=%u/%u aux=%u other=%u | "
-                "last %us: relay+=%u dp+=%u rp+=%u",
+                "last %us: relay+=%u dp+=%u rp+=%u | rtt=%u grant=%u ulwin=%u",
                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
                 g_cnt_relay_hold, g_cnt_relay_dup,
                 g_cnt_dp_hold, g_cnt_dp_dup, g_cnt_aux, g_cnt_other, el,
                 g_cnt_relay_exec - s_prev_rel, g_cnt_dp_exec - s_prev_dp,
-                g_cnt_replay - s_prev_rp);
-            chat("srv: relay=%u dp=%u rp=%u",
-                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay);
+                g_cnt_replay - s_prev_rp,
+                (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
+                (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0),
+                g_sr_ulWin);
+            chat("srv: relay=%u dp=%u rp=%u rtt=%u g=%u",
+                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
+                 (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
+                 (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0));
             s_prev_rel = g_cnt_relay_exec;
             s_prev_dp = g_cnt_dp_exec;
             s_prev_rp = g_cnt_replay;
@@ -894,6 +920,30 @@ static HANDLE sr_create_thread(unsigned(__stdcall* proc)(void*))
 }
 
 // ---------------------------------------------------------------------------
+// S3.2: every DATA datagram leaves the shim TWICE (proactive duplicate) - a
+// single lost datagram is covered by its twin at zero recovery latency, and
+// the stream-seq dedup on both ends (efserver's rx tracking, the engine's
+// GTD serial gate) absorbs the copy. The NACK/stall machinery remains the
+// backstop for the both-copies-lost case. Control frames stay single
+// (idempotent by design). Socket thread only.
+// ---------------------------------------------------------------------------
+static void sr_send_dg(const char* dg, int len, bool duplicate)
+{
+    if (sendto(g_sr_sock, dg, len, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv) < 0) {
+        ++g_sr_sendFails;
+        DWORD nowF = timeGetTime();
+        if (nowF - g_sr_lastSendFailLog >= 10000) {
+            log("serverrelay: sendto failed %d (%u datagrams dropped since last report)",
+                WSAGetLastError(), g_sr_sendFails);
+            g_sr_lastSendFailLog = nowF;
+            g_sr_sendFails = 0;
+        }
+    }
+    if (duplicate)
+        sendto(g_sr_sock, dg, len, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+}
+
+// ---------------------------------------------------------------------------
 // Watchdog: samples the socket pump's phase. If the pump stops iterating for
 // >3 s, name the phase it wedged in - this is the evidence the next session
 // needs to pinpoint the mechanism behind the §2.5 stall.
@@ -976,17 +1026,10 @@ static unsigned WINAPI sr_thread_proc(void*)
             SRVLOG("pump: flush n=%u state=%ld", (unsigned)out.size(), st);
         for (auto& dg : out) {
             if (st == 0) break;
-            if (sendto(g_sr_sock, dg.data(), (int)dg.size(), 0,
-                       (sockaddr*)&g_sr_srv, sizeof g_sr_srv) < 0) {
-                ++g_sr_sendFails;
-                DWORD nowF = timeGetTime();
-                if (nowF - g_sr_lastSendFailLog >= 10000) {
-                    log("serverrelay: sendto failed %d (%u datagrams dropped since last report)",
-                        WSAGetLastError(), g_sr_sendFails);
-                    g_sr_lastSendFailLog = nowF;
-                    g_sr_sendFails = 0;
-                }
-            }
+            // S3.2: DATA datagrams go out with a twin (see sr_send_dg);
+            // control frames stay single
+            bool isData = (dg.size() >= SR_HEADER_LEN && (uint8_t)dg[8] == SR_T_DATA);
+            sr_send_dg(dg.data(), (int)dg.size(), isData);
         }
         InterlockedIncrement(&g_sr_flushSerial);   // game-thread stall detector
 
@@ -1014,19 +1057,35 @@ static unsigned WINAPI sr_thread_proc(void*)
             uint32_t n = sr_build(d, sizeof d, 0, (uint8_t)type, 0, 0, pl, sizeof pl);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
-        if (st != 0 && now - lastKeepalive >= 300) {
+        if (st != 0 && now - lastKeepalive >= 150) {
             lastKeepalive = now;
-            // S2: payload +4 B = received-through downlink seq - efserver's
-            // stall timer re-streams fan-out datagrams this ack lags (the
-            // downlink tail-loss mirror of the uplink stall re-send). 300 ms
-            // cadence: the ack lag must be detectable well inside the 800 ms
-            // stall threshold (S3 finding: a 1 Hz ack made every downlink
-            // tail hole a ~2-3 s field stall).
-            uint32_t dlack = g_sr_dlNext - 1;
-            uint8_t d[SR_HEADER_LEN + 4];
+            // S3.2: rotate the effective-RTT window every second (the worst
+            // sample of the past second joins the buckets; a spike holds the
+            // window deep for SR_UL_WIN_S, then ages out), and report
+            // payload = {received-through downlink seq, uplink window max} -
+            // efserver's stall timer re-streams fan-out datagrams the ack
+            // lags, and its grant window sizes from the reported worst
+            // effective RTT (the 1->3 span: first send -> delivered/acked,
+            // including retransmission waits - the probe RTT is a 2->3
+            // measurement that never sees loss).
+            if (now - g_sr_ulRot >= 1000) {
+                // all ul-window state is socket-thread-only - no lock
+                for (int i = SR_UL_WIN_S - 1; i > 0; --i)
+                    g_sr_ulBuck[i] = g_sr_ulBuck[i - 1];
+                g_sr_ulBuck[0] = g_sr_ulCur;
+                g_sr_ulCur = 0;
+                g_sr_ulWin = 0;
+                for (int i = 0; i < SR_UL_WIN_S; ++i)
+                    if (g_sr_ulBuck[i] > g_sr_ulWin) g_sr_ulWin = g_sr_ulBuck[i];
+                g_sr_ulRot = now;
+            }
+            uint32_t pl[2];
+            pl[0] = g_sr_dlNext - 1;
+            pl[1] = g_sr_ulWin;
+            uint8_t d[SR_HEADER_LEN + sizeof pl];
             uint32_t n = sr_build(d, sizeof d,
                                   (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
-                                  SR_T_KEEPALIVE, 0, 0, (uint8_t*)&dlack, 4);
+                                  SR_T_KEEPALIVE, 0, 0, (uint8_t*)pl, sizeof pl);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
 
@@ -1064,8 +1123,7 @@ static unsigned WINAPI sr_thread_proc(void*)
                 int n = 0;
                 for (int i = 0; i < SR_RING_SIZE; ++i) {
                     if (!g_sr_ring[i].seq || g_sr_ring[i].dg.empty()) continue;
-                    sendto(g_sr_sock, g_sr_ring[i].dg.data(), (int)g_sr_ring[i].dg.size(), 0,
-                           (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+                    sr_send_dg(g_sr_ring[i].dg.data(), (int)g_sr_ring[i].dg.size(), true);
                     ++n;
                 }
                 SRVLOG("pump: uplink stall re-send n=%u", n);
@@ -1081,15 +1139,18 @@ static unsigned WINAPI sr_thread_proc(void*)
         // --- S2 downlink: keep NACKing an open hole; abandon after 2 s ---
         if (st == 2 && g_sr_dlOoo) {
             sr_dl_nack(g_sr_dlNext, g_sr_dlHigh - 1);      // rate-limited internally
-            if (g_sr_dlGapSince && now - g_sr_dlGapSince > 2000) {
-                // the server's replay ring no longer holds the hole (ring
-                // wrap / re-streams also lost): accept the loss - the DP
-                // peer-pull still covers those frames until S3 - and resume
-                // at the oldest out-of-order frame already held
+            if (g_sr_dlGapSince && now - g_sr_dlGapSince > 10000) {
+                // S3.2: the abandonment window matches the 8 s grant window -
+                // at extreme loss a hole legitimately takes seconds to fill
+                // (each re-stream attempt dies with p); abandoning earlier
+                // would sacrifice frames permanently (S3: no store, no
+                // peer-pull). Resume at the oldest out-of-order frame
+                // already held; the lost frames still fall to the DP
+                // peer-pull until S3 retires it.
                 uint32_t shift = 0;
                 uint64_t bits = g_sr_dlOoo;
                 while (!(bits & 1ull)) { bits >>= 1; ++shift; }
-                log("serverrelay: downlink gap %u..%u unrecoverable after 2 s - resuming at seq %u",
+                log("serverrelay: downlink gap %u..%u unrecoverable after 10 s - resuming at seq %u",
                     g_sr_dlNext, g_sr_dlNext + shift - 1, g_sr_dlNext + shift);
                 g_sr_dlOoo >>= shift;
                 g_sr_dlNext += shift;
@@ -1243,14 +1304,26 @@ static unsigned WINAPI sr_thread_proc(void*)
                     log("serverrelay: grant %u -> %u (server-scheduled pipeline depth)",
                         prev, hgrant);
             }
-            // v2: payload +4 B cumulative received-through seq - trim the
-            // send ring of everything the server already holds (offsets
-            // 0/4 unchanged for existing readers)
+            // v2: payload +4 B cumulative received-through seq - measure the
+            // EFFECTIVE uplink RTT of the worst newly-acked frame (the
+            // recovered hole), quantization-corrected, into the window; then
+            // trim the send ring of everything covered
             uint32_t hack = 0;
             if (plen >= 12) {
                 memcpy(&hack, payload + 8, 4);
                 if (hack) {
+                    DWORD nowA = timeGetTime();
                     EnterCriticalSection(&g_sr_ringLock);
+                    {
+                        uint32_t prev = g_sr_ulAcked;
+                        auto& e = g_sr_ring[hack & (SR_RING_SIZE - 1)];
+                        if (hack > prev && e.seq == hack && e.when && nowA >= e.when) {
+                            uint32_t sample = nowA - e.when;
+                            sample = (sample > SR_HB_QUANT_MS) ? sample - SR_HB_QUANT_MS : 0;
+                            if (sample > g_sr_ulCur) g_sr_ulCur = sample;
+                        }
+                        g_sr_ulAcked = hack;
+                    }
                     for (int i = 0; i < SR_RING_SIZE; ++i) {
                         if (g_sr_ring[i].seq && g_sr_ring[i].seq <= hack) {
                             g_sr_ring[i].seq = 0;
@@ -1260,7 +1333,8 @@ static unsigned WINAPI sr_thread_proc(void*)
                     LeaveCriticalSection(&g_sr_ringLock);
                 }
             }
-            SRVLOG("pump: HEARTBEAT rtt=%u grant=%u ack=%u", hrtt, hgrant, hack);
+            SRVLOG("pump: HEARTBEAT rtt=%u grant=%u ack=%u ulwin=%u",
+                   hrtt, hgrant, hack, g_sr_ulWin);
             break;
         }
         case SR_T_NACK: {
@@ -1281,8 +1355,7 @@ static unsigned WINAPI sr_thread_proc(void*)
                 for (uint32_t s = nfrom; s <= hi; ++s) {
                     auto& e = g_sr_ring[s & (SR_RING_SIZE - 1)];
                     if (e.seq == s && !e.dg.empty()) {
-                        sendto(g_sr_sock, e.dg.data(), (int)e.dg.size(), 0,
-                               (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+                        sr_send_dg(e.dg.data(), (int)e.dg.size(), true);
                         ++resent;
                     }
                 }
