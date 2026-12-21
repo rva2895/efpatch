@@ -348,6 +348,11 @@ static uint64_t g_sr_dlOoo = 0;         // received-beyond-contiguous bitmap
 static DWORD g_sr_dlGapSince = 0;       // ms the oldest hole opened (0 = none)
 static DWORD g_sr_dlLastNack = 0;       // ms of the last downlink NACK sent
 static DWORD g_sr_dlLastNackLog = 0;    // socket thread only (throttled log)
+static uint32_t g_sr_trRack = 0;        // v3: highest reverse rack decoded from
+                                        // the server's downlink trailers (the
+                                        // server's view of OUR uplink)
+static uint32_t g_sr_trHmask = 0;       // v3: last decoded hmask (acted-on marker)
+static DWORD g_sr_trLastLog = 0;        // v3: throttled trailer re-send log
 
 // Socket-pump liveness (docs/server-relay-design.md §2.5). The 03:19 and
 // 02:48 sessions both lost the relay mid-match with the out-queue climbing
@@ -418,14 +423,22 @@ static bool sr_try_divert(const void* buf, uint32_t len)
 
     // S1: stamp the hole-free uplink seq and retain the datagram in the send
     // ring until the server's cumulative ACK covers it (NACK re-sends read
-    // the ring from the pump thread - hence the same lock)
+    // the ring from the pump thread - hence the same lock).
+    // v3: the datagram carries the reverse-state trailer - OUR DOWNLINK view
+    // (rack = contiguous received-through, hmask = received-above-frontier
+    // bits) - so efserver re-streams confirmed downlink holes at frame
+    // cadence. Ring replays embed send-time trailers; efserver takes
+    // max(rack). The dl state is pump-thread-owned; this game-thread read is
+    // a benign race (aligned u32/u64, worst case a slightly stale trailer).
     std::string dg;
     uint32_t seq;
     EnterCriticalSection(&g_sr_ringLock);
     seq = ++g_sr_seq;
-    dg.resize((size_t)SR_HEADER_LEN + len);
-    sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token, SR_T_DATA, slot, seq,
-             (const uint8_t*)buf, (uint16_t)len);
+    dg.resize((size_t)SR_HEADER_LEN + len + SR_TRAILER_LEN);
+    uint32_t tlen = sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token,
+                             SR_T_DATA, slot, seq, (const uint8_t*)buf, (uint16_t)len);
+    sr_trailer_write((uint8_t*)&dg[tlen], (uint32_t)dg.size() - tlen,
+                     g_sr_dlNext - 1, (uint32_t)g_sr_dlOoo);
     {
         auto& e = g_sr_ring[seq & (SR_RING_SIZE - 1)];
         e.seq = seq;
@@ -938,14 +951,14 @@ static HANDLE sr_create_thread(unsigned(__stdcall* proc)(void*))
 }
 
 // ---------------------------------------------------------------------------
-// S3.2: every DATA datagram leaves the shim TWICE (proactive duplicate) - a
-// single lost datagram is covered by its twin at zero recovery latency, and
-// the stream-seq dedup on both ends (efserver's rx tracking, the engine's
-// GTD serial gate) absorbs the copy. The NACK/stall machinery remains the
-// backstop for the both-copies-lost case. Control frames stay single
-// (idempotent by design). Socket thread only.
+// v3: every datagram leaves the shim ONCE. Upstream hole coverage moved into
+// the reverse-state trailer (rack/hmask appended to each DATA datagram, both
+// directions): a lost uplink datagram is detected by the server's next
+// downlink trailer and re-sent from the send ring here; a lost downlink
+// datagram is detected by efserver from our uplink trailer. The NACK/stall
+// machinery remains the backstop. Socket thread only.
 // ---------------------------------------------------------------------------
-static void sr_send_dg(const char* dg, int len, bool duplicate)
+static void sr_send_dg(const char* dg, int len)
 {
     if (sendto(g_sr_sock, dg, len, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv) < 0) {
         ++g_sr_sendFails;
@@ -957,8 +970,6 @@ static void sr_send_dg(const char* dg, int len, bool duplicate)
             g_sr_sendFails = 0;
         }
     }
-    if (duplicate)
-        sendto(g_sr_sock, dg, len, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,10 +1055,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             SRVLOG("pump: flush n=%u state=%ld", (unsigned)out.size(), st);
         for (auto& dg : out) {
             if (st == 0) break;
-            // S3.2: DATA datagrams go out with a twin (see sr_send_dg);
-            // control frames stay single
-            bool isData = (dg.size() >= SR_HEADER_LEN && (uint8_t)dg[8] == SR_T_DATA);
-            sr_send_dg(dg.data(), (int)dg.size(), isData);
+            sr_send_dg(dg.data(), (int)dg.size());
         }
         InterlockedIncrement(&g_sr_flushSerial);   // game-thread stall detector
 
@@ -1141,7 +1149,7 @@ static unsigned WINAPI sr_thread_proc(void*)
                 int n = 0;
                 for (int i = 0; i < SR_RING_SIZE; ++i) {
                     if (!g_sr_ring[i].seq || g_sr_ring[i].dg.empty()) continue;
-                    sr_send_dg(g_sr_ring[i].dg.data(), (int)g_sr_ring[i].dg.size(), true);
+                    sr_send_dg(g_sr_ring[i].dg.data(), (int)g_sr_ring[i].dg.size());
                     ++n;
                 }
                 SRVLOG("pump: uplink stall re-send n=%u", n);
@@ -1296,6 +1304,12 @@ static unsigned WINAPI sr_thread_proc(void*)
                 g_sr_dlHigh = 0;
                 g_sr_dlOoo = 0;
                 g_sr_dlGapSince = 0;
+                // v3: fresh reverse-state decode window too - the seat's
+                // uplink/downlink counters restart, so old trailers would
+                // be stale noise (on a re-ack the seat persists and so does
+                // the trailer continuity)
+                g_sr_trRack = 0;
+                g_sr_trHmask = 0;
             }
             bool first = !was_active;
             InterlockedExchange(&g_sr_state, 2);
@@ -1373,7 +1387,7 @@ static unsigned WINAPI sr_thread_proc(void*)
                 for (uint32_t s = nfrom; s <= hi; ++s) {
                     auto& e = g_sr_ring[s & (SR_RING_SIZE - 1)];
                     if (e.seq == s && !e.dg.empty()) {
-                        sr_send_dg(e.dg.data(), (int)e.dg.size(), true);
+                        sr_send_dg(e.dg.data(), (int)e.dg.size());
                         ++resent;
                     }
                 }
@@ -1438,6 +1452,56 @@ static unsigned WINAPI sr_thread_proc(void*)
                     if (!g_sr_dlOoo) g_sr_dlGapSince = 0;   // gap filled
                 }
                 if (seq > g_sr_dlHigh) g_sr_dlHigh = seq;
+            }
+
+            // v3 reverse-state trailer (docs §9 S3.2): the server's UPLINK
+            // view of THIS member rides every downlink DATA datagram.
+            // Confirmed holes = uplink seqs in (rack, g_sr_seq] the server
+            // has NOT received - re-send them from the send ring at frame
+            // cadence (one attempt per trailer change; the next trailer
+            // still showing the hole re-arms an attempt). Stale trailers in
+            // re-sent copies are ignored by the monotonic rack guard.
+            {
+                uint32_t tr_rack = 0, tr_hmask = 0;
+                if (sr_trailer_read((const uint8_t*)rbuf, (uint32_t)r,
+                                    SR_HEADER_LEN, plen, &tr_rack, &tr_hmask)
+                    && tr_rack <= g_sr_seq
+                    && (tr_rack > g_sr_trRack || tr_hmask != g_sr_trHmask)) {
+                    if (tr_rack + 1 <= g_sr_seq) {
+                        uint32_t from = tr_rack + 1, to = g_sr_seq, sent = 0;
+                        if (to - from + 1 > 32) to = from + 31;   /* mask depth */
+                        /* RTT-aware age gate: a send younger than the
+                         * measured round trip is IN FLIGHT, not lost - re-
+                         * sending it would triple uplink traffic under pure
+                         * delay. True losses re-send once their age exceeds
+                         * the gate (each later trailer re-arms). */
+                        uint32_t min_age = (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0) + 50u;
+                        DWORD nowT = timeGetTime();
+                        EnterCriticalSection(&g_sr_ringLock);
+                        for (uint32_t s = from; s <= to; ++s) {
+                            if ((tr_hmask >> (s - from)) & 1u) continue;  // received
+                            auto& e = g_sr_ring[s & (SR_RING_SIZE - 1)];
+                            if (e.seq == s && !e.dg.empty()
+                                && (!e.when || nowT - e.when >= min_age)) {
+                                sr_send_dg(e.dg.data(), (int)e.dg.size());
+                                ++sent;
+                            }
+                        }
+                        LeaveCriticalSection(&g_sr_ringLock);
+                        if (sent) {
+                            SRVLOG("pump: trailer rack=%u -> %u uplink re-sent",
+                                   tr_rack, sent);
+                            DWORD nowT = timeGetTime();
+                            if (nowT - g_sr_trLastLog >= 1000) {
+                                g_sr_trLastLog = nowT;
+                                log("serverrelay: uplink trailer rack=%u -> %u re-sent from send ring",
+                                    tr_rack, sent);
+                            }
+                        }
+                    }
+                    g_sr_trRack = tr_rack;
+                    g_sr_trHmask = tr_hmask;
+                }
             }
             std::string frame;
             frame.reserve(1 + plen);

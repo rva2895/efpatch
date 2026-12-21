@@ -26,6 +26,30 @@
  * both sides agree at WELCOME time in every reconnect path). New
  * SR_T_NACK{from_seq,to_seq} (S->C re-send request).
  *
+ * v3 (S3.2, reverse-state trailer - docs §9 S3.2): every SR_T_DATA datagram
+ * gains an 8 B trailer APPENDED after the payload:
+ *   [u32 rack][u32 hmask]
+ *   rack  : the sender's contiguous received-through seq on the REVERSE
+ *           stream (shim->server datagrams carry the shim's DOWNLINK view;
+ *           efserver->client datagrams carry the server's UPLINK view for
+ *           that member). 0 = nothing received yet.
+ *   hmask : bit i = reverse seq rack+1+i ALREADY RECEIVED (out-of-order
+ *           above the frontier; the low 32 of the receiver's ooo bitmap).
+ *           The datagram's own stream is unaffected. Repair duty: holes =
+ *           seqs in (rack, my_sent_seq] with bit CLEAR -> re-send/re-stream
+ *           them (once per newly-confirmed hole; each later trailer still
+ *           showing the hole re-arms one attempt - frame-cadence retry).
+ * The len field keeps counting PAYLOAD ONLY; the trailer is extra bytes
+ * after it. sr_parse tolerates trailing bytes, so a v3 DATA datagram parses
+ * under the v2 helper and v3 presence is derived from
+ * type==SR_T_DATA && dlen >= SR_HEADER_LEN+len+SR_TRAILER_LEN. Mixed
+ * fleets degrade to v2 recovery (trailer ignored), never break. DUP-SEND
+ * (S3.2's proactive duplicate) is RETIRED in v3 - the trailer detects a
+ * loss within one frame cadence instead of covering it with a twin.
+ * SR_T_NACK and the stall timers remain the backstops; HEARTBEAT/KEEPALIVE
+ * acks remain the grant-input RTT source. Replayed ring copies carry
+ * send-time (stale) trailers - receivers take max(rack) per peer.
+ *
  * Both ends are little-endian (game client is x86, server x86-64); all fields
  * are read/written byte-wise, no struct mapping over the wire.
  */
@@ -38,11 +62,12 @@
 extern "C" {
 #endif
 
-#define SR_PROTO_VERSION 2
+#define SR_PROTO_VERSION 3
 #define SR_MAGIC         0x53524742u   /* 'SRGB' */
 #define SR_MAX_SLOTS     8
 #define SR_MAX_PAYLOAD   1100          /* divert guard: see docs §9 (survey max 852) */
 #define SR_HEADER_LEN    16
+#define SR_TRAILER_LEN   8             /* v3: [u32 rack][u32 hmask] on SR_T_DATA */
 
 enum {
     SR_T_HELLO     = 1,  /* C->S  host only: create-or-join. payload: u32 roomKey, u32 selfDPID,
@@ -120,6 +145,40 @@ static inline uint16_t sr_parse(const uint8_t* d, uint32_t dlen, uint32_t* token
     *seq = (uint32_t)d[12] | ((uint32_t)d[13] << 8) | ((uint32_t)d[14] << 16) | ((uint32_t)d[15] << 24);
     *payload = d + SR_HEADER_LEN;
     return len;
+}
+
+/* v3 reverse-state trailer on SR_T_DATA. Returns the trailer length written
+ * (SR_TRAILER_LEN), or 0 if it does not fit. rack = contiguous received-
+ * through seq on the reverse stream; hmask bit i = reverse seq rack+1+i
+ * already received (docs §9 S3.2). */
+static inline uint32_t sr_trailer_write(uint8_t* out, uint32_t cap,
+                                        uint32_t rack, uint32_t hmask)
+{
+    if (cap < SR_TRAILER_LEN) return 0;
+    out[0] = (uint8_t)(rack & 0xFF);           out[1] = (uint8_t)((rack >> 8) & 0xFF);
+    out[2] = (uint8_t)((rack >> 16) & 0xFF);   out[3] = (uint8_t)((rack >> 24) & 0xFF);
+    out[4] = (uint8_t)(hmask & 0xFF);          out[5] = (uint8_t)((hmask >> 8) & 0xFF);
+    out[6] = (uint8_t)((hmask >> 16) & 0xFF);  out[7] = (uint8_t)((hmask >> 24) & 0xFF);
+    return SR_TRAILER_LEN;
+}
+
+/* Decode a v3 DATA trailer located at d (the byte after the payload).
+ * Returns 1 and fills rack/hmask when the datagram is long enough to hold
+ * one; returns 0 for a v2-length DATA datagram (no trailer present). */
+static inline int sr_trailer_read(const uint8_t* d, uint32_t dlen,
+                                  uint32_t payload_off, uint16_t len,
+                                  uint32_t* rack, uint32_t* hmask)
+{
+    if (dlen < payload_off + (uint32_t)len + SR_TRAILER_LEN) return 0;
+    *rack  = (uint32_t)d[payload_off + len] |
+             ((uint32_t)d[payload_off + len + 1] << 8) |
+             ((uint32_t)d[payload_off + len + 2] << 16) |
+             ((uint32_t)d[payload_off + len + 3] << 24);
+    *hmask = (uint32_t)d[payload_off + len + 4] |
+             ((uint32_t)d[payload_off + len + 5] << 8) |
+             ((uint32_t)d[payload_off + len + 6] << 16) |
+             ((uint32_t)d[payload_off + len + 7] << 24);
+    return 1;
 }
 
 #ifdef __cplusplus

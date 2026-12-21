@@ -142,6 +142,10 @@ typedef struct {
     uint32_t dl_seq;       /* S1/S2: downlink DATA seq stamped on fan-out (shim NACKs it) */
     uint32_t dl_ack;       /* S2: member's received-through downlink seq (keepalive) */
     uint64_t dl_unack_since; /* S2: ms dl_seq first seen beyond dl_ack (0 = none) */
+    uint32_t tr_rack;      /* v3: highest reverse-state rack decoded from this
+                            * member's uplink DATA (monotonic - stale trailers
+                            * in replayed ring copies are ignored) */
+    uint32_t tr_hmask;     /* v3: last decoded hmask (acted-on marker) */
     /* S2 downlink replay ring: fan-out datagrams retained byte-identical for
      * this member, indexed dl_seq & 127 - a shim NACK re-streams from here
      * (docs §9 S2). ~144 KB per member; stale slots are harmless (the
@@ -152,7 +156,9 @@ typedef struct {
         uint32_t seq;                                  /* 0 = empty slot */
         uint32_t len;
         uint64_t when;                                 /* fan-out ms */
-        uint8_t dg[SR_HEADER_LEN + SR_MAX_PAYLOAD];
+        /* v3: retained datagram INCLUDES the reverse-state trailer
+         * (send-time view; stale on replay - receivers take max(rack)) */
+        uint8_t dg[SR_HEADER_LEN + SR_MAX_PAYLOAD + SR_TRAILER_LEN];
     } dl_ring[128];
     /* S3.2 grant window (docs §9): the grant sizes from the WORST effective
      * delivery delay over a sliding window (SR_GRANT_WIN_S x 1 s buckets) -
@@ -291,20 +297,25 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
          * free fan-out order) and is built straight into the member's
          * replay ring slot - retained byte-identical for shim NACK
          * re-streams. The seq commits only after a successful build.
-         * S3.2: the datagram is sent TWICE (proactive duplicate) - a single
-         * lost datagram is covered by its twin at zero recovery latency;
-         * the member's stream-seq dedup absorbs the copy, and the
-         * NACK/stall machinery remains the backstop for double losses. */
+         * v3: the datagram gains the reverse-state trailer - THIS member's
+         * uplink view (rack = contiguous received-through, hmask = the
+         * received-above-frontier bits) - so the shim re-sends confirmed
+         * uplink holes from its send ring at frame cadence. DUP-SEND is
+         * retired: a single lost uplink datagram is repaired by the shim
+         * reading the hole from this trailer; a lost downlink datagram is
+         * repaired by efserver reading the hole from the shim's next
+         * uplink trailer. */
         struct DlRing* e;
         uint32_t n, seq = m->dl_seq + 1;
         e = &m->dl_ring[seq & 127];
         n = sr_build(e->dg, sizeof e->dg, m->token, type, aux, seq, payload, len);
         if (!n) return;
+        n += sr_trailer_write(e->dg + n, (uint32_t)sizeof e->dg - n,
+                              m->rx_next - 1, (uint32_t)m->rx_ooo);
         e->seq = seq;
         e->len = n;
         e->when = now_ms();
         m->dl_seq = seq;
-        send_raw(&m->addr, e->dg, n);
         send_raw(&m->addr, e->dg, n);
         return;
     }
@@ -718,8 +729,8 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
 /* S2: re-stream the retained fan-out datagrams [from, to] to the member,
  * byte-identical from its replay ring. Ring slots whose seq moved on (wrap
  * / late request) miss cleanly and are skipped. Returns the count sent.
- * S3.2: each datagram goes out twice (same redundancy as fresh fan-out) -
- * the re-stream itself must survive the lossy leg. */
+ * v3: single send (DUP-SEND retired); retained datagrams embed a send-time
+ * reverse-state trailer - the shim takes max(rack) per peer. */
 static int dl_restream(Member* m, uint32_t from, uint32_t to)
 {
     if (from == 0 || to < from) return 0;
@@ -728,7 +739,8 @@ static int dl_restream(Member* m, uint32_t from, uint32_t to)
     for (uint32_t s = from; s <= to; ++s) {
         struct DlRing* e = &m->dl_ring[s & 127];
         if (e->seq == s && e->len) {
-            send_raw(&m->addr, e->dg, e->len);
+            /* v3: single send - the retained datagram's embedded trailer
+             * is send-time (stale); the shim takes max(rack) per peer. */
             send_raw(&m->addr, e->dg, e->len);
             ++n;
         }
@@ -802,6 +814,43 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
             while (m->rx_ooo & 1ull) { m->rx_ooo >>= 1; ++m->rx_next; }
         }
         if (seq > m->rx_high) m->rx_high = seq;
+
+        /* v3 reverse-state trailer (docs §9 S3.2): the shim's DOWNLINK view
+         * rides every uplink DATA datagram. Confirmed holes = fan-out seqs
+         * in (rack, dl_seq] the shim has NOT received - re-stream them at
+         * frame cadence (one attempt per trailer change; the next trailer
+         * still showing the hole re-arms an attempt). Stale trailers in
+         * replayed ring copies are ignored by the monotonic rack guard. */
+        {
+            uint32_t tr_rack = 0, tr_hmask = 0;
+            if (sr_trailer_read(d, dlen, SR_HEADER_LEN, len, &tr_rack, &tr_hmask)
+                && tr_rack <= m->dl_seq
+                && (tr_rack > m->tr_rack || tr_hmask != m->tr_hmask)) {
+                if (tr_rack + 1 <= m->dl_seq) {
+                    /* RTT-aware age gate: a fan-out younger than the measured
+                     * round trip is IN FLIGHT, not lost - re-streaming it
+                     * would triple downlink traffic under pure delay. True
+                     * losses re-stream once their age exceeds the gate
+                     * (each later trailer still showing them re-arms). */
+                    uint32_t min_age = m->rtt + 50u;
+                    uint64_t nowT = now_ms();
+                    uint32_t from = tr_rack + 1, to = m->dl_seq, sent = 0;
+                    if (to - from + 1 > 32) to = from + 31;   /* mask depth */
+                    for (uint32_t s = from; s <= to; ++s) {
+                        if ((tr_hmask >> (s - from)) & 1u) continue;   /* received */
+                        struct DlRing* e = &m->dl_ring[s & 127];
+                        if (e->seq == s && e->when && nowT - e->when < min_age)
+                            continue;                              /* in flight */
+                        sent += dl_restream(m, s, s);
+                    }
+                    if (sent && g_verbose >= 2)
+                        logf_ts("trailer slot %u rack %u -> %u downlink re-streamed",
+                                m->slot, tr_rack, sent);
+                }
+                m->tr_rack = tr_rack;
+                m->tr_hmask = tr_hmask;
+            }
+        }
 
         /* S3.2 grant cadence: the turn period is measured PER ORIGIN - this
          * origin's own frame-to-frame gaps are its turn cadence, robust to

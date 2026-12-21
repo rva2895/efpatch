@@ -115,6 +115,9 @@ class Client:
         self.nacks_rx = 0
         self.resends_tx = 0
         self.acked_through = 0                  # server's cumulative received-through
+        self.tr_rack = 0                        # v3: highest reverse rack decoded
+        self.tr_hmask = 0                       # v3: last decoded hmask
+        self.tr_resends_tx = 0                  # v3: trailer-driven uplink re-sends
         self.grants = []                        # (mono, grant) heartbeat history
         self.rtts = []                          # (mono, rtt) heartbeat history
         self._last_retransmit = 0.0
@@ -164,6 +167,12 @@ class Client:
         this long ago, the harness must match)."""
         tok = self.token if token is None else token
         pkt = build(tok, t, aux, payload, seq=seq)
+        if t == T_DATA:
+            # v3 reverse-state trailer: OUR DOWNLINK view rides every DATA
+            # datagram (rack = contiguous received-through, hmask = the
+            # received-above-frontier bits) - efserver re-streams confirmed
+            # downlink holes at frame cadence
+            pkt += struct.pack("<II", self.dl_next - 1, self.dl_ooo & 0xFFFFFFFF)
         a = addr or self.server
         if a:
             try:
@@ -231,6 +240,9 @@ class Client:
                             self.dl_high = 0
                             self.dl_ooo = 0
                             self.dl_gap_since = 0.0
+                            # v3: fresh reverse-state decode window too
+                            self.tr_rack = 0
+                            self.tr_hmask = 0
                         self.joined.set()
                     elif t == T_SLOTTABLE:
                         cnt = pl[0]
@@ -288,6 +300,52 @@ class Client:
                                     self.dl_gap_since = 0.0
                             if seq > self.dl_high:
                                 self.dl_high = seq
+
+                            # v3 reverse-state trailer: the server's UPLINK view
+                            # of this member - confirmed holes = uplink seqs in
+                            # (rack, tx_seq] with mask bit clear -> re-send from
+                            # the ring (one attempt per trailer change; the next
+                            # trailer still showing the hole re-arms an attempt)
+                            # Fully exception-contained: a decode error must
+                            # never leak self.lock or kill the recv thread.
+                            # NOTE: this runs INSIDE the parse section's
+                            # self.lock - threading.Lock is NOT reentrant, a
+                            # nested acquire here deadlocks the recv thread
+                            # (the full8 hang); no new acquisition.
+                            if len(d) >= 16 + ln + 8:
+                                try:
+                                    tr_rack, tr_hmask = struct.unpack("<II", d[16 + ln:16 + ln + 8])
+                                    if tr_rack <= self.tx_seq and \
+                                            (tr_rack > self.tr_rack or tr_hmask != self.tr_hmask):
+                                        resends = []
+                                        # RTT-aware age gate: a send younger than
+                                        # the measured round trip is IN FLIGHT,
+                                        # not lost - re-sending it would triple
+                                        # uplink traffic under pure delay. True
+                                        # losses re-send once their age exceeds
+                                        # the gate (each later trailer still
+                                        # showing them re-arms).
+                                        nowT = time.monotonic()
+                                        min_age = ((self.rtts[-1][1] if self.rtts else 0)
+                                                   + 50) / 1000.0
+                                        if self.member_id is not None:
+                                            missing = [s for s in range(tr_rack + 1,
+                                                                        min(self.tx_seq, tr_rack + 32) + 1)
+                                                       if not ((tr_hmask >> (s - tr_rack - 1)) & 1)]
+                                            for s in missing:
+                                                e = self.ring.get(s)
+                                                if e is not None and nowT - e[1] >= min_age:
+                                                    self.tr_resends_tx += 1
+                                                    resends.append((s, e[0]))
+                                        for s, pay in resends:
+                                            self._send(T_DATA, self.member_id, pay, seq=s)
+                                        if resends:
+                                            print("TRAILER %s rack=%d -> %d uplink re-sent"
+                                                  % (self.name, tr_rack, len(resends)))
+                                        self.tr_rack = tr_rack
+                                        self.tr_hmask = tr_hmask
+                                except Exception as exc:
+                                    print("TRAILER-ERR %s: %r" % (self.name, exc))
                         if not dup:
                             self.data.append((now, aux, turn, pl[0], bytes(pl)))
                             self.data_by_origin.setdefault(aux, []).append(turn)
@@ -424,15 +482,13 @@ class Client:
     def send_data(self, payload):
         """Send one DATA frame with the next hole-free uplink seq and retain
         it in the send ring until the server's cumulative ACK covers it
-        (S1: the NACK handler and the stall timer re-send from the ring).
-        S3.2: every DATA datagram leaves TWICE (proactive duplicate - a
-        single lost datagram is covered by its twin at zero latency; the
-        server's stream-seq dedup absorbs the copy)."""
+        (S1: the NACK handler, the v3 reverse-state trailer and the stall
+        timer re-send from the ring). v3: single send - DUP-SEND is retired;
+        a lost datagram is detected via the server's next downlink trailer."""
         with self.lock:
             self.tx_seq += 1
             seq = self.tx_seq
             self.ring[seq] = (payload, time.monotonic())
-        self._send(T_DATA, self.member_id, payload, seq=seq)
         self._send(T_DATA, self.member_id, payload, seq=seq)
 
     def _on_uplink_ack(self, ack, now):
@@ -946,9 +1002,14 @@ def suite_updrop(ip, port, seconds=9, key=0x40000, direction="up", exchange="nac
     if direction == "up":
         nacks = sum(c.nacks_rx for c in clients)
         resends = sum(c.resends_tx for c in clients)
-        check("NACK/re-send exchange observed", nacks > 0 and resends > 0,
-              "nacks_rx=%d resends_tx=%d (0 => the relay loss lever is not armed)"
-              % (nacks, resends))
+        tresends = sum(c.tr_resends_tx for c in clients)
+        # v3: the recovery exchange may surface as server NACKs (backstop) or
+        # as trailer-driven ring re-sends (the primary path) - either proves
+        # the loss lever actually armed and recovery fired
+        check("NACK/re-send exchange observed",
+              nacks > 0 and (resends > 0 or tresends > 0),
+              "nacks_rx=%d resends_tx=%d tr_resends=%d (all 0 => the relay "
+              "loss lever is not armed)" % (nacks, resends, tresends))
     elif exchange == "nack":
         nacks = sum(c.dl_nacks_tx for c in clients)
         ooo = sum(c.dl_ooo_rx for c in clients)
