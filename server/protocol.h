@@ -112,6 +112,7 @@ static inline uint16_t sr_parse(const uint8_t* d, uint32_t dlen, uint32_t* token
     uint32_t magic = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
     if (magic != SR_MAGIC) return 0;
     uint16_t len = (uint16_t)(d[10] | ((uint16_t)d[11] << 8));
+    if (len > SR_MAX_PAYLOAD) return 0;                     /* oversized: invalid */
     if (SR_HEADER_LEN + (uint32_t)len > dlen) return 0;
     *token = (uint32_t)d[4] | ((uint32_t)d[5] << 8) | ((uint32_t)d[6] << 16) | ((uint32_t)d[7] << 24);
     *type = d[8];

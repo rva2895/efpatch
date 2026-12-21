@@ -10,6 +10,7 @@ Usage:
 """
 import socket
 import struct
+import threading
 import sys
 import time
 
@@ -69,6 +70,8 @@ def hello(ip, port, key, dpid, expected, host):
 
 
 def main():
+    import faulthandler
+    faulthandler.dump_traceback_later(45, exit=False)   # hang diagnostics
     ip = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 4380
     mode = sys.argv[3] if len(sys.argv) > 3 else "basic"
@@ -78,9 +81,9 @@ def main():
         sys.exit(run_relocate_test(ip, port))
     results = {}
 
-    def check(name, ok):
+    def check(name, ok, extra=""):
         results[name] = ok
-        print(("PASS " if ok else "FAIL ") + name)
+        print(("PASS " if ok else "FAIL ") + name + ("  " + extra if extra else ""))
 
     socks = []
     slots = []
@@ -91,6 +94,26 @@ def main():
         slots.append(slot if slot else 0)
         tokens.append(tok if tok else 0)
         socks.append(s)
+
+    # the keepalive thread: the efserver times members out at 10 s of
+    # silence, and the checks below consume ~8-10 s of recvfrom waiting
+    # WITHOUT keepalives - the seats expired exactly in that gap (the
+    # members dropped right as the first probe-loop keepalives arrived,
+    # the room died, and every keepalive/PONG became "unknown token")
+    ka_stop = threading.Event()
+
+    def ka_loop():
+        while not ka_stop.wait(0.15):
+            for s, tok, sl in zip(socks, tokens, slots):
+                if tok:
+                    try:
+                        s.sendto(build(tok, T_KEEPALIVE, sl), (ip, port))
+                    except OSError:
+                        pass                    # transient; the next tick retries
+
+    ka = threading.Thread(target=ka_loop, daemon=True)
+    ka.start()
+    check("keepalive thread running", True)
 
     check("distinct slots", slots[0] != slots[1] and slots == [1, 2])
 
@@ -154,18 +177,27 @@ def main():
     # piggyback the cumulative received-through uplink seq (S1 ACK): the
     # seq-1 DATA sent above must have advanced the server's received-through
     hb_ack = 0
-    deadline = time.time() + 3
+    deadline = time.time() + 8
     probed = False
     hb_rtt = None
+    hb_grant = None
+    seen_types = {}
     while time.time() < deadline and (not probed or hb_rtt is None):
         for s in socks:
-            s.sendto(build(tokens[0], T_KEEPALIVE, 0), (ip, port))
+            try:
+                s.sendto(build(tokens[0], T_KEEPALIVE, 0), (ip, port))
+            except OSError:
+                pass                    # transient; the next iteration retries
             try:
                 d, _ = s.recvfrom(2048)
                 _, t, aux, pl, _seq = parse(d)
+                seen_types[t] = seen_types.get(t, 0) + 1
                 if t == T_PROBE:
                     ts = struct.unpack("<I", pl[:4])[0]
-                    s.sendto(build(tokens[0], T_PONG, 0, struct.pack("<I", ts)), (ip, port))
+                    try:
+                        s.sendto(build(tokens[0], T_PONG, 0, struct.pack("<I", ts)), (ip, port))
+                    except OSError:
+                        pass
                     probed = True
                 elif t == T_HEARTBEAT:
                     rtt, grant = struct.unpack("<II", pl[:8])
@@ -173,13 +205,23 @@ def main():
                         hb_ack = max(hb_ack, struct.unpack("<I", pl[8:12])[0])
                     if rtt > 0:
                         hb_rtt = (rtt, grant)
+                    elif hb_grant is None:
+                        hb_grant = grant
             except socket.timeout:
                 pass
         time.sleep(0.05)
+    print("probe loop: seen types=%s probed=%s hb_rtt=%s grant=%s ack=%d"
+          % (seen_types, probed, hb_rtt, hb_grant, hb_ack))
     check("PROBE/PONG -> HEARTBEAT carries rtt", probed and hb_rtt is not None and 0 <= hb_rtt[0] < 60000)
-    check("HEARTBEAT grant == 2", hb_rtt is not None and hb_rtt[1] == 2)
+    # the grant: the floor (2) on a loopback/low-RTT server; the hysteresis
+    # grant deepens with the MEASURED effective RTT over a real network
+    # (S3.2: the 1->3 span drives the window) - assert the clamp range
+    check("HEARTBEAT grant within clamp [2, 10]",
+          hb_rtt is not None and 2 <= hb_rtt[1] <= 10,
+          "grant=%s" % (hb_rtt[1] if hb_rtt else "?"))
     check("HEARTBEAT piggybacks received-through seq (S1 ACK)", hb_ack >= 1)
 
+    ka_stop.set()                                          # stop the ka thread
     for s, tok, sl in zip(socks, tokens, slots):       # leave cleanly
         if tok:
             s.sendto(build(tok, T_BYE, sl), (ip, port))

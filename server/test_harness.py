@@ -168,6 +168,9 @@ class Client:
         if a:
             try:
                 self.sock.sendto(pkt, a)
+                if SR_DEBUG:
+                    print("RAW-TX %s %.3f -> %s: %s" % (
+                        self.name, time.monotonic() - self._t0, a[1], pkt.hex()))
             except OSError:
                 pass
 
@@ -180,19 +183,20 @@ class Client:
                 self._dl_poll()                # S2 downlink hole upkeep
                 continue
             except ConnectionResetError:
-                # Windows surfaces a stale ICMP port-unreachable as
-                # WSAECONNRESET on the next recvfrom (ephemeral ports are
-                # reused across suite runs, and a relay instance dying
-                # mid-flight owes one to the next socket on its port). It is
-                # transient - swallow it and keep receiving; killing the
-                # receive thread here cost the delayed-uplink suites their
-                # first WELCOME. SIO_UDP_CONNRESET=FALSE does NOT suppress
-                # it on current Windows (verified: the ioctl succeeds but
-                # the error still surfaces), so the catch is the real
-                # defense - the same pattern udp_relay uses.
+                continue                       # stale ICMP reset - keep going
+            except OSError as e:
+                # the receive thread MUST NOT die silently: a dead recv thread
+                # freezes all DL tracking while the ka thread keeps the seat
+                # alive server-side - the failure mode that looks like a
+                # transport freeze (print and keep looping; the socket object
+                # itself is still valid unless close() was called)
+                print("RECV-ERR %s: %r (t=%.1f)" % (self.name, e,
+                                                    time.monotonic() - self._t0))
+                time.sleep(0.05)
                 continue
-            except OSError:
-                return
+            if SR_DEBUG:
+                print("RAW-RX %s %.3f <- %s: %s" % (
+                    self.name, time.monotonic() - self._t0, frm[1], d.hex()))
             try:
                 _, token, t, aux, ln, seq = struct.unpack(HDR, d[:16])
                 pl = d[16:16 + ln]
