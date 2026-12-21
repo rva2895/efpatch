@@ -466,6 +466,13 @@ def main():
         return
     listen.setblocking(False)
     no_reset(listen)
+    # S3.2: the listen socket forwards server->client for EVERY member; a
+    # fan-out burst (4 members x dup twins + re-streams) can overflow the
+    # small default UDP send buffer, and the sendto below swallows EAGAIN -
+    # a silent multi-member drop that looks exactly like real loss. Give
+    # both directions buffers that cannot fill at these rates.
+    listen.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
+    listen.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
 
     mappings = {}          # client_ep -> uplink socket (connected to WSL:4380)
     uplink_by_fd = {}      # uplink fileno -> client_ep
@@ -512,6 +519,8 @@ def main():
                         up = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                         up.setblocking(False)
                         no_reset(up)
+                        up.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
+                        up.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
                         up.connect((wsl_ip, WSL_PORT))
                         mappings[ep] = up
                         uplink_by_fd[up.fileno()] = ep
