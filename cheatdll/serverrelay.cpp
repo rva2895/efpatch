@@ -111,7 +111,7 @@ static_assert(offsetof(TCommunications_Handler, ResentToOther)        == 0x1330,
 static_assert(offsetof(TCommunications_Handler, PlayerHighSerialNumber) == 0x1DE4, "handler layout drift: PlayerHighSerialNumber (live: next-expected per origin)");
 
 #ifndef SIO_UDP_CONNRESET
-#define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
+#define SIO_UDP_CONNRESET 0x9800000F   // _WSAIOW(IOC_VENDOR,12) = IOC_IN|0x18000000|12
 #endif
 
 // Per-frame runtime tracing. Enable by adding EFPATCH_SERVERRELAY_VERBOSE to
@@ -137,7 +137,7 @@ static char sr_tchar(uint8_t t)
 static const DWORD SR_HARD_MAX = 0x0FA0;
 
 #ifndef SIO_UDP_CONNRESET
-#define SIO_UDP_CONNRESET 0x1800000F   // _WSAIOW(IOC_VENDOR,12) - UDP reset reporting off
+#define SIO_UDP_CONNRESET 0x9800000F   // _WSAIOW(IOC_VENDOR,12) = IOC_IN|0x18000000|12
 #endif
 
 // DPInterface global (verified: .lst data def; network.cpp sub_5D3540 reads it)
@@ -284,6 +284,33 @@ static CRITICAL_SECTION g_sr_inLock;
 static std::deque<std::string> g_sr_outQ; // game -> socket (full datagrams)
 static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + wire message)
 
+// ---------------------------------------------------------------------------
+// S1 reliable uplink (docs §9 S1): every diverted uplink datagram is stamped
+// with a hole-free per-session seq (SR header v2, shared with S2's downlink)
+// and retained in a send ring until the server's cumulative ACK - piggybacked
+// on HEARTBEAT as "received-through seq" - covers it. The server detects
+// uplink gaps (it tracks contiguity in SHIM-SEQ space, never GTD-serial
+// space: aux frames interleave the shared GTD serials and never reach the
+// server, §2.2/§2.9) and NACKs back (SR_T_NACK); the pump re-transmits the
+// requested range from this ring. Ring slots are indexed seq & (size-1) -
+// the same ring shape the engine's own RESEND store uses (§2.6); 128 entries
+// cover ~40 s of lockstep DATA at 3 tps, far beyond the 5 s loss detector.
+// The pump also re-sends the unacked set on a stall timer (SR_TX_STALL_MS):
+// the server NACK only sees gaps with later traffic behind them, so a tail
+// loss (nothing sent after) needs the sender timer. Entries the server never
+// recovers (window overflow, ring wrap after a long blackout) fall back to
+// the DP peer-pull until S3 retires it.
+// ---------------------------------------------------------------------------
+#define SR_RING_SIZE 128                // power of two (seq & mask indexing)
+#define SR_TX_STALL_MS 2000             // unacked this long => sender re-sends
+#define SR_TX_RESEND_MS 500             // min spacing between stall re-send passes
+static CRITICAL_SECTION g_sr_ringLock;
+static struct { uint32_t seq; std::string dg; DWORD when; } g_sr_ring[SR_RING_SIZE];
+static uint32_t g_sr_seq = 0;           // last stamped uplink seq (ringLock)
+static DWORD g_sr_lastNackLog = 0;      // socket thread only (throttled log)
+static DWORD g_sr_lastStallLog = 0;     // socket thread only (throttled log)
+static DWORD g_sr_lastTxStall = 0;      // socket thread only (stall pass spacing)
+
 // Socket-pump liveness (docs/server-relay-design.md §2.5). The 03:19 and
 // 02:48 sessions both lost the relay mid-match with the out-queue climbing
 // monotonically and the socket pump never looping again - the pump stopped
@@ -307,6 +334,7 @@ static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + 
 #define SR_PHASE_SLOTTABLE 46
 #define SR_PHASE_FLEET    47
 #define SR_PHASE_RELOCATE 48
+#define SR_PHASE_NACK     49
 static volatile LONG g_sr_phase = 0;       // socket thread sets, watchdog reads
 static volatile LONG g_sr_iterStamp = 0;   // socket thread: timeGetTime at pump top
 static volatile LONG g_sr_flushSerial = 0; // socket thread: +1 per pump iteration
@@ -350,8 +378,23 @@ static bool sr_try_divert(const void* buf, uint32_t len)
     uint8_t slot = (uint8_t)InterlockedCompareExchange(&g_sr_slot, 0, 0);
     if (!slot) return false;
 
-    std::string dg((size_t)SR_HEADER_LEN + len, '\0');
-    sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token, SR_T_DATA, slot, (const uint8_t*)buf, (uint16_t)len);
+    // S1: stamp the hole-free uplink seq and retain the datagram in the send
+    // ring until the server's cumulative ACK covers it (NACK re-sends read
+    // the ring from the pump thread - hence the same lock)
+    std::string dg;
+    uint32_t seq;
+    EnterCriticalSection(&g_sr_ringLock);
+    seq = ++g_sr_seq;
+    dg.resize((size_t)SR_HEADER_LEN + len);
+    sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token, SR_T_DATA, slot, seq,
+             (const uint8_t*)buf, (uint16_t)len);
+    {
+        auto& e = g_sr_ring[seq & (SR_RING_SIZE - 1)];
+        e.seq = seq;
+        e.dg = dg;
+        e.when = timeGetTime();
+    }
+    LeaveCriticalSection(&g_sr_ringLock);
 
     EnterCriticalSection(&g_sr_outLock);
     if (g_sr_outQ.size() < 1024)
@@ -390,13 +433,14 @@ static bool sr_try_divert(const void* buf, uint32_t len)
 
     // GTD wire header: [0]=type [1]=seq [4]=ExecuteOnTurn [8]=serial - the
     // serial keys this divert against the peer's inject and the RESENDER
-    // store entry (H4 fires right after this in CommOut's GTD branch).
+    // store entry (H4 fires right after this in CommOut's GTD branch); the
+    // SR seq is this datagram's hole-free uplink number (S1 ring/NACK key).
     uint8_t type0 = 0;
     uint32_t serial = 0;
     if (len >= 1) type0 = ((const uint8_t*)buf)[0];
     if (len >= 12) memcpy(&serial, (const uint8_t*)buf + 8, 4);
-    SRVLOG("divert t=%c(0x%02X) len=%u serial=%u slot=%u q=%u",
-           sr_tchar(type0), (unsigned)type0, len, (unsigned)serial,
+    SRVLOG("divert t=%c(0x%02X) len=%u serial=%u seq=%u slot=%u q=%u",
+           sr_tchar(type0), (unsigned)type0, len, (unsigned)serial, seq,
            slot, (unsigned)g_sr_outQ.size());
     return true;
 }
@@ -448,7 +492,7 @@ static void send_bye(void)
 {
     if (!g_sr_token) return;
     uint8_t d[SR_HEADER_LEN];
-    uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_BYE, 0, NULL, 0);
+    uint32_t n = sr_build(d, sizeof d, g_sr_token, SR_T_BYE, 0, 0, NULL, 0);
     for (int i = 0; i < 2 && n; ++i)                // UDP dup: BYE is unconfirmed
         sendto(g_sr_sock, (const char*)d, (int)n, 0,
                (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
@@ -545,7 +589,7 @@ static void __fastcall sr_sc_hook(void* thisp, void* edx, int timeTillStart)
     memcpy(&k32, g_sr_roomKey, 4);
     uint8_t d[SR_HEADER_LEN + 4];
     uint32_t n = sr_build(d, sizeof d, g_sr_token,
-                          active ? SR_T_LOCK : SR_T_UNLOCK, 0, (uint8_t*)&k32, 4);
+                          active ? SR_T_LOCK : SR_T_UNLOCK, 0, 0, (uint8_t*)&k32, 4);
     if (n) sendto(g_sr_sock, (const char*)d, (int)n, 0,
                   (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
 }
@@ -920,7 +964,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             pl[15] = 0;
             uint8_t d[SR_HEADER_LEN + sizeof pl];
             uint32_t type = InterlockedCompareExchange(&g_sr_isHost, 0, 0) ? SR_T_HELLO : SR_T_FIND;
-            uint32_t n = sr_build(d, sizeof d, 0, (uint8_t)type, 0, pl, sizeof pl);
+            uint32_t n = sr_build(d, sizeof d, 0, (uint8_t)type, 0, 0, pl, sizeof pl);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
         if (st != 0 && now - lastKeepalive >= 1000) {
@@ -928,7 +972,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             uint8_t d[SR_HEADER_LEN];
             uint32_t n = sr_build(d, sizeof d,
                                   (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
-                                  SR_T_KEEPALIVE, 0, NULL, 0);
+                                  SR_T_KEEPALIVE, 0, 0, NULL, 0);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
 
@@ -947,6 +991,39 @@ static unsigned WINAPI sr_thread_proc(void*)
             st = InterlockedCompareExchange(&g_sr_state, 0, 0);
         }
 
+        // --- S1 sender-side tail recovery (docs §9 S1) ---
+        // The server NACK can only name gaps it has later traffic behind:
+        // the LAST frame before a silence (match pause, end of a 100%-loss
+        // window) is invisible to it. Once the oldest unacked datagram has
+        // been outstanding > SR_TX_STALL_MS (two missed heartbeats - in the
+        // healthy case the cumulative ACK covers everything within ~1 s),
+        // re-send the whole unacked set, rate-limited. Duplicate re-sends
+        // are idempotent: efserver's seq dedup drops them without relaying.
+        if (st == 2 && now - g_sr_lastTxStall >= SR_TX_RESEND_MS) {
+            bool stale = false;
+            EnterCriticalSection(&g_sr_ringLock);
+            for (int i = 0; i < SR_RING_SIZE && !stale; ++i)
+                if (g_sr_ring[i].seq && now - g_sr_ring[i].when > SR_TX_STALL_MS)
+                    stale = true;
+            if (stale) {
+                g_sr_lastTxStall = now;
+                int n = 0;
+                for (int i = 0; i < SR_RING_SIZE; ++i) {
+                    if (!g_sr_ring[i].seq || g_sr_ring[i].dg.empty()) continue;
+                    sendto(g_sr_sock, g_sr_ring[i].dg.data(), (int)g_sr_ring[i].dg.size(), 0,
+                           (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+                    ++n;
+                }
+                SRVLOG("pump: uplink stall re-send n=%u", n);
+                if (now - g_sr_lastStallLog >= 1000) {
+                    g_sr_lastStallLog = now;
+                    log("serverrelay: uplink unacked > %u ms -> re-sent %d datagram(s) from send ring",
+                        (unsigned)SR_TX_STALL_MS, n);
+                }
+            }
+            LeaveCriticalSection(&g_sr_ringLock);
+        }
+
         // --- fleet probing + RTT reporting (only while seated and unlocked;
         //     inert in the single-server deployment: no peers to probe) ---
         if (st == 2 && g_sr_fleetN > 0) {
@@ -957,7 +1034,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             if (!g_sr_probePending) {
                 uint32_t t = now;
                 uint8_t d[SR_HEADER_LEN + 4];
-                uint32_t n = sr_build(d, sizeof d, 0, SR_T_PING, 0, (uint8_t*)&t, 4);
+                uint32_t n = sr_build(d, sizeof d, 0, SR_T_PING, 0, 0, (uint8_t*)&t, 4);
                 sockaddr_in peer = {};
                 peer.sin_family = AF_INET;
                 peer.sin_addr.s_addr = g_sr_fleet[idx].ip;
@@ -972,7 +1049,7 @@ static unsigned WINAPI sr_thread_proc(void*)
                 uint32_t k32;
                 memcpy(&k32, g_sr_roomKey, 4);
                 uint8_t pl[SR_HEADER_LEN + 5 + SR_MAX_PEERS * 10];
-                uint32_t n = sr_build(pl, sizeof pl, g_sr_token, SR_T_REPORT, 0, (uint8_t*)&k32, 4);
+                uint32_t n = sr_build(pl, sizeof pl, g_sr_token, SR_T_REPORT, 0, 0, (uint8_t*)&k32, 4);
                 if (n) {
                     uint32_t off = n;
                     uint8_t cnt = 0;
@@ -1014,16 +1091,17 @@ static unsigned WINAPI sr_thread_proc(void*)
         }
         SRVLOG("pump: recv r=%d", r);
 
-        uint32_t token; uint8_t type, aux; const uint8_t* payload;
-        uint16_t plen = sr_parse((uint8_t*)rbuf, (uint32_t)r, &token, &type, &aux, &payload);
+        uint32_t token = 0; uint8_t type = 0, aux = 0; uint32_t seq = 0;
+        const uint8_t* payload = NULL;
+        uint16_t plen = sr_parse((uint8_t*)rbuf, (uint32_t)r, &token, &type, &aux, &seq, &payload);
         if (!plen && type == 0) {
             SRVLOG("pump: recv parse rejected r=%d", r);
             continue;
         }
         g_sr_lastSrvMs = timeGetTime();
         InterlockedExchange(&g_sr_phase, SR_PHASE_PROCESS);
-        SRVLOG("pump: process type=%u aux=%u plen=%u token=%08X",
-               (unsigned)type, (unsigned)aux, (unsigned)plen, token);
+        SRVLOG("pump: process type=%u aux=%u seq=%u plen=%u token=%08X",
+               (unsigned)type, (unsigned)aux, seq, (unsigned)plen, token);
 
         switch (type) {
         case SR_T_WELCOME: {
@@ -1034,18 +1112,41 @@ static unsigned WINAPI sr_thread_proc(void*)
             memcpy(&wtoken, payload, 4);
             memcpy(&wgrant, payload + 4, 4);
             memcpy(&wrtt, payload + 8, 4);
+            // v2: the server tells us where to resume the uplink seq space -
+            // 1 on a fresh seat, the retained counter on a re-ack after a
+            // reconnect blackout (docs §9 S1). Adopt it ONLY on a genuine
+            // (re)join: a duplicate/re-ack WELCOME while already active
+            // (an in-flight HELLO answering after the session came up) must
+            // not reset g_sr_seq backward mid-match - that collides seqs
+            // and efserver's dedup would drop a real diverted frame.
+            uint32_t wexp = 1;
+            if (plen >= 16) memcpy(&wexp, payload + 12, 4);
+            if (!wexp) wexp = 1;
+            bool was_active = (InterlockedCompareExchange(&g_sr_state, 0, 0) == 2);
             g_sr_token = wtoken;
             InterlockedExchange(&g_sr_slot, aux);
             InterlockedExchange(&g_sr_grant, wgrant ? wgrant : 2);
             if (wrtt) InterlockedExchange(&g_sr_rtt, wrtt);
-            bool first = (InterlockedCompareExchange(&g_sr_state, 0, 0) != 2);
+            if (!was_active) {
+                EnterCriticalSection(&g_sr_ringLock);
+                g_sr_seq = wexp - 1;
+                for (int i = 0; i < SR_RING_SIZE; ++i) {
+                    if (g_sr_ring[i].seq && g_sr_ring[i].seq < wexp) {
+                        g_sr_ring[i].seq = 0;
+                        g_sr_ring[i].dg.clear();
+                    }
+                }
+                LeaveCriticalSection(&g_sr_ringLock);
+            }
+            bool first = !was_active;
             InterlockedExchange(&g_sr_state, 2);
             if (!InterlockedCompareExchange(&g_sr_relocating, 0, 0))
                 sr_chat_or(&g_sr_chatPending, first ? SR_CHAT_JOINED : SR_CHAT_RECONNECTED);
             else
                 InterlockedExchange(&g_sr_relocating, 0);   // relocation done
             g_sr_wasActive = true;
-            log("serverrelay: joined as slot %u (grant=%u, rtt=%u)", aux, wgrant, wrtt);
+            log("serverrelay: joined as slot %u (grant=%u, rtt=%u, uplink seq resumes at %u)",
+                aux, wgrant, wrtt, wexp);
             SRVLOG("pump: WELCOME done slot=%u", (unsigned)aux);
             break;
         }
@@ -1062,7 +1163,58 @@ static unsigned WINAPI sr_thread_proc(void*)
                     log("serverrelay: grant %u -> %u (server-scheduled pipeline depth)",
                         prev, hgrant);
             }
-            SRVLOG("pump: HEARTBEAT rtt=%u grant=%u", hrtt, hgrant);
+            // v2: payload +4 B cumulative received-through seq - trim the
+            // send ring of everything the server already holds (offsets
+            // 0/4 unchanged for existing readers)
+            uint32_t hack = 0;
+            if (plen >= 12) {
+                memcpy(&hack, payload + 8, 4);
+                if (hack) {
+                    EnterCriticalSection(&g_sr_ringLock);
+                    for (int i = 0; i < SR_RING_SIZE; ++i) {
+                        if (g_sr_ring[i].seq && g_sr_ring[i].seq <= hack) {
+                            g_sr_ring[i].seq = 0;
+                            g_sr_ring[i].dg.clear();
+                        }
+                    }
+                    LeaveCriticalSection(&g_sr_ringLock);
+                }
+            }
+            SRVLOG("pump: HEARTBEAT rtt=%u grant=%u ack=%u", hrtt, hgrant, hack);
+            break;
+        }
+        case SR_T_NACK: {
+            // S1: the server found a hole in our uplink seq stream - re-send
+            // the requested range from the send ring (entries are keyed by
+            // their original seq, so a repeat NACK re-sends the same bytes
+            // and the server's dedup makes it idempotent)
+            InterlockedExchange(&g_sr_phase, SR_PHASE_NACK);
+            if (plen < 8) break;
+            uint32_t nfrom, nto;
+            memcpy(&nfrom, payload, 4);
+            memcpy(&nto, payload + 4, 4);
+            int resent = 0;
+            if (nfrom && nto >= nfrom) {
+                uint32_t hi = nto;
+                if (hi - nfrom + 1 > 32) hi = nfrom + 31;   // mirror the server's burst cap
+                EnterCriticalSection(&g_sr_ringLock);
+                for (uint32_t s = nfrom; s <= hi; ++s) {
+                    auto& e = g_sr_ring[s & (SR_RING_SIZE - 1)];
+                    if (e.seq == s && !e.dg.empty()) {
+                        sendto(g_sr_sock, e.dg.data(), (int)e.dg.size(), 0,
+                               (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
+                        ++resent;
+                    }
+                }
+                LeaveCriticalSection(&g_sr_ringLock);
+            }
+            SRVLOG("pump: NACK seqs %u..%u resent=%u", nfrom, nto, resent);
+            DWORD nowN = timeGetTime();          // rare event: always log, throttled
+            if (nowN - g_sr_lastNackLog >= 1000) {
+                g_sr_lastNackLog = nowN;
+                log("serverrelay: uplink NACK seqs %u..%u -> %u re-sent from send ring",
+                    nfrom, nto, resent);
+            }
             break;
         }
         case SR_T_PROBE: {
@@ -1071,14 +1223,15 @@ static unsigned WINAPI sr_thread_proc(void*)
             if (plen < 4) break;
             uint32_t n = sr_build((uint8_t*)rbuf, sizeof rbuf,
                                   (uint32_t)InterlockedCompareExchange(&g_sr_token, 0, 0),
-                                  SR_T_PONG, 0, payload, 4);
+                                  SR_T_PONG, 0, 0, payload, 4);
             if (n) sendto(g_sr_sock, (const char*)rbuf, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
             SRVLOG("pump: PROBE pong sent n=%u", n);
             break;
         }
         case SR_T_DATA: {
             InterlockedExchange(&g_sr_phase, SR_PHASE_DATA);
-            SRVLOG("pump: DATA enter slot=%u plen=%u", (unsigned)aux, (unsigned)plen);
+            SRVLOG("pump: DATA enter slot=%u dseq=%u plen=%u",
+                   (unsigned)aux, seq, (unsigned)plen);
             if (!session_active() || !g_sr_inject_ok) {
                 SRVLOG("pump: DATA skip (state/inject gate)");
                 break;
@@ -1431,6 +1584,7 @@ void setServerRelayHooks()
     InitializeCriticalSection(&g_sr_outLock);
     InitializeCriticalSection(&g_sr_inLock);
     InitializeCriticalSection(&g_sr_tblLock);
+    InitializeCriticalSection(&g_sr_ringLock);   // S1 send ring (docs §9 S1)
     g_sr_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
 
     // hooktramp patches the entry itself (5-byte jmp) and returns the scratch
