@@ -302,7 +302,10 @@ static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + 
 // the DP peer-pull until S3 retires it.
 // ---------------------------------------------------------------------------
 #define SR_RING_SIZE 128                // power of two (seq & mask indexing)
-#define SR_TX_STALL_MS 2000             // unacked this long => sender re-sends
+#define SR_TX_STALL_MS 800              // unacked this long => sender re-sends (S3 finding:
+                                        // 2 s turned every tail hole into a field stall;
+                                        // healthy acks arrive <= ~550 ms at the 500 ms
+                                        // heartbeat cadence, so 800 never false-fires)
 #define SR_TX_RESEND_MS 500             // min spacing between stall re-send passes
 static CRITICAL_SECTION g_sr_ringLock;
 static struct { uint32_t seq; std::string dg; DWORD when; } g_sr_ring[SR_RING_SIZE];
@@ -1011,11 +1014,14 @@ static unsigned WINAPI sr_thread_proc(void*)
             uint32_t n = sr_build(d, sizeof d, 0, (uint8_t)type, 0, 0, pl, sizeof pl);
             sendto(g_sr_sock, (const char*)d, (int)n, 0, (sockaddr*)&g_sr_srv, sizeof g_sr_srv);
         }
-        if (st != 0 && now - lastKeepalive >= 1000) {
+        if (st != 0 && now - lastKeepalive >= 300) {
             lastKeepalive = now;
             // S2: payload +4 B = received-through downlink seq - efserver's
             // stall timer re-streams fan-out datagrams this ack lags (the
-            // downlink tail-loss mirror of the uplink stall re-send)
+            // downlink tail-loss mirror of the uplink stall re-send). 300 ms
+            // cadence: the ack lag must be detectable well inside the 800 ms
+            // stall threshold (S3 finding: a 1 Hz ack made every downlink
+            // tail hole a ~2-3 s field stall).
             uint32_t dlack = g_sr_dlNext - 1;
             uint8_t d[SR_HEADER_LEN + 4];
             uint32_t n = sr_build(d, sizeof d,

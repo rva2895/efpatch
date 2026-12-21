@@ -58,7 +58,12 @@
 #include <arpa/inet.h>
 
 #define SR_KEEPALIVE_TIMEOUT_MS 10000u
-#define SR_HEARTBEAT_MS         1000u
+#define SR_HEARTBEAT_MS         500u    /* uplink ACK cadence: the shim's stall timer
+                                         * compares against this - tail-hole recovery
+                                         * latency scales with it (S3 finding: 1 s
+                                         * heartbeats made every tail hole a ~2 s
+                                         * field stall; grant anti-flap now evaluates
+                                         * 2x/s, still +-1 step per heartbeat) */
 #define SR_PROBE_MS             2000u
 #define SR_TICK_MS              100u
 #define SR_MAX_ROOMS            16u
@@ -85,7 +90,8 @@
 #define SR_RX_WINDOW            64u      /* out-of-order tracking window (bitmap) */
 #define SR_NACK_MS              250u     /* min spacing between NACKs to one member */
 #define SR_NACK_MAX             32u      /* seqs requested per NACK (burst cap) */
-#define SR_DL_STALL_MS          2000u    /* downlink unacked this long => re-stream */
+#define SR_DL_STALL_MS          800u     /* downlink unacked this long => re-stream (S3 finding:
+                                         * 2 s made every tail hole a ~2 s field stall) */
 
 typedef struct {
     int used;
