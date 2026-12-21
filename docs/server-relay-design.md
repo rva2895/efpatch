@@ -2,7 +2,7 @@
 
 **Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
-**Last updated:** 2026-12-21 (complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
+**Last updated:** 2026-12-21 (§9 S1 IMPLEMENTED + suite-verified: reliable uplink, protocol v2, updrop/updrop50/upblackout/highrtt/jitter suites; complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
 
 ## Constraint summary
 
@@ -230,9 +230,11 @@ Non-patching runtime access: `PlayerOptions.dcoID[]`, `CommandTurnIncrement`, `M
 
 ## 4. Transport (UDP)
 
-Datagram: `[u32 magic][u32 token][u8 type][u8 aux][u16 len][payload]`. Session token = per-client secret from WELCOME; verified on every datagram. Control frames idempotent. Whole game messages never split; batching per pump tick; datagrams < ~1200 B.
+Datagram (v2): `[u32 magic][u32 token][u8 type][u8 aux][u16 len][u32 seq][payload]`. Session token = per-client secret from WELCOME; verified on every datagram. Control frames idempotent. Whole game messages never split; batching per pump tick; datagrams < ~1200 B. The `seq` field (v2, header 12 -> 16 B, offsets 0..11 unchanged) is the per-direction DATA datagram sequence, hole-free per sender: uplink = the shim's divert order (efserver tracks contiguity per member - §9 S1), downlink = the server's fan-out order per destination (the shim NACKs it in S2). 0 on control frames. Deliberately NOT the GTD serial: that space is shared with aux frames which never reach the server (§2.2/§2.9). A v1 datagram fails the v2 length check cleanly (12+len < 16+len).
 
-Shim socket: `WSAIoctl(SIO_UDP_CONNRESET, FALSE)` — prevents stale ICMP port-unreachable from wedging `recvfrom` with `WSAECONNRESET`. Server: same disabled on its socket. Socket thread → lock-free-ish CS queue → game thread (inject hook).
+Shim socket: `WSAIoctl(SIO_UDP_CONNRESET, FALSE)` - prevents stale ICMP port-unreachable from wedging `recvfrom` with `WSAECONNRESET`. Server: same disabled on its socket. Socket thread → lock-free-ish CS queue → game thread (inject hook).
+
+S1 hardening notes (2026-12-21): Python 3.13 dropped `socket.SIO_UDP_CONNRESET` (so `udp_relay.no_reset` was a silent no-op) and the reset still surfaces on current Windows even with the ioctl accepted - the load-bearing defense is the `ConnectionResetError` catch-and-continue in both forward loops (the relay always had it; the harness recv thread now does too - it previously died on the first stale reset, which cost the delayed-uplink suites their first WELCOME). The shim's constant was wrong (`0x1800000F`; correct is `_WSAIOW(IOC_VENDOR,12)` = `0x9800000F`) - fixed; the shim's pump ignores ioctl failures and was never wedged by this.
 
 ---
 
@@ -343,8 +345,9 @@ Question this section answers experimentally: when a relayed frame is actually l
 
 **The levers:**
 
-- `udp_relay.py --drop-every K [--drop-dir down|up|both] [--drop-after S] [--drop-skip N] [--drop-peer PORT]` — deterministic loss: every Kth `SR_T_DATA` datagram (control frames always pass) is blackholed, per (client, direction) counter, armed after S seconds. `down` = efserver→client (receiver-side loss, the classic case); `up` = client→efserver (sender-side loss — the frame still entered the sender's repair store, peers gap on it). Client identity = its local UDP port (logged at relay startup as `new client ('127.0.0.1', PORT)`).
-- The verbose shim build (build with the `CL` env var — `$env:CL='/DEFPATCH_SERVERRELAY_VERBOSE'` before MSBuild — so the vcxproj stays clean) provides the per-frame `inject ... serial=` / `rx ... hold=` traces; `RESEND txrpl` is always-on (fires only on real loss).
+- `udp_relay.py --drop-every K [--drop-dir down|up|both] [--drop-after S] [--drop-skip N] [--drop-peer PORT]` — deterministic loss: every Kth `SR_T_DATA` datagram (control frames always pass) is blackholed, per (client, direction) counter, armed after S seconds. `down` = efserver→client (receiver-side loss, the classic case); `up` = client→efserver (sender-side loss — the frame still entered the sender's repair store, peers gap on it). Client identity = its local UDP port (logged at relay startup as `new client ('127.0.0.1', PORT)`). S1 addition: `--blackout-up S --blackout-ms MS` - a 100% uplink DATA loss window (control frames pass, so the seat and heartbeat survive; recovery comes from the S1 lane once traffic resumes).
+- `--delay-peer PORT / --delay-ordinal N --delay-ms X [--delay-dir down|up|both]` — the stage-2 lever (simulated slow link, per client/direction). S1 addition: `--delay-jitter MS` adds uniform random 0..MS per datagram - the unstable-RTT lever; with jitter > the send interval (333 ms at 3 tps) datagrams genuinely reorder within a client stream, exercising efserver's out-of-order window, the NACK path and the grant anti-flap. `--seed N` pins the RNG.
+- The verbose shim build (build with the `CL` env var — `$env:CL='/DEFPATCH_SERVERRELAY_VERBOSE'` before MSBuild — so the vcxproj stays clean) provides the per-frame `inject ... serial=` / `rx ... hold=` traces; `RESEND txrpl` is always-on (fires only on real loss). S1 shim traces: `divert ... seq=` (the uplink seq), `NACK seqs A..B -> n re-sent from send ring` (always-on, throttled 1 s), `uplink unacked > 2000 ms -> re-sent n datagram(s)` (stall timer).
 
 Event vocabulary (all prefixed "serverrelay:"; message type is always
 `t=X(0xNN)` — char first, hex companion; the divert line carries the serial):
@@ -419,10 +422,13 @@ Consequences worth keeping:
 
 Ground rules carried from the audits: single-writer (§2.9 intro), type-split repair lanes (§2.9), the server clock is never min-ack-gated (§6.2), anti-flap persistence on any pacing computation (§6.1).
 
-**S1 — shim↔server reliable uplink** *(protocol + shim + efserver; no engine change)*
-- shim retains diverted uplink datagrams in a send-ring (serial → bytes) until acked; efserver tracks the highest contiguous GTD serial per member, detects gaps, NACKs (down) — shim re-transmits from the ring.
-- **Test (protocol-level)**: drop lever on the UP direction; harness verifies no uplink frame is ever lost to the turn stream (NACK/re-send visible in logs); delivery counters unaffected.
-- Independent: yes — engine untouched.
+**S1 — shim↔server reliable uplink** *(protocol + shim + efserver; no engine change) — IMPLEMENTED + suite-verified 2026-12-21*
+- shim send-ring (128 slots, indexed `seq & 127` - the engine's own RESEND-ring shape) retains diverted uplink datagrams until ACK-covered; efserver tracks per-member contiguity in **SHIM-SEQ space** (`rx_next` + a 64-frame out-of-order bitmap), NACKs gaps (`SR_T_NACK{from,to}`, rate-limited 250 ms, 32-seq cap, tick re-NACK while a gap persists), suppresses duplicates (no double relay), and piggybacks the cumulative received-through seq on every HEARTBEAT (payload `rtt,grant,ack` - offsets 0/4 unchanged).
+- **WELCOME carries `expected_seq`** (payload `token,grant,rtt,expected`): 1 on a fresh seat, the retained counter on a re-ack - both sides agree at WELCOME time in every reconnect path. Adopted on genuine (re)join only: a re-ack WELCOME answering a late HELLO must not reset the counter mid-session (that collides seqs, the server dup-drops a REAL frame, and the turn stream gets a hole - found by the jitter suite; guarded in both the shim and the harness).
+- **Sender stall timer** (beyond the original sketch): the pump re-sends the unacked set once the oldest entry has been outstanding > 2 s (two missed heartbeats). A server NACK only sees gaps with later traffic behind them - the last frame before a silence (match pause, end of a 100%-loss window) is invisible to it; the timer closes that window. Duplicate re-sends are idempotent (efserver dedups without relaying). Required before S3 can retire the peer-pull.
+- The downlink DATA seq is already stamped per destination (hole-free fan-out order) - S2's shim NACK consumes the same field unchanged.
+- **Test (protocol-level, `run_tests.py`)**: `updrop` (every-3rd uplink drop), `updrop50` (50%), `upblackout` (100% window, 3 s), `highrtt` (400 ms uplink delay -> grant deepens on the victim, floor on the clean peer, bounded movement), `jitter` (200 ms + 0..700 ms jitter -> real reordering -> out-of-order window + NACK + dedup). All PASS; `basic`/`rooms`/`full8`/`ingame`/`churn`/`relocate` PASS unchanged on the v2 wire. Assertions are ORDER-INSENSITIVE by design (`verify_lockstep_gapless`): a NACK re-send can arrive after the frame that exposed the hole (the engine parks those in its hold ring and replays in order, §2.6), so arrival order is not asserted - sorted turns exactly +1 consecutive, each exactly once, count == sender's tx count.
+- Independent: yes — engine untouched. In-engine smoke deferred (transport-only change).
 
 **S2 — server replay window (downlink)** *(efserver only)*
 - retain streamed turn data per member (ring ≈ W×τ + margin); shim NACKs downlink serial gaps → server re-streams byte-identical datagrams.
