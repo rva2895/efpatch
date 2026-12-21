@@ -20,8 +20,17 @@
  *     room to a better peer (hysteresis + dwell), tombstoning the old key so
  *     stragglers are REDIRECTed
  *
- * Stage 3 additions (scheduler, NACK + replay window) are layered on this
- * same loop; see docs §8.
+ * S1 reliable uplink (docs §9 S1): each diverted uplink DATA datagram carries
+ * the shim's hole-free seq (SR header v2); this server tracks per-member
+ * contiguity in that seq space, NACKs gaps (SR_T_NACK, rate-limited),
+ * suppresses duplicates instead of relaying them twice, and piggybacks the
+ * cumulative received-through seq on every HEARTBEAT. Contiguity is
+ * deliberately NOT tracked in GTD-serial space: aux frames interleave the
+ * shared GTD serials and never reach the server (docs §2.2/§2.9).
+ *
+ * Stage 3 additions (scheduler, downlink NACK + replay window) are layered
+ * on this same loop; see docs §9 (S2 and on - the v2 seq field already
+ * carries the downlink stream seq per destination).
  *
  * Build: make   (Linux, no dependencies beyond libc)
  * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"] [grant]
@@ -62,6 +71,17 @@
 #define SR_TURN_MS_DEFAULT      250u     /* room turn-period estimate before DATA is seen */
 #define SR_GRANT_DROP_MS        80u      /* DATA gaps below this are intra-batch, not turns */
 
+/* S1 reliable uplink (docs §9 S1): contiguity is tracked per member in the
+ * SHIM-SEQ space carried by the v2 SR header (never GTD-serial space - aux
+ * frames interleave that shared counter and never reach the server,
+ * §2.2/§2.9). Gaps NACK back to the sender, which re-transmits from its send
+ * ring; duplicates (behind the contiguous edge or already marked) are
+ * dropped instead of relayed twice; each HEARTBEAT piggybacks the cumulative
+ * received-through seq so the sender can trim its ring. */
+#define SR_RX_WINDOW            64u      /* out-of-order tracking window (bitmap) */
+#define SR_NACK_MS              250u     /* min spacing between NACKs to one member */
+#define SR_NACK_MAX             32u      /* seqs requested per NACK (burst cap) */
+
 typedef struct {
     int used;
     uint8_t slot;
@@ -78,6 +98,11 @@ typedef struct {
     uint32_t grant;        /* last grant sent to this member (0 = none yet) */
     uint32_t grant_cand;   /* computed grant awaiting persistence (anti-flap) */
     uint32_t grant_cand_n; /* consecutive heartbeats computing grant_cand */
+    uint32_t rx_next;      /* S1: next expected uplink DATA seq (highest contiguous + 1) */
+    uint32_t rx_high;      /* S1: highest uplink seq seen */
+    uint64_t rx_ooo;       /* S1: received-beyond-contiguous bitmap, [rx_next..rx_next+63] */
+    uint64_t last_nack;    /* S1: ms of the last NACK sent (rate limit) */
+    uint32_t dl_seq;       /* S1: downlink DATA seq stamped on fan-out (shim NACKs in S2) */
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -174,22 +199,44 @@ static void send_raw(const struct sockaddr_in* to, const uint8_t* buf, uint32_t 
         logf_ts("sendto failed: %s", strerror(errno));
 }
 
-static void send_to(const Room* r, const Member* m, uint8_t type, uint8_t aux,
+static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
                     const uint8_t* payload, uint16_t len)
 {
     (void)r;
+    /* S1: downlink DATA carries a per-destination stream seq (hole-free
+     * fan-out order) so S2 can NACK downlink gaps over the same field */
+    uint32_t seq = (type == SR_T_DATA) ? ++m->dl_seq : 0;
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD];
-    uint32_t n = sr_build(buf, sizeof buf, m->token, type, aux, payload, len);
+    uint32_t n = sr_build(buf, sizeof buf, m->token, type, aux, seq, payload, len);
     if (!n) return;
     send_raw(&m->addr, buf, n);
 }
 
-static void broadcast(const Room* r, uint8_t type, uint8_t aux,
+static void broadcast(Room* r, uint8_t type, uint8_t aux,
                       const uint8_t* payload, uint16_t len, uint8_t except_slot)
 {
     for (int i = 1; i <= SR_MAX_SLOTS; ++i)
         if (r->members[i].used && r->members[i].slot != except_slot)
             send_to(r, &r->members[i], type, aux, payload, len);
+}
+
+/* S1: request re-transmit of uplink seqs [from..to] from the member's send
+ * ring. Rate-limited (SR_NACK_MS): a persisting gap re-fires from the tick
+ * re-NACK and from every further out-of-order DATA, so a lost NACK self-
+ * heals; the range cap keeps a burst from flooding the sender. */
+static void nack_range(Room* r, Member* m, uint32_t from, uint32_t to)
+{
+    if (from == 0 || from > to) return;
+    if (to - from + 1 > SR_NACK_MAX) to = from + SR_NACK_MAX - 1;
+    uint64_t now = now_ms();
+    if (m->last_nack && now - m->last_nack < SR_NACK_MS) return;
+    m->last_nack = now;
+    uint8_t pl[8];
+    memcpy(pl, &from, 4);
+    memcpy(pl + 4, &to, 4);
+    send_to(r, m, SR_T_NACK, 0, pl, 8);
+    if (g_verbose >= 1)
+        logf_ts("NACK slot %u seqs %u..%u (uplink gap)", m->slot, from, to);
 }
 
 static Member* member_by_token(uint32_t token, Room** room_out)
@@ -257,7 +304,7 @@ static uint8_t free_slot(const Room* r)
     return 0;
 }
 
-static void send_slottable(const Room* r)
+static void send_slottable(Room* r)
 {
     uint8_t pl[1 + SR_MAX_SLOTS * 5];
     int members = 0;
@@ -286,7 +333,7 @@ static void send_fleet(const Member* m)
         pl[n++] = (uint8_t)(g_peers[i].port >> 8);
     }
     uint8_t buf[SR_HEADER_LEN + sizeof pl];
-    uint32_t total = sr_build(buf, sizeof buf, m->token, SR_T_FLEET, 0, pl, (uint16_t)n);
+    uint32_t total = sr_build(buf, sizeof buf, m->token, SR_T_FLEET, 0, 0, pl, (uint16_t)n);
     if (total) send_raw(&m->addr, buf, total);
 }
 
@@ -311,6 +358,11 @@ static void drop_member(Room* r, Member* m, const char* reason)
     m->grant = 0;
     m->grant_cand = 0;
     m->grant_cand_n = 0;
+    m->rx_next = 1;        /* S1: seq tracking restarts at the next seat */
+    m->rx_high = 0;
+    m->rx_ooo = 0;
+    m->last_nack = 0;
+    m->dl_seq = 0;
     send_slottable(r);
 }
 
@@ -363,7 +415,7 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
          * (Me/dcoID race at session entry) - seating it would poison the
          * slot table with a zero DPID; the client re-HELLOs once it has one */
         uint8_t buf[SR_HEADER_LEN];
-        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, 0, NULL, 0);
         if (total) send_raw(from, buf, total);
         if (g_verbose >= 1)
             logf_ts("HELLO from %s:%u refused: selfDPID 0 (client will retry)",
@@ -381,7 +433,7 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         pl[9] = (uint8_t)(tb->port >> 8);
         memcpy(pl + 10, &tb->epoch, 4);
         uint8_t buf[SR_HEADER_LEN + sizeof pl];
-        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_REDIRECT, 0, pl, sizeof pl);
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_REDIRECT, 0, 0, pl, sizeof pl);
         if (total) send_raw(from, buf, total);
         if (g_verbose >= 1)
             logf_ts("redirected %s:%u to peer for key %08X (epoch %u)",
@@ -401,7 +453,7 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
             logf_ts("FIND from %s:%u: no room for key %08X yet (NOROOM)",
                     inet_ntoa(from->sin_addr), ntohs(from->sin_port), key32);
         uint8_t buf[SR_HEADER_LEN];
-        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, 0, NULL, 0);
         if (total) send_raw(from, buf, total);
         return;
     }
@@ -416,13 +468,19 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         {
             m->last_seen = now_ms();
             m->dpid = self_dpid;
-            if (g_verbose >= 2)
-                logf_ts("re-HELLO slot %u room %s (re-ack)", m->slot, room_id(r));
-            uint8_t pl[12];
+            if (g_verbose >= 1)
+                logf_ts("re-HELLO slot %u room %s (re-ack, uplink resumes at seq %u)",
+                        m->slot, room_id(r), m->rx_next);
+            /* S1: the uplink seq space is RETAINED across a re-ack (the
+             * member never left the room) - WELCOME tells the client where
+             * to resume so both sides agree after the reconnect blackout */
+            uint8_t pl[16];
             uint32_t t = m->token;
             uint32_t gr = grant_for(m, r->turn_ms);
-            memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4); memcpy(pl + 8, &m->rtt, 4);
-            send_to(r, m, SR_T_WELCOME, m->slot, pl, 12);
+            uint32_t wexp = m->rx_next;
+            memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4);
+            memcpy(pl + 8, &m->rtt, 4); memcpy(pl + 12, &wexp, 4);
+            send_to(r, m, SR_T_WELCOME, m->slot, pl, 16);
             return;
         }
     }
@@ -432,7 +490,7 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
         logf_ts("HELLO from %s:%u refused: room %s full",
                 inet_ntoa(from->sin_addr), ntohs(from->sin_port), room_id(r));
         uint8_t buf[SR_HEADER_LEN];
-        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, NULL, 0);
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_NOROOM, 0, 0, NULL, 0);
         if (total) send_raw(from, buf, total);
         return;
     }
@@ -447,13 +505,16 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
     m->dpid = self_dpid;
     m->addr = *from;
     m->last_seen = m->last_heartbeat = m->last_probe = now_ms();
+    m->rx_next = 1;                        /* S1: fresh uplink seq space */
     m->grant = grant_for(m, r->turn_ms);   /* fresh member: floor grant (2) */
     if (created)
         r->creator_token = m->token;   /* creator == host; pregame only */
-    uint8_t pl[12];
+    uint8_t pl[16];
     uint32_t t = m->token;
-    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &m->grant, 4); memcpy(pl + 8, &m->rtt, 4);
-    send_to(r, m, SR_T_WELCOME, slot, pl, 12);
+    uint32_t wexp = m->rx_next;
+    memcpy(pl + 0, &t, 4); memcpy(pl + 4, &m->grant, 4);
+    memcpy(pl + 8, &m->rtt, 4); memcpy(pl + 12, &wexp, 4);
+    send_to(r, m, SR_T_WELCOME, slot, pl, 16);
     send_slottable(r);
     if (g_peer_count) send_fleet(m);
     logf_ts("slot %u joined room %s as %s (%s:%u) token=%08X",
@@ -463,8 +524,8 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
 
 static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
 {
-    uint32_t token = 0; uint8_t type = 0, aux = 0; const uint8_t* payload = NULL;
-    uint16_t len = sr_parse(d, dlen, &token, &type, &aux, &payload);
+    uint32_t token = 0, seq = 0; uint8_t type = 0, aux = 0; const uint8_t* payload = NULL;
+    uint16_t len = sr_parse(d, dlen, &token, &type, &aux, &seq, &payload);
 
     switch (type)
     {
@@ -482,8 +543,44 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
             return;
         }
         if (aux != m->slot || len == 0) return;
+        if (seq == 0) return;   /* v2 DATA always carries the shim's uplink seq */
         m->last_seen = now_ms();
         r->last_activity = now_ms();
+
+        /* S1 uplink reliability (docs §9 S1): contiguity lives in SHIM-SEQ
+         * space. A duplicate - behind the contiguous edge or already marked
+         * in the window - is dropped WITHOUT a second relay (the receiving
+         * engines dedup by GTD serial natively, but the relay must not fan
+         * a re-send out twice either). A hole NACKs back, rate-limited. */
+        if (seq < m->rx_next ||
+            (seq - m->rx_next < SR_RX_WINDOW &&
+             ((m->rx_ooo >> (seq - m->rx_next)) & 1u)))
+        {
+            if (g_verbose >= 2)
+                logf_ts("DATA slot %u seq %u duplicate (rx_next %u) - not relayed",
+                        m->slot, seq, m->rx_next);
+            return;
+        }
+        if (seq - m->rx_next >= SR_RX_WINDOW) {
+            /* window overflow: the sender outran the tracker by more than
+             * SR_RX_WINDOW - the buried seqs are unrecoverable here (the DP
+             * peer-pull still covers them until S3); NACK the first chunk,
+             * then resume past the jump so the stream is not stuck */
+            logf_ts("DATA slot %u seq %u beyond window (rx_next %u): "
+                    "NACKing %u..%u, resuming past the jump",
+                    m->slot, seq, m->rx_next, m->rx_next,
+                    m->rx_next + SR_NACK_MAX - 1);
+            nack_range(r, m, m->rx_next, m->rx_next + SR_NACK_MAX - 1);
+            m->rx_next = seq + 1;
+            m->rx_ooo = 0;
+        } else {
+            if (seq > m->rx_next)
+                nack_range(r, m, m->rx_next, seq - 1);
+            m->rx_ooo |= 1ull << (seq - m->rx_next);
+            while (m->rx_ooo & 1ull) { m->rx_ooo >>= 1; ++m->rx_next; }
+        }
+        if (seq > m->rx_high) m->rx_high = seq;
+
         /* turn-period estimate: EWMA of relayed-DATA gaps. Gaps below
          * SR_GRANT_DROP_MS are intra-batch (several frames per tick), not
          * turns - ignore them so batching cannot collapse the estimate.
@@ -502,8 +599,8 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         }
         r->last_data = nowD;
         if (g_verbose >= 2)
-            logf_ts("DATA slot %u -> room %s (len %u, t %c(0x%02X))",
-                    m->slot, room_id(r), len,
+            logf_ts("DATA slot %u seq %u -> room %s (len %u, t %c(0x%02X))",
+                    m->slot, seq, room_id(r), len,
                     (payload[0] >= 32 && payload[0] < 127) ? (char)payload[0] : '?',
                     (unsigned)payload[0] & 0xFF);
         ++g_data_relayed;
@@ -558,7 +655,7 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         /* stateless fleet probe: echo, no room/token involved */
         if (len != 4) return;
         uint8_t buf[SR_HEADER_LEN + 4];
-        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_PONG, 0, payload, 4);
+        uint32_t total = sr_build(buf, sizeof buf, 0, SR_T_PONG, 0, 0, payload, 4);
         if (total) send_raw(from, buf, total);
         return;
     }
@@ -649,6 +746,11 @@ static void tick(void)
             if (!m->used) continue;
             room_members++;
             if (now - m->last_seen > SR_KEEPALIVE_TIMEOUT_MS) { drop_member(r, m, "timeout"); continue; }
+            /* S1: a still-open uplink gap re-fires even when no further
+             * out-of-order DATA arrives (the NACK datagram itself may have
+             * been lost); nack_range applies the rate limit */
+            if (m->rx_ooo && m->rx_high > m->rx_next)
+                nack_range(r, m, m->rx_next, m->rx_high - 1);
             if (now - m->last_heartbeat >= SR_HEARTBEAT_MS) {
                 m->last_heartbeat = now;
                 /* anti-flap: a new depth is adopted only after two
@@ -674,12 +776,15 @@ static void tick(void)
                     m->grant_cand_n = 1;
                 }
                 uint32_t gr = m->grant ? m->grant : 2;
-                uint8_t pl[8];
+                uint32_t ack = m->rx_next - 1;  /* S1: cumulative received-through */
+                uint8_t pl[12];
                 memcpy(pl + 0, &m->rtt, 4);
                 memcpy(pl + 4, &gr, 4);
-                send_to(r, m, SR_T_HEARTBEAT, SR_PROTO_VERSION, pl, 8);
+                memcpy(pl + 8, &ack, 4);
+                send_to(r, m, SR_T_HEARTBEAT, SR_PROTO_VERSION, pl, 12);
                 if (g_verbose >= 2)
-                    logf_ts("HEARTBEAT slot %u (rtt %u, grant %u)", m->slot, m->rtt, gr);
+                    logf_ts("HEARTBEAT slot %u (rtt %u, grant %u, ack %u)",
+                            m->slot, m->rtt, gr, ack);
             }
             if (now - m->last_probe >= SR_PROBE_MS) {
                 m->last_probe = now;
