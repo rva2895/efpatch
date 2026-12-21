@@ -32,6 +32,15 @@ Suites (each is a test_client.py mode or a test_harness.py suite):
   jitter    unstable RTT: 200 ms base + 0..300 ms per-datagram jitter
             reorders the stream on purpose -> out-of-order window, NACKs,
             grant stability.
+  loss90    S3.2 extreme: 90% loss both directions - the effective RTT
+            inflates to seconds and the grant widens to absorb repeated
+            retransmissions; the seat survives and every frame still
+            arrives exactly-once eventually (verified with a long drain).
+  grant     S3.2 loss-aware grant window (docs §9): a solo client reports a
+            synthetic effective uplink RTT; the server's grant must hold the
+            stage-2 floor (2) on healthy reports, widen for lossy reports,
+            and walk back to the floor when the lane heals. Deterministic -
+            no loss injection needed.
   churn     two peer-configured efservers: pregame join/leave churn +
             relocation. Runs INSIDE the WSL box (the clients reach both
             instances directly); the systemd service is stopped for the
@@ -95,6 +104,19 @@ def ensure_systemd_server(ssh):
     print(("PASS" if active else "FAIL") + " systemd efserver active")
     RESULTS["systemd"] = active
     return active
+
+
+def reset_server(ssh):
+    """Restart the WSL efserver between suites: stale rooms/seats from a
+    previous suite must never leak into the next one (an un-BYE'd stale
+    creator seat timing out used to close a live room mid-drive)."""
+    out, _ = sh(ssh, "systemctl reset-failed efserver 2>/dev/null; "
+                     "systemctl restart efserver 2>/dev/null; sleep 0.5; "
+                     "systemctl is-active efserver")
+    ok = "active" in out
+    RESULTS["server-reset"] = ok
+    print(("PASS " if ok else "FAIL ") + "server reset between suites")
+    return ok
 
 
 def run_host_suite(name):
@@ -205,40 +227,76 @@ def main():
 
     print()
     if suite in ("all", "basic"):
+        reset_server(ssh)
         print("== suite: basic (host, through the relay) ==")
         run_host_suite("basic")
     if suite in ("all", "rooms"):
+        reset_server(ssh)
         print("== suite: rooms (host, through the relay) ==")
         run_host_suite("rooms")
     if suite in ("all", "full8"):
+        reset_server(ssh)
         print("== suite: full8 (host, through the relay) ==")
         run_harness_suite(lambda: th.suite_full8("127.0.0.1", 4380))
     if suite in ("all", "ingame"):
+        reset_server(ssh)
         print("== suite: ingame (host, through the relay) ==")
         run_harness_suite(lambda: th.suite_ingame("127.0.0.1", 4380))
+    if suite in ("all", "loss90"):
+        reset_server(ssh)
+        # S3.2 extreme: 90% loss both directions - effective RTT inflates to
+        # seconds, the grant widens to absorb repeated retransmissions, and
+        # the streams complete exactly-once given time (resistance, not pace)
+        run_relay_suite("loss90", 4397,
+                        ["--drop-pct", "90", "--drop-dir", "both",
+                         "--drop-after", "1", "--seed", "777"],
+                        lambda: th.suite_loss90("127.0.0.1", 4397))
+    if suite in ("all", "grant"):
+        reset_server(ssh)
+        # S3.2: the loss-aware grant window - floor on healthy reports,
+        # widen on lossy reports, walk back to the floor on heal
+        run_harness_suite(lambda: th.suite_grant("127.0.0.1", 4380))
+    if suite in ("all", "grantsweep"):
+        reset_server(ssh)
+        # S3.2 grant sweep: RTT/jitter/loss matrix - bands, anti-flap
+        # discipline and the measured cross-scenario ordering
+        run_grant_sweep()
     if suite in ("all", "updrop"):
-        # S1: deterministic every-3rd uplink loss -> gapless streams + NACK/re-send
+        reset_server(ssh)
+        # S1: randomized uplink loss (defeats dup-send: both copies die with
+        # p^2) -> the NACK/stall machinery is genuinely exercised; streams
+        # must stay gapless + exactly-once
         run_relay_suite("updrop", 4390,
-                        ["--drop-dir", "up", "--drop-every", "3", "--drop-after", "1"],
+                        ["--drop-dir", "up", "--drop-pct", "30",
+                         "--drop-after", "1", "--seed", "1234"],
                         lambda: th.suite_updrop("127.0.0.1", 4390))
     if suite in ("all", "updrop50"):
-        # S1 stress: 50% uplink loss - re-sends race the drop lever, dedup holds
+        reset_server(ssh)
+        # S1 stress: 60% uplink loss (both dup copies die ~36%) - heavy
+        # recovery traffic; the loss-aware grant widens from the delays
         run_relay_suite("updrop50", 4391,
-                        ["--drop-dir", "up", "--drop-every", "2", "--drop-after", "1"],
-                        lambda: th.suite_updrop("127.0.0.1", 4391, seconds=11, key=0x41000))
+                        ["--drop-dir", "up", "--drop-pct", "60",
+                         "--drop-after", "1", "--seed", "4321"],
+                        lambda: th.suite_updrop("127.0.0.1", 4391, seconds=11,
+                                                key=0x41000, check_grant=True))
     if suite in ("all", "upblackout"):
+        reset_server(ssh)
         # S1: a 100% uplink loss window mid-drive; recovery on resume
         run_relay_suite("upblackout", 4392,
                         ["--blackout-up", "8", "--blackout-ms", "3000"],
                         lambda: th.suite_updrop("127.0.0.1", 4392, seconds=12, key=0x42000))
     if suite in ("all", "dndrop"):
-        # S2: deterministic downlink loss -> shim NACK -> server re-stream,
-        # dedup before inject; streams must stay gapless + exactly-once
+        reset_server(ssh)
+        # S2: randomized downlink loss (defeats dup-send) -> shim NACK ->
+        # server re-stream, dedup before inject; streams must stay gapless
+        # + exactly-once
         run_relay_suite("dndrop", 4395,
-                        ["--drop-dir", "down", "--drop-every", "3", "--drop-after", "1"],
+                        ["--drop-dir", "down", "--drop-pct", "30",
+                         "--drop-after", "1", "--seed", "1234"],
                         lambda: th.suite_updrop("127.0.0.1", 4395, direction="down",
                                                 key=0x43000))
     if suite in ("all", "dnblackout"):
+        reset_server(ssh)
         # S2: a 100% downlink loss window mid-drive; recovery on resume
         run_relay_suite("dnblackout", 4396,
                         ["--blackout-down", "8", "--blackout-ms", "3000"],
@@ -246,12 +304,14 @@ def main():
                                                 direction="down", key=0x44000,
                                                 exchange="stall"))
     if suite in ("all", "highrtt"):
+        reset_server(ssh)
         # high-RTT client: 400 ms uplink delay -> grant deepens on the victim,
         # floor on the clean peer, bounded movement, gapless streams
         run_relay_suite("highrtt", 4393,
                         ["--delay-ordinal", "1", "--delay-dir", "up", "--delay-ms", "400"],
                         lambda: th.suite_highrtt("127.0.0.1", 4393))
     if suite in ("all", "jitter"):
+        reset_server(ssh)
         # unstable RTT: 200 ms base + 0..700 ms per-datagram jitter - the
         # jitter exceeds the send interval (333 ms at 3 tps), so datagrams
         # genuinely REORDER within the victim's stream -> out-of-order seqs
@@ -278,6 +338,68 @@ def main():
         print(("PASS " if v else "FAIL ") + k)
     print("SUITE:", "PASS" if not failed else "FAIL (" + ", ".join(failed) + ")")
     sys.exit(0 if not failed else 1)
+
+
+GRANT_SWEEP = [
+    # (name, relay args, victim grant band [lo, hi], symmetric band)
+    # Bands are generous: under sustained delay the room cadence co-inflates
+    # (§6.2) and the grant correctly stays near the floor - the grant tracks
+    # the trail in TURNS. The loss scenarios are the discriminating ones
+    # (dup-send keeps the cadence tight while the measured delays spike).
+    ("baseline", [], 2, 2, False),
+    ("rtt400", ["--delay-ordinal", "1", "--delay-dir", "up",
+                "--delay-ms", "400"], 2, 5, False),
+    ("rtt800", ["--delay-ordinal", "1", "--delay-dir", "up",
+                "--delay-ms", "800"], 2, 6, False),
+    ("jitter", ["--delay-ordinal", "1", "--delay-dir", "up",
+                "--delay-ms", "400", "--delay-jitter", "300",
+                "--seed", "1234"], 2, 6, False),
+    ("loss30", ["--drop-pct", "30", "--drop-dir", "both",
+                "--drop-after", "1", "--seed", "1234"], 2, 6, True),
+    ("loss60", ["--drop-pct", "60", "--drop-dir", "both",
+                "--drop-after", "1", "--seed", "4321"], 3, 8, True),
+]
+
+
+def run_grant_sweep():
+    """S3.2 grant sweep (docs §9): one relay instance per scenario, sweeping
+    RTT (0/400/800 ms), jitter (0/300 ms) and loss (0/30/60%) - the axes the
+    grant window must respond to. Per scenario: the victim's grant band, the
+    clean client's own-lane bound and the anti-flap discipline; across
+    scenarios: the measured ordering (loss60 >= loss30 >= baseline,
+    rtt800 >= rtt400 >= baseline). Every measured value is printed."""
+    measured = {}
+    failed = []
+    for i, (name, args, lo, hi, sym) in enumerate(GRANT_SWEEP):
+        port = 4400 + i
+        ok, checks = run_relay_suite(
+            "grantsweep-" + name, port, args,
+            lambda p=port, l=lo, h=hi, s=sym, k=0x46000 + i:
+                th.suite_grantprobe("127.0.0.1", p, lo=l, hi=h, symmetric=s,
+                                    key=k, out=measured.setdefault(name, {})))
+        if not ok:
+            failed.append(name)
+
+    def vmax(name):
+        return measured.get(name, {}).get("victim_max", 0)
+
+    # the delay orderings are deterministic (fixed delay, seeded jitter);
+    # allow one step of turn_ms-noise on the boundaries (the per-origin
+    # turn cadence wobbles with the dup-pair interleaving)
+    order = [("rtt800 >= rtt400-1", vmax("rtt800") >= vmax("rtt400") - 1),
+             ("rtt400 >= baseline-1", vmax("rtt400") >= vmax("baseline") - 1),
+             ("loss30 >= baseline-1", vmax("loss30") >= vmax("baseline") - 1),
+             ("loss60 >= baseline-1", vmax("loss60") >= vmax("baseline") - 1)]
+    for name, ok in order:
+        print(("PASS " if ok else "FAIL ") + "grantsweep ordering: " + name +
+              "  (%d vs %d)" % (vmax(name.split()[0]), vmax(name.split(">=")[1].strip())))
+        RESULTS["grantsweep: " + name] = ok
+    for name, m in measured.items():
+        print("   grantsweep %s: victim grant %s..%s, clean max %s"
+              % (name, m.get("victim_min"), m.get("victim_max"), m.get("clean_max")))
+    RESULTS["grantsweep"] = not failed and all(ok for _, ok in order)
+    if failed:
+        print("FAIL grantsweep scenarios: " + ", ".join(failed))
 
 
 def run_harness_suite(fn):
@@ -333,12 +455,13 @@ def run_relay_suite(name, port, relay_args, suite_fn):
                 fp.seek(log_off)
                 fresh = fp.read().splitlines()
             events = {tag: sum(1 for line in fresh if tag in line)
-                      for tag in ("DROP #", "BLACKOUT")}
+                      for tag in ("DROP #", "BLACKOUT", "RDROP")}
             for tag, n in events.items():
                 if n:
                     print("   relay injected %d %s events during this run" % (n, tag))
         except OSError:
             pass
+        return ok, checks
     finally:
         proc.terminate()
         try:

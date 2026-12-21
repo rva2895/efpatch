@@ -39,7 +39,13 @@ CREATE_NO_WINDOW = 0x08000000      # keep wsl.exe console flashes invisible
 
 LISTEN_ADDR = ("127.0.0.1", 4380)
 WSL_PORT = 4380
-RESOLVE_EVERY = 30.0     # seconds between WSL IP re-resolutions (resolver thread)
+RESOLVE_EVERY = 10.0     # seconds between WSL IP re-resolutions (resolver thread).
+                         # 30 s made every WSL re-IP a ~30 s uplink blackout: the
+                         # uplink sockets send into the stale IP until re-pointed
+                         # (the sends die silently, swallowed) - HELLOs, keepalives
+                         # and everything else vanish; the efserver then times its
+                         # members out at +10 s. 10 s bounds the blackout to the
+                         # suite join windows.
 RESOLVE_TIMEOUT = 5.0    # per-command subprocess timeout
 IDLE_TIMEOUT = 120.0     # drop per-client uplinks idle longer than this
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "udp_relay.log")
@@ -183,6 +189,8 @@ SR_MAGIC = 0x53524742      # 'SRGB'
 SR_T_DATA = 3
 
 _drop_cfg = None           # argparse namespace, None = disabled
+_pct_cfg = None            # argparse namespace, None = disabled
+_pct_state = {"n": 0, "last": 0.0}
 _delay_cfg = None          # argparse namespace, None = disabled
 _blackout_cfg = None       # argparse namespace, None = disabled
 _blackout_state = {"n": 0, "last": 0.0}
@@ -231,6 +239,32 @@ def drop_should_drop(data, client_ep, direction, now):
         log(f"DROP #{n} dir={direction} client={client_ep[1]} origin={origin} "
             f"(every {_drop_cfg.drop_every})")
     return hit
+
+
+def pct_should_drop(data, client_ep, direction, now):
+    """True with --drop-pct probability per DATA datagram (independent,
+    seeded). Unlike the deterministic every-Kth lever - whose adjacent
+    counter slots can never both be drop-slots, so it cannot defeat
+    proactive duplicate transmission - this kills both copies of a pair
+    with p^2 probability, which is what genuinely exercises the NACK/stall
+    recovery machinery once dup-send exists."""
+    if not _pct_cfg or not _pct_cfg.drop_pct:
+        return False
+    if _pct_cfg.drop_dir not in ("both", direction):
+        return False
+    if _pct_cfg.drop_peer and client_ep[1] != _pct_cfg.drop_peer:
+        return False
+    if now - _pct_cfg.t0 < _pct_cfg.drop_after:
+        return False
+    if not is_sr_data(data):
+        return False
+    if _rng.random() * 100.0 >= _pct_cfg.drop_pct:
+        return False
+    _pct_state["n"] += 1
+    if now - _pct_state["last"] >= 1.0:
+        _pct_state["last"] = now
+        log(f"RDROP dir={direction} count={_pct_state['n']} (pct={_pct_cfg.drop_pct}%)")
+    return True
 
 
 def delay_hold(data, client_ep, direction, now):
@@ -312,9 +346,16 @@ def parse_drop_args(argv):
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--drop-every", type=int, default=0, metavar="K",
                    help="drop every Kth game DATA datagram (0 = off, default)")
+    p.add_argument("--drop-pct", type=int, default=0, metavar="P",
+                   help="drop each game DATA datagram independently with P%% "
+                        "probability (0 = off). Unlike --drop-every, this "
+                        "defeats proactive duplicate transmission (both "
+                        "copies die with p^2), so it genuinely exercises the "
+                        "NACK/stall recovery machinery; use --seed to pin")
     p.add_argument("--drop-dir", choices=("down", "up", "both"), default="down",
                    help="down = efserver->client (receiver-side loss), "
-                        "up = client->efserver (sender-side loss)")
+                        "up = client->efserver (sender-side loss); applies "
+                        "to --drop-every and --drop-pct")
     p.add_argument("--drop-after", type=float, default=20.0, metavar="S",
                    help="arm the loss only S seconds after relay start")
     p.add_argument("--drop-skip", type=int, default=0, metavar="N",
@@ -364,10 +405,18 @@ def parse_drop_args(argv):
 
 
 def main():
-    global _drop_cfg, _delay_cfg, _blackout_cfg, _rng
+    global _drop_cfg, _pct_cfg, _delay_cfg, _blackout_cfg, _rng
     drop_args = parse_drop_args(sys.argv[1:])
     if drop_args.seed:
         _rng.seed(drop_args.seed)
+    if drop_args.drop_pct:
+        if not hasattr(drop_args, "t0"):
+            drop_args.t0 = time.time()
+        _pct_cfg = drop_args
+        log(f"random loss armed: {drop_args.drop_pct}% per DATA datagram "
+            f"dir={drop_args.drop_dir} after {drop_args.drop_after:g}s "
+            f"(defeats duplicate transmission; seed "
+            f"{drop_args.seed or 'system'})")
     if drop_args.drop_every:
         drop_args.t0 = time.time()
         drop_args.counts = {}
@@ -472,6 +521,7 @@ def main():
                     last_seen[ep] = now
                     if not blackout_should_drop(data, "up", now) \
                             and not drop_should_drop(data, ep, "up", now) \
+                            and not pct_should_drop(data, ep, "up", now) \
                             and not delay_hold(data, ep, "up", now):
                         try:
                             up.send(data)
@@ -489,6 +539,7 @@ def main():
                     if data:
                         if drop_should_drop(data, ep, "down", now) \
                                 or blackout_should_drop(data, "down", now) \
+                                or pct_should_drop(data, ep, "down", now) \
                                 or delay_hold(data, ep, "down", now):
                             continue
                         try:
