@@ -282,18 +282,21 @@ def delay_flush(mappings, listen):
 
 
 def blackout_should_drop(data, direction, now):
-    """True inside the armed window: every uplink DATA datagram is
+    """True inside an armed window: every DATA datagram on that leg is
     blackholed - a 100% packet-loss window (control frames always pass, so
     the seat and the heartbeat stay alive; only the sim stream is severed).
-    While the window lasts the server is blind to the holes (nothing arrives
-    behind them); recovery must come from the S1 lane once traffic resumes:
-    out-of-order arrivals NACK the backlog, and the sender's stall timer
-    covers anything the window swallowed with no follower."""
-    if not _blackout_cfg or direction != "up":
+    --blackout-up severs client->efserver, --blackout-down efserver->client.
+    While the window lasts the receiving side is blind to the holes (nothing
+    arrives behind them); recovery must come from the S1/S2 lanes once
+    traffic resumes: out-of-order arrivals NACK the backlog, and the
+    sender's stall timer covers anything the window swallowed with no
+    follower."""
+    if not _blackout_cfg or not is_sr_data(data):
         return False
-    if not is_sr_data(data):
+    arm = _blackout_cfg.blackout_up if direction == "up" else _blackout_cfg.blackout_down
+    if not arm:
         return False
-    start = _blackout_cfg.t0 + _blackout_cfg.blackout_up
+    start = _blackout_cfg.t0 + arm
     end = start + _blackout_cfg.blackout_ms / 1000.0
     if not (start <= now <= end):
         return False
@@ -301,7 +304,7 @@ def blackout_should_drop(data, direction, now):
     st["n"] += 1
     if now - st["last"] >= 1.0:
         st["last"] = now
-        log(f"BLACKOUT dir=up count={st['n']} (100% uplink DATA loss window)")
+        log(f"BLACKOUT dir={direction} count={st['n']} (100% DATA loss window)")
     return True
 
 
@@ -345,11 +348,17 @@ def parse_drop_args(argv):
                    help="RNG seed for --delay-jitter (0 = system entropy)")
     p.add_argument("--blackout-up", type=float, default=0.0, metavar="S",
                    help="arm a 100%% uplink DATA loss window at S seconds "
-                        "after relay start (0 = off): every uplink DATA "
-                        "datagram inside the window is blackholed, control "
-                        "frames pass")
+                        "after relay start (0 = off): every client->efserver "
+                        "DATA datagram inside the window is blackholed, "
+                        "control frames pass")
+    p.add_argument("--blackout-down", type=float, default=0.0, metavar="S",
+                   help="arm a 100%% downlink DATA loss window at S seconds "
+                        "after relay start (0 = off): every "
+                        "efserver->client DATA datagram inside the window is "
+                        "blackholed, control frames pass")
     p.add_argument("--blackout-ms", type=int, default=3000, metavar="MS",
-                   help="duration of the --blackout-up window (default 3000)")
+                   help="duration of the --blackout-up/--blackout-down "
+                        "window (default 3000)")
     args, _ = p.parse_known_args(argv)
     return args
 
@@ -376,12 +385,17 @@ def main():
         jit = f" +0..{drop_args.delay_jitter} ms jitter" if drop_args.delay_jitter else ""
         log(f"delay injection armed: {drop_args.delay_ms} ms{jit} "
             f"dir={drop_args.delay_dir} victim={sel} (simulated slow link)")
-    if drop_args.blackout_up:
+    if drop_args.blackout_up or drop_args.blackout_down:
         if not hasattr(drop_args, "t0"):
             drop_args.t0 = time.time()
         _blackout_cfg = drop_args
-        log(f"blackout armed: 100% uplink DATA loss {drop_args.blackout_up:g}s "
-            f".. +{drop_args.blackout_ms} ms (control frames pass)")
+        dirs = []
+        if drop_args.blackout_up:
+            dirs.append("up@%gs" % drop_args.blackout_up)
+        if drop_args.blackout_down:
+            dirs.append("down@%gs" % drop_args.blackout_down)
+        log(f"blackout armed: 100% DATA loss {', '.join(dirs)} "
+            f"for {drop_args.blackout_ms} ms (control frames pass)")
     listen_port = drop_args.listen_port
 
     t = threading.Thread(target=resolver_thread, name="wsl-resolver", daemon=True)
@@ -474,6 +488,7 @@ def main():
                         continue
                     if data:
                         if drop_should_drop(data, ep, "down", now) \
+                                or blackout_should_drop(data, "down", now) \
                                 or delay_hold(data, ep, "down", now):
                             continue
                         try:

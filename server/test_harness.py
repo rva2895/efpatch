@@ -115,6 +115,19 @@ class Client:
         self.grants = []                        # (mono, grant) heartbeat history
         self.rtts = []                          # (mono, rtt) heartbeat history
         self._last_retransmit = 0.0
+        # S2 downlink reliability (mirrors the shim): track the per-
+        # destination fan-out seq, NACK holes (rate-limited + re-fired),
+        # dedup re-stream copies before recording, abandon after 2 s
+        self.dl_next = 1
+        self.dl_high = 0
+        self.dl_ooo = 0
+        self.dl_gap_since = 0.0
+        self.dl_last_nack = 0.0
+        self.dl_nacks_tx = 0
+        self.dl_ooo_rx = 0                      # out-of-order downlink arrivals
+        self.dl_dups = 0                        # re-stream copies deduped
+        self.dl_silence_max = 0.0               # max gap between DATA arrivals
+        self._dl_last_rx = 0.0
         self.lock = threading.Lock()
         self.keepalive = True
         self._stop = threading.Event()
@@ -137,6 +150,7 @@ class Client:
                 d, frm = self.sock.recvfrom(2048)
             except socket.timeout:
                 self._retransmit_stale()       # 50 ms cadence stall check
+                self._dl_poll()                # S2 downlink hole upkeep
                 continue
             except ConnectionResetError:
                 # Windows surfaces a stale ICMP port-unreachable as
@@ -181,6 +195,11 @@ class Client:
                             self.tx_seq = exp - 1
                             for k in [k for k in self.ring if k < exp]:
                                 del self.ring[k]
+                            # S2: fresh downlink seq space on a genuine (re)join
+                            self.dl_next = 1
+                            self.dl_high = 0
+                            self.dl_ooo = 0
+                            self.dl_gap_since = 0.0
                         self.joined.set()
                     elif t == T_SLOTTABLE:
                         cnt = pl[0]
@@ -192,8 +211,44 @@ class Client:
                         self.slottables.append((now, dict(tbl)))
                     elif t == T_DATA:
                         turn = struct.unpack("<I", pl[4:8])[0] if len(pl) >= 8 else 0
-                        self.data.append((now, aux, turn, pl[0], bytes(pl)))
-                        self.data_by_origin.setdefault(aux, []).append(turn)
+                        if self._dl_last_rx:
+                            sil = now - self._dl_last_rx
+                            if sil > self.dl_silence_max:
+                                self.dl_silence_max = sil
+                        self._dl_last_rx = now
+                        # S2 downlink tracking: dedup re-stream copies, NACK
+                        # holes (out-of-order arrivals re-fire while the hole
+                        # persists); injection-order is not gated - recorded
+                        # only once per seq, exactly like the engine executes
+                        # the first copy
+                        dup = False
+                        if seq:
+                            if seq < self.dl_next or \
+                                    (seq - self.dl_next < 64 and
+                                     (self.dl_ooo >> (seq - self.dl_next)) & 1):
+                                dup = True
+                                self.dl_dups += 1
+                            elif seq - self.dl_next >= 64:
+                                self.dl_next = seq + 1
+                                self.dl_ooo = 0
+                                self.dl_gap_since = 0.0
+                            else:
+                                if seq > self.dl_next:
+                                    if not self.dl_gap_since:
+                                        self.dl_gap_since = now
+                                    self._dl_nack(self.dl_next, seq - 1, now)
+                                    self.dl_ooo_rx += 1
+                                self.dl_ooo |= 1 << (seq - self.dl_next)
+                                while self.dl_ooo & 1:
+                                    self.dl_ooo >>= 1
+                                    self.dl_next += 1
+                                if not self.dl_ooo:
+                                    self.dl_gap_since = 0.0
+                            if seq > self.dl_high:
+                                self.dl_high = seq
+                        if not dup:
+                            self.data.append((now, aux, turn, pl[0], bytes(pl)))
+                            self.data_by_origin.setdefault(aux, []).append(turn)
                     elif t == T_HEARTBEAT and len(pl) >= 8:
                         hrtt, hgrant = struct.unpack("<II", pl[:8])
                         self.rtts.append((now, hrtt))
@@ -249,7 +304,12 @@ class Client:
     def _ka_loop(self):
         while not self._stop.wait(1.0):
             if self.keepalive and self.member_id is not None and self.server:
-                self._send(T_KEEPALIVE, 0, b"")
+                # S2: payload +4 B = received-through downlink seq - efserver's
+                # stall timer re-streams fan-out datagrams this ack lags (the
+                # downlink tail-loss mirror of the uplink stall re-send)
+                with self.lock:
+                    dlack = self.dl_next - 1
+                self._send(T_KEEPALIVE, 0, struct.pack("<I", dlack))
 
     # -- lifecycle ----------------------------------------------------------
     def join(self, ip, port, key, expected, host, timeout=6.0, follow=True):
@@ -301,6 +361,42 @@ class Client:
             seq = self.tx_seq
             self.ring[seq] = (payload, time.monotonic())
         self._send(T_DATA, self.member_id, payload, seq=seq)
+
+    def _dl_nack(self, lo, hi, now):
+        """S2: request the server re-stream downlink seqs [lo, hi] from its
+        per-member replay ring. Rate-limited to 250 ms; the receive poll and
+        further out-of-order arrivals keep re-firing while a hole persists,
+        so a lost NACK self-heals."""
+        if not lo or hi < lo:
+            return
+        if hi - lo + 1 > 32:                   # mirror the server's burst cap
+            hi = lo + 31
+        if now - self.dl_last_nack < 0.25:
+            return
+        self.dl_last_nack = now
+        self.dl_nacks_tx += 1
+        self._send(T_NACK, 0, struct.pack("<II", lo, hi))
+
+    def _dl_poll(self):
+        """S2 (50 ms receive-poll cadence): keep NACKing an open downlink
+        hole; abandon it after 2 s - the server's replay ring no longer
+        holds it (ring wrap / re-streams also lost), so resume at the
+        oldest held frame; the lost frames fall to the DP peer-pull until
+        S3 retires it."""
+        now = time.monotonic()
+        with self.lock:
+            if not self.dl_ooo:
+                return
+            self._dl_nack(self.dl_next, self.dl_high - 1, now)
+            if self.dl_gap_since and now - self.dl_gap_since > 2.0:
+                shift = 0
+                bits = self.dl_ooo
+                while not (bits & 1):
+                    bits >>= 1
+                    shift += 1
+                self.dl_ooo >>= shift
+                self.dl_next += shift
+                self.dl_gap_since = 0.0
 
     def _retransmit_stale(self):
         """S1 sender-side tail recovery (mirrors the shim's pump timer):
@@ -729,18 +825,20 @@ def suite_ingame(ip, port, seconds=8):
     return not problems, checks
 
 
-def suite_updrop(ip, port, seconds=9, key=0x40000):
-    """S1 uplink reliability (docs §9 S1): the relay serving (ip, port) must
-    be armed with an uplink loss lever (--drop-dir up --drop-every K, or a
-    --blackout-up window). Uplink DATA datagrams are then blackholed
-    deterministically; the shim/harness send ring + server NACK + cumulative
-    HEARTBEAT ACK + stall timer must recover every one, so the receiving
-    clients' per-origin turn streams remain COMPLETE (no holes, no
-    duplicates) DESPITE the drops, the connection survives the loss window,
-    and the NACK/re-send exchange is visible in the harness counters.
+def suite_updrop(ip, port, seconds=9, key=0x40000, direction="up", exchange="nack"):
+    """S1/S2 stream reliability (docs §9 S1/S2): the relay serving (ip, port)
+    must be armed with a loss lever in `direction` (--drop-dir up|down
+    --drop-every K, or --blackout-up/--blackout-down with --blackout-ms).
+    DATA datagrams are then blackholed deterministically on that leg; the
+    send/replay rings + NACK + cumulative ACK + stall timers must recover
+    every one, so the receiving clients' per-origin turn streams remain
+    COMPLETE (no holes, no duplicates) DESPITE the drops, the connection
+    survives the loss window, and the NACK/re-send exchange is visible in
+    the harness counters.
 
-    Without S1 the dropped uplink frame never reaches efserver: the GTD
-    frame is lost to the turn stream and every receiver's stream has a
+    Without S1 (up) the dropped uplink frame never reaches efserver; without
+    S2 (down) the dropped fan-out never reaches the receiver: either way the
+    GTD frame is lost to the turn stream and every receiver's stream has a
     permanent hole - this suite fails on the gapless check."""
     checks = {}
     problems = []
@@ -765,14 +863,33 @@ def suite_updrop(ip, port, seconds=9, key=0x40000):
 
     sent = {c.member_id: c.tx_seq for c in clients}
     ok_v, probs = verify_lockstep_gapless(clients, sent=sent, timeout=6.0)
-    check("per-origin turn streams gapless + exactly-once WITH uplink loss",
+    check("per-origin turn streams gapless + exactly-once WITH %s loss" % direction,
           ok_v, "; ".join(probs[:3]))
 
-    nacks = sum(c.nacks_rx for c in clients)
-    resends = sum(c.resends_tx for c in clients)
-    check("NACK/re-send exchange observed", nacks > 0 and resends > 0,
-          "nacks_rx=%d resends_tx=%d (0 => the relay loss lever is not armed)"
-          % (nacks, resends))
+    if direction == "up":
+        nacks = sum(c.nacks_rx for c in clients)
+        resends = sum(c.resends_tx for c in clients)
+        check("NACK/re-send exchange observed", nacks > 0 and resends > 0,
+              "nacks_rx=%d resends_tx=%d (0 => the relay loss lever is not armed)"
+              % (nacks, resends))
+    elif exchange == "nack":
+        nacks = sum(c.dl_nacks_tx for c in clients)
+        ooo = sum(c.dl_ooo_rx for c in clients)
+        check("downlink NACK/re-stream exchange observed", nacks > 0 and ooo > 0,
+              "dl_nacks_tx=%d dl_ooo_rx=%d (0 => the relay loss lever is not armed)"
+              % (nacks, ooo))
+    else:
+        # 100% down window: the receiver is blind while it lasts (no
+        # out-of-order arrivals => no NACKs); recovery runs through the
+        # keepalive-ack -> stall-timer -> replay path. A multi-second DATA
+        # silence followed by a complete stream IS the recovered-exchange
+        # evidence (the originals were dropped by the relay - only replay
+        # copies can have filled the backlog).
+        sil = max(c.dl_silence_max for c in clients)
+        dups = sum(c.dl_dups for c in clients)
+        check("downlink blackout recovered via ack/replay (silence + complete stream)",
+              sil > 2.0, "max DATA silence=%.1f s, deduped replay copies=%d"
+              % (sil, dups))
 
     acked = all(c.acked_through > 0 for c in clients)
     check("cumulative ACK (HEARTBEAT received-through) advanced", acked,

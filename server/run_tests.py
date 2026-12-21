@@ -19,6 +19,13 @@ Suites (each is a test_client.py mode or a test_harness.py suite):
             S1: a 100% uplink loss window (3 s) mid-drive - the server is
             blind while it lasts; recovery on resume via NACK + the sender
             stall timer; the seat must survive (keepalives pass).
+  dndrop    S2 downlink reliability (docs §9 S2): deterministic every-3rd
+            downlink drop - the shim NACKs, efserver re-streams from the
+            per-member replay ring, re-stream copies are deduped before
+            inject; gapless + exactly-once streams.
+  dnblackout
+            S2: a 100% downlink loss window (3 s) mid-drive; recovery on
+            resume via shim NACK + server replay ring; the seat survives.
   highrtt   400 ms uplink delay on one client: AUTO grant deepens on the
             victim, clean peer stays at 2, bounded grant movement
             (anti-flap), gapless streams.
@@ -224,6 +231,20 @@ def main():
         run_relay_suite("upblackout", 4392,
                         ["--blackout-up", "8", "--blackout-ms", "3000"],
                         lambda: th.suite_updrop("127.0.0.1", 4392, seconds=12, key=0x42000))
+    if suite in ("all", "dndrop"):
+        # S2: deterministic downlink loss -> shim NACK -> server re-stream,
+        # dedup before inject; streams must stay gapless + exactly-once
+        run_relay_suite("dndrop", 4395,
+                        ["--drop-dir", "down", "--drop-every", "3", "--drop-after", "1"],
+                        lambda: th.suite_updrop("127.0.0.1", 4395, direction="down",
+                                                key=0x43000))
+    if suite in ("all", "dnblackout"):
+        # S2: a 100% downlink loss window mid-drive; recovery on resume
+        run_relay_suite("dnblackout", 4396,
+                        ["--blackout-down", "8", "--blackout-ms", "3000"],
+                        lambda: th.suite_updrop("127.0.0.1", 4396, seconds=12,
+                                                direction="down", key=0x44000,
+                                                exchange="stall"))
     if suite in ("all", "highrtt"):
         # high-RTT client: 400 ms uplink delay -> grant deepens on the victim,
         # floor on the clean peer, bounded movement, gapless streams
