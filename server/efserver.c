@@ -35,11 +35,16 @@
  * abandons a hole after 2 s (the DP peer-pull covers it until S3).
  *
  * Stage 3 additions (scheduler) are layered on this same loop; see docs §9.
+ * S4+S5 stream mode (docs §9) arms per room on the first TURNBASE: the room
+ * runs server-authoritative collection windows (stamped '>' echo fan-out,
+ * 'D' telemetry consumption, per-close RELEASE grants, the lag controller).
+ * Rooms without TURNBASE keep the stage-3 relay behavior byte-identical.
  *
  * Build: make   (Linux, no dependencies beyond libc)
- * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"] [grant]
+ * Run:   ./efserver [port] [verbose] ["ip:port,ip:port"] [grant] [w_desired]
  *        (default 4380/udp; grant absent/0 = AUTO per member from measured
- *         RTT vs the room's turn period, docs §6; nonzero = fixed depth)
+ *         RTT vs the room's turn period, docs §6; nonzero = fixed depth;
+ *         w_desired = the stream-mode target turn duration, default 250 ms)
  */
 
 #define _GNU_SOURCE
@@ -119,6 +124,62 @@
                                          * 150 ms keepalive ack cadence detects the lag
                                          * well inside this) */
 
+/* S4+S5 stream mode (docs §9): the server owns the turn clock. Collection
+ * windows close on the shared schedule (BF x G ms per turn, steered toward
+ * W_desired); each close releases the stamped '>' set and then the
+ * per-member RELEASE {grant_turn, BF, G}. The lag controller adapts G from
+ * the upstream 'D' telemetry (announced[m] = A - inc[m]): lag >= HIGH for
+ * PERSIST consecutive windows coarsens the step (a machine can't keep up
+ * the sim), lag <= LOW for PERSIST windows refines it. Loss NEVER triggers
+ * the controller - under the v3 lanes every granted turn is delivered
+ * eventually-once, a lossy client executes turns at real-time pace and its
+ * announce tracks the grant frontier, so lag stays flat. A member silent
+ * past SR_STREAM_FRESH_MS is excluded from the measurement (a stale
+ * announce is a death, not slowness) and pauses the stream for the §9 S2
+ * grace before the vanilla wait-timeout flow takes over. */
+#define SR_STREAM_W_MS          250u     /* W_desired: target turn duration (argv[5]) */
+#define SR_STREAM_G_MIN         17u      /* granularity floor (the patched engine clamp) */
+#define SR_STREAM_G_MAX         200u     /* vanilla 2000 ms turn cap territory */
+#define SR_STREAM_TURN_MAX      2000u    /* vanilla cap: BF x G <= this */
+#define SR_STREAM_LAG_HIGH      3u       /* lag >= this: the field waits on a member */
+#define SR_STREAM_LAG_LOW       1u       /* lag <= this: headroom for finer steps */
+#define SR_STREAM_PERSIST       2u       /* consecutive windows required (anti-flap) */
+#define SR_STREAM_SILENCE_MS    1200u    /* member silence that pauses the stream (the
+                                          * 150 ms keepalive cadence makes any real gap
+                                          * far shorter; 30% loss cannot silence it) */
+#define SR_STREAM_HOLD_MS       5000u    /* silence grace (docs §9 S2 amendment): hold
+                                          * the turn stream, then stop covering - the
+                                          * vanilla wait-timeout flow takes over */
+#define SR_STREAM_FRESH_MS      3000u    /* a member silent this long is excluded from
+                                          * the lag measurement */
+#define SR_WIN_MAX              128u     /* '>' frames collected per window (burst cap;
+                                          * overflow is logged - the echo IS the
+                                          * execution, so an overflow drop is a lost
+                                          * command) */
+/* The schedule-change protocol (docs §9, 'S' synthesis): the shim stamps
+ * ExecTurn = grant_turn + SR_SCHED_MARGIN (the turn-indexed applier applies
+ * the change at the same reload everywhere), and the controller changes the
+ * schedule at most once per SR_SCHED_COOLDOWN windows and ONLY while every
+ * fresh member's delivery is caught up (sr_delivered == the release
+ * frontier). The deferral is sound by the contiguous-ack property: when the
+ * debt is zero, the member's ack covers every earlier datagram INCLUDING the
+ * previous 'S', so the new 'S' always arrives (promptly, on all clients)
+ * well before its ExecTurn - the engine's single-pending SetFutureSpeedChange
+ * guard can never drop a change on one client and apply it on another (the
+ * non-deterministic schedule divergence the mock-engine game exposed). */
+#define SR_SCHED_MARGIN         4u       /* turns between the release and ExecTurn */
+#define SR_SCHED_COOLDOWN       5u       /* windows between schedule changes */
+#define SR_DL_RING              512u     /* downlink replay ring depth (per member):
+                                          * the stream-mode fan-out is denser than
+                                          * the stage-3 relay's (the released set +
+                                          * the release per window, per member) -
+                                          * at 128 a hole not recovered within
+                                          * ~128 newer datagrams wrapped the ring
+                                          * and became permanently unrecoverable
+                                          * (the 30% mock-engine game abandoned a
+                                          * 3-turn hole); 512 gives the S2 lanes
+                                          * ~4x the recovery headroom */
+
 typedef struct {
     int used;
     uint8_t slot;
@@ -147,7 +208,7 @@ typedef struct {
                             * in replayed ring copies are ignored) */
     uint32_t tr_hmask;     /* v3: last decoded hmask (acted-on marker) */
     /* S2 downlink replay ring: fan-out datagrams retained byte-identical for
-     * this member, indexed dl_seq & 127 - a shim NACK re-streams from here
+     * this member, indexed dl_seq & (SR_DL_RING-1) - a shim NACK re-streams from here
      * (docs §9 S2). ~144 KB per member; stale slots are harmless (the
      * stored seq must match the requested one). `when` feeds the per-member
      * delivery-delay measurement (fan-out -> ack), the loss-aware grant's
@@ -159,7 +220,7 @@ typedef struct {
         /* v3: retained datagram INCLUDES the reverse-state trailer
          * (send-time view; stale on replay - receivers take max(rack)) */
         uint8_t dg[SR_HEADER_LEN + SR_MAX_PAYLOAD + SR_TRAILER_LEN];
-    } dl_ring[128];
+    } dl_ring[SR_DL_RING];
     /* S3.2 grant window (docs §9): the grant sizes from the WORST effective
      * delivery delay over a sliding window (SR_GRANT_WIN_S x 1 s buckets) -
      * the ack-lockstep gate stalls on the worst delivery, not the mean, so
@@ -177,6 +238,26 @@ typedef struct {
                                N-client interleaving and to the proactive duplicates;
                                the room-level last_data cannot do both) */
     uint64_t last_grant_eval;/* ms of the last grant evaluation (1 s window) */
+    /* S4+S5 stream mode (docs §9): per-member announce decoding. The
+     * upstream 'D' telemetry carries A = the member's current_turn + its
+     * own inc (CommOut stamps ExecuteOnTurn = CommandTurnIncrement +
+     * current_turn); announced = A - inc[m] is the member's progress turn -
+     * the lag controller's input. inc is frozen at the member's TURNBASE
+     * (the stage-2 grant is retired with the ack mesh; a stable inc keeps
+     * the decode stable). */
+    uint32_t sr_inc;       /* the member's announce grant depth (TURNBASE) */
+    uint32_t sr_announced; /* last decoded progress turn (A - inc) */
+    /* S4+S5: the lag controller's DELIVERED frontier - the grant_turn of the
+     * last RELEASE datagram this member has ACKED (its dl_ack covers the
+     * interleaved DATA+RELEASE seq space; sr_relw maps the seqs back to
+     * grants). lag = delivered - announced measures the member's ENGINE
+     * trail against what it actually HAS: under loss the ack stalls (the
+     * delivered frontier stalls with it, the announced catches up - lag
+     * stays flat, loss never triggers the controller); a genuinely slow
+     * machine consumes turns slower than its clean downlink delivers them
+     * (lag grows - G coarsens). The clean split, docs §9. */
+    uint32_t sr_delivered;
+    uint32_t sr_relw[SR_DL_RING]; /* RELEASE dl seq -> grant_turn (parallel to the dl ring) */
     struct {               /* member's measured RTT to fleet peers (REPORT) */
         uint32_t ip;
         uint16_t port;
@@ -198,6 +279,34 @@ typedef struct {
     uint64_t last_eval;
     uint64_t last_reloc;
     uint32_t turn_ms;      /* turn-period estimate: EWMA of relayed-DATA gaps */
+    /* S4+S5 stream mode (docs §9): the server-authoritative turn clock.
+     * Armed by the first TURNBASE; rooms without it keep the stage-3 relay
+     * behavior byte-identical (vanilla mode preserved for A/B). */
+    int stream;            /* TURNBASE received: server-owned turns */
+    uint32_t sr_bf;        /* shared schedule: sim steps per turn (BF) */
+    uint32_t sr_gran;      /* shared schedule: game-ms per step (G) */
+    uint32_t sr_grant;     /* last released (granted) turn */
+    uint32_t sr_window;    /* the turn being collected */
+    uint64_t sr_window_open; /* ms the current window opened */
+    uint64_t sr_hold_since;/* stream-hold onset (silence grace; 0 = none) */
+    int sr_high_run;       /* controller: consecutive HIGH-lag windows */
+    int sr_low_run;        /* controller: consecutive LOW-lag windows */
+    uint32_t sr_sched_win; /* the window of the last schedule change (the
+                            * SR_SCHED_COOLDOWN gate) */
+    uint32_t sr_serial[SR_MAX_SLOTS + 1];  /* per-origin relay serial: in stream
+                            * mode the server CONSUMES 'D' telemetry, so the
+                            * senders' original GTD serial space has permanent
+                            * gaps at the receivers - the engine's serial gate
+                            * would park every later frame from that origin
+                            * behind the missing 'D' serial (the mock-engine
+                            * game caught exactly this). The relayed stream is
+                            * server-authored (stamps too): each relayed frame
+                            * carries this hole-free per-origin counter. */
+    /* the open window's collected '>' frames: stamped with sr_window at
+     * close and fanned out to ALL members (the originator's echo IS its
+     * execution - H-1 suppressed its local InQ add, docs §9 invariant 4) */
+    struct { uint8_t slot; uint16_t len; uint8_t frame[SR_MAX_PAYLOAD]; } sr_win[SR_WIN_MAX];
+    unsigned sr_win_n;
     Member members[SR_MAX_SLOTS + 1];   /* index 1..SR_MAX_SLOTS */
 } Room;
 
@@ -219,6 +328,9 @@ static int g_verbose = 1;                    /* 0 quiet, 1 session events, 2 + p
                                               * 3 + raw UDP hex dump */
 static uint32_t g_grant = 0;                 /* stage 2: 0 = AUTO per-member grant (docs §6);
                                               * nonzero = fixed override (argv[4]) */
+static uint32_t g_stream_w = SR_STREAM_W_MS; /* S4+S5: W_desired, the target turn duration
+                                              * the lag controller steers BF x G toward
+                                              * (argv[5]; default 250 ms) */
 static uint32_t g_data_relayed = 0;
 static int g_room_count = 0;                 /* rooms with at least one member */
 static int g_member_count = 0;               /* members across all rooms */
@@ -292,10 +404,12 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
 {
     (void)r;
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD];
-    if (type == SR_T_DATA) {
-        /* S1/S2: downlink DATA carries a per-destination stream seq (hole-
-         * free fan-out order) and is built straight into the member's
-         * replay ring slot - retained byte-identical for shim NACK
+    if (type == SR_T_DATA || type == SR_T_RELEASE) {
+        /* S1/S2: downlink DATA (and the S4+S5 RELEASE, which is sequenced
+         * identically - a lost release is a lost turn advance and must be
+         * re-streamed by the same lanes) carries a per-destination stream
+         * seq (hole-free fan-out order) and is built straight into the
+         * member's replay ring slot - retained byte-identical for shim NACK
          * re-streams. The seq commits only after a successful build.
          * v3: the datagram gains the reverse-state trailer - THIS member's
          * uplink view (rack = contiguous received-through, hmask = the
@@ -307,7 +421,7 @@ static void send_to(Room* r, Member* m, uint8_t type, uint8_t aux,
          * uplink trailer. */
         struct DlRing* e;
         uint32_t n, seq = m->dl_seq + 1;
-        e = &m->dl_ring[seq & 127];
+        e = &m->dl_ring[seq & (SR_DL_RING - 1u)];
         n = sr_build(e->dg, sizeof e->dg, m->token, type, aux, seq, payload, len);
         if (!n) return;
         n += sr_trailer_write(e->dg + n, (uint32_t)sizeof e->dg - n,
@@ -490,6 +604,10 @@ static void drop_member(Room* r, Member* m, const char* reason, int close_if_cre
     m->ul_win_max = 0;
     m->last_data_when = 0;
     m->last_grant_eval = 0;
+    m->sr_inc = 0;         /* S4+S5: announce decode state resets with the seat */
+    m->sr_announced = 0;
+    m->sr_delivered = 0;
+    memset(m->sr_relw, 0, sizeof m->sr_relw);
     send_slottable(r);
 }
 
@@ -554,6 +672,157 @@ static uint32_t grant_for(const Member* m, uint32_t turn_ms)
     if (g < 2) g = 2;
     if (g > SR_GRANT_MAX) g = SR_GRANT_MAX;
     return g;
+}
+
+/* S4+S5 lag controller (docs §9) - runs at every window close, BEFORE the
+ * release (the release carries the schedule that applies from the NEXT
+ * turn: the shim synthesizes 'S'{BF, G, ExecTurn = grant_turn + 1} when it
+ * changed, and the vanilla turn-indexed applier applies it identically on
+ * every client at the same turn).
+ *
+ *   lag_max = max over live members (window_turn - announced[m])
+ *
+ * A member whose announce is stale (silent > SR_STREAM_FRESH_MS) is
+ * EXCLUDED - a dead member's frozen announce is a death, not slowness
+ * (the clean loss/slowness split: loss never triggers the controller).
+ * Members below the announce floor (vanilla emits no 'D' before turn 7)
+ * count as keeping up unless they are genuinely stuck behind it.
+ * Anti-flap: PERSIST consecutive windows per direction, one step per
+ * episode, hysteresis band [LOW, HIGH]. */
+static void stream_controller(Room* r, uint64_t now)
+{
+    uint32_t lag_max = 0;
+    uint32_t debt_max = 0;
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* m = &r->members[i];
+        if (!m->used) continue;
+        if (now - m->last_seen > SR_STREAM_FRESH_MS) continue;   /* death, not slowness */
+        /* vanilla announces start at turn entry 7 - below the floor a
+         * missing announce is not lag evidence */
+        uint32_t ann = m->sr_announced > 6u ? m->sr_announced : 6u;
+        /* lag against the DELIVERED frontier (what this member has actually
+         * received + acked) - the loss/slowness split: a lossy member's
+         * delivered frontier stalls with its acks, its announced catches
+         * up, lag stays flat; a slow machine consumes turns slower than
+         * its clean downlink delivers them, lag grows */
+        uint32_t lag = (m->sr_delivered > ann) ? (m->sr_delivered - ann) : 0;
+        if (lag > lag_max) lag_max = lag;
+        /* the delivery debt (the release frontier this member has NOT yet
+         * acked) - nonzero means a recovery is in flight on its lane */
+        uint32_t debt = (r->sr_grant > m->sr_delivered)
+                            ? (r->sr_grant - m->sr_delivered) : 0;
+        if (debt > debt_max) debt_max = debt;
+    }
+
+    /* the schedule-change gates (see SR_SCHED_MARGIN): the cooldown since
+     * the last change, and NO change while any fresh member's delivery is
+     * behind the release frontier (a recovery in flight - the new 'S' could
+     * arrive after a client already applied the previous one and the
+     * engine's single-pending guard would drop it non-deterministically) */
+    int sched_allowed = (r->sr_window - r->sr_sched_win >= SR_SCHED_COOLDOWN)
+                        && debt_max == 0;
+
+    if (lag_max >= SR_STREAM_LAG_HIGH) {
+        r->sr_low_run = 0;
+        if (sched_allowed && ++r->sr_high_run >= (int)SR_STREAM_PERSIST) {
+            uint32_t g = r->sr_gran + r->sr_gran / 4u;           /* x 1.25 */
+            if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
+            if (g != r->sr_gran) {
+                logf_ts("stream room %s: lag %u >= HIGH, G %u -> %u ms (window %u ms)",
+                        room_id(r), lag_max, r->sr_gran, g,
+                        r->sr_bf * r->sr_gran);
+                r->sr_gran = g;
+                r->sr_sched_win = r->sr_window;
+            }
+            r->sr_high_run = 0;                                  /* one step per episode */
+        }
+    } else if (lag_max <= SR_STREAM_LAG_LOW) {
+        r->sr_high_run = 0;
+        if (sched_allowed && ++r->sr_low_run >= (int)SR_STREAM_PERSIST
+            && r->sr_gran > SR_STREAM_G_MIN) {
+            uint32_t g = r->sr_gran * 4u / 5u;                   /* / 1.25 */
+            if (g < SR_STREAM_G_MIN) g = SR_STREAM_G_MIN;
+            if (g != r->sr_gran) {
+                logf_ts("stream room %s: lag %u <= LOW, G %u -> %u ms (window %u ms)",
+                        room_id(r), lag_max, r->sr_gran, g,
+                        r->sr_bf * r->sr_gran);
+                r->sr_gran = g;
+                r->sr_sched_win = r->sr_window;
+            }
+            r->sr_low_run = 0;                                   /* one step per episode */
+        }
+    } else {
+        r->sr_high_run = 0;
+        r->sr_low_run = 0;
+    }
+
+    /* BF = W_desired / G, clamped to [1, TURN_MAX/G] - BufferFrames' ping
+     * absorber role is retired; it now just slices the target turn into
+     * granularity-sized steps */
+    uint32_t bf = (r->sr_gran) ? (g_stream_w + r->sr_gran / 2u) / r->sr_gran : 1;
+    if (!bf) bf = 1;
+    uint32_t bf_max = SR_STREAM_TURN_MAX / r->sr_gran;
+    if (!bf_max) bf_max = 1;
+    if (bf > bf_max) bf = bf_max;
+    r->sr_bf = bf;
+}
+
+/* S4+S5 window close (docs §9): release the collected set stamped with the
+ * window turn - fanned out to ALL members including each command's
+ * originator (the echo is the originator's only execution; its local InQ
+ * add was suppressed, H-1) - then the per-member RELEASE {grant_turn, BF,
+ * G}. Per-destination send order guarantees the set precedes the release on
+ * the member's ordered stream, which the shim's dl-contiguity hold turns
+ * into turn-entry set completeness. The lag controller runs FIRST so the
+ * release carries the schedule that applies from grant_turn + 1. */
+static void stream_close_window(Room* r, uint64_t now)
+{
+    stream_controller(r, now);
+
+    for (unsigned f = 0; f < r->sr_win_n; ++f) {
+        uint8_t* fr = r->sr_win[f].frame;
+        /* THE TURN ALIGNMENT: the set collected in window W is stamped W+1 -
+         * the turn the accompanying grant A=W opens. The receivers' turn-W
+         * sim ran at the START of window W (entered on the grant A=W-1 at
+         * the close of W-1); a W-stamped set released at the close of W
+         * would land below their turn and strand forever. Stamped W+1, the
+         * set arrives during the receivers' turn W and executes the moment
+         * they enter W+1 (the grant's acks ungate it) - the one-turn
+         * pipeline the server's collection adds IS the latency absorber
+         * ("late -> next window"). */
+        uint32_t t = r->sr_window + 1;
+        memcpy(fr + 4, &t, 4);                    /* the authoritative stamp */
+        uint32_t srl = ++r->sr_serial[r->sr_win[f].slot];
+        memcpy(fr + 8, &srl, 4);                  /* the authoritative serial:
+                                                     hole-free per origin (the
+                                                     senders' own space has 'D'
+                                                     gaps the receivers never
+                                                     see) */
+        for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+            Member* m = &r->members[i];
+            if (!m->used) continue;
+            send_to(r, m, SR_T_DATA, r->sr_win[f].slot, fr, r->sr_win[f].len);
+        }
+    }
+    uint8_t pl[12];
+    memcpy(pl + 0, &r->sr_window, 4);
+    memcpy(pl + 4, &r->sr_bf, 4);
+    memcpy(pl + 8, &r->sr_gran, 4);
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* m = &r->members[i];
+        if (!m->used) continue;
+        send_to(r, m, SR_T_RELEASE, 0, pl, 12);
+        /* the delivered-frontier map: this member's ack of the release's dl
+         * seq (keepalive) will advance sr_delivered to this grant */
+        m->sr_relw[m->dl_seq & (SR_DL_RING - 1u)] = r->sr_window;
+    }
+    if (g_verbose >= 2)
+        logf_ts("stream room %s: window %u released (%u cmds, BF %u x G %u ms)",
+                room_id(r), r->sr_window, r->sr_win_n, r->sr_bf, r->sr_gran);
+    r->sr_grant = r->sr_window;
+    r->sr_window++;
+    r->sr_window_open = now;
+    r->sr_win_n = 0;
 }
 
 /* HELLO/FIND payload: u32 roomKey, u32 selfDPID, u32 epoch, u16 expectedHumans,
@@ -638,13 +907,15 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
             /* S1: the uplink seq space is RETAINED across a re-ack (the
              * member never left the room) - WELCOME tells the client where
              * to resume so both sides agree after the reconnect blackout */
-            uint8_t pl[16];
+            uint8_t pl[20];
             uint32_t t = m->token;
             uint32_t gr = grant_for(m, r->turn_ms);
             uint32_t wexp = m->rx_next;
+            uint32_t wflags = 1;               /* v3.1 bit0: stream-capable (S4+S5) */
             memcpy(pl + 0, &t, 4); memcpy(pl + 4, &gr, 4);
             memcpy(pl + 8, &m->rtt, 4); memcpy(pl + 12, &wexp, 4);
-            send_to(r, m, SR_T_WELCOME, m->slot, pl, 16);
+            memcpy(pl + 16, &wflags, 4);
+            send_to(r, m, SR_T_WELCOME, m->slot, pl, 20);
             return;
         }
     }
@@ -675,14 +946,16 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
             om->last_seen = om->last_heartbeat = om->last_probe = now_ms();
             om->rx_next = 1;
             om->grant = grant_for(om, r->turn_ms);
-            uint8_t pl[16];
+            uint8_t pl[20];
             uint32_t t = om->token;
             uint32_t wexp = om->rx_next;
+            uint32_t wflags = 1;               /* v3.1 bit0: stream-capable (S4+S5) */
             memcpy(pl + 0, &t, 4);
             memcpy(pl + 4, &om->grant, 4);
             memcpy(pl + 8, &om->rtt, 4);
             memcpy(pl + 12, &wexp, 4);
-            send_to(r, om, SR_T_WELCOME, i, pl, 16);
+            memcpy(pl + 16, &wflags, 4);
+            send_to(r, om, SR_T_WELCOME, i, pl, 20);
             logf_ts("slot %u re-acked (DPID %08X re-claim, token kept) [room %s]",
                     i, self_dpid, room_id(r));
             return;
@@ -713,12 +986,14 @@ static void handle_hello(uint8_t type, const uint8_t* payload, uint16_t len,
     m->grant = grant_for(m, r->turn_ms);   /* fresh member: floor grant (2) */
     if (created)
         r->creator_token = m->token;   /* creator == host; pregame only */
-    uint8_t pl[16];
+    uint8_t pl[20];
     uint32_t t = m->token;
     uint32_t wexp = m->rx_next;
+    uint32_t wflags = 1;                   /* v3.1 bit0: stream-capable (S4+S5) */
     memcpy(pl + 0, &t, 4); memcpy(pl + 4, &m->grant, 4);
     memcpy(pl + 8, &m->rtt, 4); memcpy(pl + 12, &wexp, 4);
-    send_to(r, m, SR_T_WELCOME, slot, pl, 16);
+    memcpy(pl + 16, &wflags, 4);
+    send_to(r, m, SR_T_WELCOME, slot, pl, 20);
     send_slottable(r);
     if (g_peer_count) send_fleet(m);
     logf_ts("slot %u joined room %s as %s (%s:%u) token=%08X",
@@ -737,7 +1012,7 @@ static int dl_restream(Member* m, uint32_t from, uint32_t to)
     if (to - from + 1 > SR_NACK_MAX) to = from + SR_NACK_MAX - 1;
     int n = 0;
     for (uint32_t s = from; s <= to; ++s) {
-        struct DlRing* e = &m->dl_ring[s & 127];
+        struct DlRing* e = &m->dl_ring[s & (SR_DL_RING - 1u)];
         if (e->seq == s && e->len) {
             /* v3: single send - the retained datagram's embedded trailer
              * is send-time (stale); the shim takes max(rack) per peer. */
@@ -838,7 +1113,7 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     if (to - from + 1 > 32) to = from + 31;   /* mask depth */
                     for (uint32_t s = from; s <= to; ++s) {
                         if ((tr_hmask >> (s - from)) & 1u) continue;   /* received */
-                        struct DlRing* e = &m->dl_ring[s & 127];
+                        struct DlRing* e = &m->dl_ring[s & (SR_DL_RING - 1u)];
                         if (e->seq == s && e->when && nowT - e->when < min_age)
                             continue;                              /* in flight */
                         sent += dl_restream(m, s, s);
@@ -875,7 +1150,109 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     (payload[0] >= 32 && payload[0] < 127) ? (char)payload[0] : '?',
                     (unsigned)payload[0] & 0xFF);
         ++g_data_relayed;
+        /* S4+S5 per-type semantics (docs §9): in stream mode '>' commands
+         * are COLLECTED into the open window (stamped with the window turn
+         * at close, fanned out to all members - the originator's echo IS
+         * its execution), 'D' announces are upstream telemetry only (the
+         * controller's input; never relayed peer-to-peer), and everything
+         * else ('M' checksums - unrestamped, origin excluded, byte-
+         * identical to the stage-3 relay - and any unexpected type) relays
+         * exactly as before. */
+        if (r->stream) {
+            uint8_t t0 = payload[0];
+            if (t0 == '>') {
+                if (r->sr_win_n < SR_WIN_MAX) {
+                    r->sr_win[r->sr_win_n].slot = m->slot;
+                    r->sr_win[r->sr_win_n].len = (uint16_t)len;
+                    memcpy(r->sr_win[r->sr_win_n].frame, payload, len);
+                    r->sr_win_n++;
+                } else if (g_verbose >= 1)
+                    logf_ts("stream room %s: window overflow (%u '>' cap) - command dropped",
+                            room_id(r), (unsigned)SR_WIN_MAX);
+                return;
+            }
+            if (t0 == 'D') {
+                if (len >= 8) {
+                    uint32_t a;
+                    memcpy(&a, payload + 4, 4);
+                    if (m->sr_inc)
+                        m->sr_announced = a - m->sr_inc;
+                    else
+                        m->sr_announced = a;    /* no TURNBASE yet: best effort */
+                    if (g_verbose >= 2)
+                        logf_ts("stream room %s: telemetry slot %u announced %u (A %u, inc %u)",
+                                room_id(r), m->slot, m->sr_announced, a, m->sr_inc);
+                }
+                return;
+            }
+            /* 'M' and anything else: relayed unrestamped EXCEPT the serial -
+             * restamped with the origin's hole-free server counter (the 'D'
+             * consumption punched gaps into the senders' serial space; the
+             * receivers' serial gate would park the whole stream behind the
+             * first missing 'D' serial) */
+            {
+                uint8_t tmp[SR_MAX_PAYLOAD];
+                uint32_t srl = ++r->sr_serial[m->slot];
+                memcpy(tmp, payload, len);
+                memcpy(tmp + 8, &srl, 4);
+                broadcast(r, SR_T_DATA, m->slot, tmp, len, m->slot);
+            }
+            return;
+        }
         broadcast(r, SR_T_DATA, m->slot, payload, len, m->slot);
+        return;
+    }
+
+    case SR_T_TURNBASE: {
+        /* S4+S5 (docs §9): match-start stream base {current_turn, inc, BF,
+         * G}. The shim emits it on the FIRST in-game divert, ordered before
+         * any turn-traffic datagram already queued - the room arms stream
+         * mode here and opens the first collection window at the reported
+         * base. Members re-HELLOing mid-match (reconnect) re-report: their
+         * inc/announced refresh, the running clock is untouched (mid-match
+         * join alignment remains an open item, docs §9). */
+        Room* r = NULL;
+        Member* m = member_by_token(token, &r);
+        if (!m || len < 16) return;
+        uint32_t cturn, inc, bf, gran;
+        memcpy(&cturn, payload, 4);
+        memcpy(&inc, payload + 4, 4);
+        memcpy(&bf, payload + 8, 4);
+        memcpy(&gran, payload + 12, 4);
+        m->sr_inc = inc;
+        m->sr_announced = cturn;
+        m->grant = inc ? inc : 2;         /* the heartbeat's grant field: the
+                                           * stable depth (stage-2 grant retired
+                                           * with the ack mesh) */
+        uint64_t nowT = now_ms();
+        if (!r->stream) {
+            r->stream = 1;
+            r->sr_window = cturn;
+            r->sr_grant = 0;
+            r->sr_bf = bf ? bf : 10u;
+            r->sr_gran = gran ? gran : 30u;
+            if (r->sr_gran < SR_STREAM_G_MIN) r->sr_gran = SR_STREAM_G_MIN;
+            if (r->sr_gran > SR_STREAM_G_MAX) r->sr_gran = SR_STREAM_G_MAX;
+            r->sr_window_open = nowT;
+            r->sr_high_run = r->sr_low_run = 0;
+            r->sr_hold_since = 0;
+            r->sr_win_n = 0;
+            r->sr_sched_win = r->sr_window;   /* the change cooldown starts here */
+            logf_ts("room %s: STREAM MODE armed (base turn %u, inc %u, BF %u x G %u ms)",
+                    room_id(r), cturn, inc, r->sr_bf, r->sr_gran);
+        } else {
+            /* a later TURNBASE (another member's first divert, or a
+             * reconnect): widen the base while the first window is still
+             * open, keep the clock otherwise */
+            if (!r->sr_grant && cturn > r->sr_window) {
+                logf_ts("room %s: base widened %u -> %u (TURNBASE from slot %u)",
+                        room_id(r), r->sr_window, cturn, m->slot);
+                r->sr_window = cturn;
+            }
+            if (g_verbose >= 1)
+                logf_ts("room %s: TURNBASE slot %u (turn %u, inc %u, BF %u, G %u) [streaming]",
+                        room_id(r), m->slot, cturn, inc, bf, gran);
+        }
         return;
     }
 
@@ -911,7 +1288,7 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                  * reporting lag - a MAX statistic sits at the ceiling), into
                  * the member's window max */
                 uint32_t old = m->dl_ack;
-                struct DlRing* e = &m->dl_ring[(old + 1) & 127];
+                struct DlRing* e = &m->dl_ring[(old + 1) & (SR_DL_RING - 1u)];
                 if (e->seq == old + 1 && e->when) {
                     uint64_t nowA = now_ms();
                     uint32_t sample = (uint32_t)(nowA > e->when ? nowA - e->when : 0);
@@ -919,6 +1296,16 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     if (sample > m->dl_cur_max) m->dl_cur_max = sample;
                 }
                 m->dl_ack = ack;
+                /* S4+S5: the delivered grant frontier - the largest
+                 * grant_turn among the RELEASE datagrams the new ack covers
+                 * (the ring depth caps the scan; stale slots are harmless -
+                 * an acked seq must have been built) */
+                uint32_t hi = ack;
+                if (hi - old > SR_DL_RING) hi = old + SR_DL_RING;
+                for (uint32_t s = old + 1; s <= hi; ++s) {
+                    uint32_t w = m->sr_relw[s & (SR_DL_RING - 1u)];
+                    if (w > m->sr_delivered) m->sr_delivered = w;
+                }
             }
             /* S3.2: the stall-timer arm - maintained on EVERY keepalive, not
              * only on ack advances: the tail-loss case (a fan-out dropped
@@ -1132,8 +1519,11 @@ static void tick(void)
             /* S3.2 grant evaluation on its own 1 s window (docs §9): the
              * heartbeat still rides every 250 ms; the DECISION is what is
              * slow - a 250 ms evaluation churned the grant on a clean lane
-             * (the sweep's baseline measured 2..5) */
-            if (now - m->last_grant_eval >= SR_GRANT_EVAL_MS) {
+             * (the sweep's baseline measured 2..5). S4+S5: SKIPPED for
+             * streaming rooms - the stage-2 grant retires with the ack
+             * mesh; a member's inc must stay at its TURNBASE value or the
+             * announce decode (A - inc) drifts. */
+            if (!r->stream && now - m->last_grant_eval >= SR_GRANT_EVAL_MS) {
                 m->last_grant_eval = now;
                 /* rotate the downlink window: this second's worst sample
                  * joins the buckets and the window max is recomputed - a
@@ -1181,6 +1571,53 @@ static void tick(void)
         }
         members += room_members;
         if (room_members) rooms++;
+
+        /* S4+S5: the collection-window cadence. The window closes when the
+         * shared schedule (BF x G) has elapsed - the server paces the field
+         * to its schedule, never to acknowledgments (the §9 ground rule;
+         * this is what removes the §6.2 downlink coupling). A silent member
+         * pauses the stream for the §9 S2 grace first: the field waits in
+         * the vanilla "waiting" state (natively driven - the clients'
+         * DoCycle stream gate finds no next-turn data), recovery inside the
+         * grace is seamless (the held turns release and the client burst-
+         * catches up), and past the grace the server stops covering - the
+         * vanilla wait-timeout/drop flow takes over while the clock
+         * resumes. */
+        if (r->stream && room_members &&
+            now - r->sr_window_open >= r->sr_bf * r->sr_gran) {
+            Member* silent = NULL;
+            for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+                Member* mm = &r->members[i];
+                if (mm->used && now - mm->last_seen > SR_STREAM_SILENCE_MS) {
+                    silent = mm;
+                    break;
+                }
+            }
+            if (silent) {
+                if (!r->sr_hold_since) {
+                    r->sr_hold_since = now;
+                    logf_ts("stream room %s: slot %u silent - holding the turn stream "
+                            "(grace %u ms)",
+                            room_id(r), silent->slot, (unsigned)SR_STREAM_HOLD_MS);
+                }
+                if (now - r->sr_hold_since < SR_STREAM_HOLD_MS) {
+                    if (g_verbose >= 2)
+                        logf_ts("stream room %s: window %u close deferred (silence hold)",
+                                room_id(r), r->sr_window);
+                } else {
+                    /* grace expired: stop covering (the member stays seated -
+                     * the vanilla machinery removes it); resume the clock */
+                    logf_ts("stream room %s: silence grace expired (slot %u) - "
+                            "turn stream resumes",
+                            room_id(r), silent->slot);
+                    r->sr_hold_since = 0;
+                    stream_close_window(r, now);
+                }
+            } else {
+                r->sr_hold_since = 0;
+                stream_close_window(r, now);
+            }
+        }
 
         /* relocation evaluation: pregame rooms only - a room carrying recent
          * DATA is in-game and frozen (the two-stage server model); the room
@@ -1249,6 +1686,12 @@ int main(int argc, char** argv)
         /* fixed pipeline grant override (0/absent = AUTO per member, docs §6) */
         g_grant = (uint32_t)atoi(argv[4]);
     }
+    if (argc > 5) {
+        /* S4+W_desired override (docs §9): the turn duration the stream-mode
+         * lag controller steers BF x G toward (default 250 ms) */
+        g_stream_w = (uint32_t)atoi(argv[5]);
+        if (!g_stream_w) g_stream_w = SR_STREAM_W_MS;
+    }
     if (argc > 3) {
         /* peers: "ip:port,ip:port" */
         char tmp[512];
@@ -1285,11 +1728,23 @@ int main(int argc, char** argv)
     tv.tv_sec = 0; tv.tv_usec = SR_TICK_MS * 1000u;
     setsockopt(g_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 
+    /* S4+S5 hardening (the server-side mirror of the §10 relay fix): the
+     * recovery lanes (stall-timer re-streams, trailer-driven re-sends) and
+     * the stream-mode window releases fan out in bursts; the default UDP
+     * buffers swallow burst tails under load and the loss looks like a
+     * pace problem. 256 KB both ways, same as udp_relay.py. */
+    {
+        int buf = 256 * 1024;
+        setsockopt(g_sock, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
+        setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+    }
+
     uint64_t last_tick = 0;
     uint64_t last_stats = 0;
-    logf_ts("efserver listening on udp/%u (grant=%s, verbose=%d, peers=%d)",
+    logf_ts("efserver listening on udp/%u (grant=%s, verbose=%d, peers=%d, "
+            "stream W=%u ms)",
             g_port, g_grant ? "fixed" : "auto (2..10 by rtt/turn)", g_verbose,
-            g_peer_count);
+            g_peer_count, g_stream_w);
 
     uint8_t buf[SR_HEADER_LEN + SR_MAX_PAYLOAD + 16];
     while (!g_stop) {

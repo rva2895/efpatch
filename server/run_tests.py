@@ -41,6 +41,27 @@ Suites (each is a test_client.py mode or a test_harness.py suite):
             stage-2 floor (2) on healthy reports, widen for lossy reports,
             and walk back to the floor when the lane heals. Deterministic -
             no loss injection needed.
+  turnstamp S4+S5 stream mode (docs §9): 3 clients arm the server-authoritative
+            turn clock with TURNBASE; asserts the release cadence (field pace
+            == server cadence), gapless grants, stamps inside the grant range,
+            the '>' echo with identical server-assigned turns (the flipped
+            origin-exclusion), late -> next window, 'D' telemetry never
+            relayed, 'M' unrestamped + origin-excluded.
+  turnstamp30
+            S4+S5 acceptance: the same suite through a relay armed with the
+            30% ordinal-1 lever - the field holds ~250 ms turns, the victim
+            trails privately, G stays in the anti-flap envelope, zero holes.
+  mockgame  S4+S5 mock-engine game (docs §9): N emulated engines advance a
+            deterministic world world(t+1) = f(world(t), commands(t)) and
+            issue all three lockstep frames; asserts zero OOS (the 'M'
+            validator), identical final worlds, every command executed
+            exactly once everywhere, and identical 'S' schedule application.
+  mockgame30
+            the mock game through the 30% ordinal-1 loss relay - the
+            end-to-end divergence killer under loss.
+  mockgame-vanilla
+            the mock game in vanilla mode (announce/ack mesh, local '>'
+            execution) - the A/B baseline for the stream-mode suites.
   churn     two peer-configured efservers: pregame join/leave churn +
             relocation. Runs INSIDE the WSL box (the clients reach both
             instances directly); the systemd service is stopped for the
@@ -323,6 +344,43 @@ def main():
                          "--delay-ms", "200", "--delay-jitter", "700", "--seed", "1234"],
                         lambda: th.suite_highrtt("127.0.0.1", 4394, seconds=12,
                                                  expect_nacks=True, key=0x60000))
+    if suite in ("all", "turnstamp"):
+        reset_server(ssh)
+        print("== suite: turnstamp (host, through the relay) ==")
+        run_harness_suite(lambda: th.suite_turnstamp("127.0.0.1", 4380))
+    if suite in ("all", "turnstamp30"):
+        reset_server(ssh)
+        # S4+S5 acceptance (docs §9): the 30% ordinal-1 lever - the field
+        # holds the ~250 ms release cadence, the victim trails privately
+        # (its commands stamp later, the pace never follows), zero holes
+        run_relay_suite("turnstamp30", 4398,
+                        ["--drop-pct", "30", "--drop-dir", "both",
+                         "--drop-ordinal", "1", "--drop-after", "1",
+                         "--seed", "1234"],
+                        lambda: th.suite_turnstamp("127.0.0.1", 4398, seconds=12,
+                                                   key=0x49000, settle=3.0,
+                                                   expect_trail=True))
+    if suite in ("all", "mockgame"):
+        reset_server(ssh)
+        print("== suite: mockgame (host, through the relay) ==")
+        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380))
+    if suite in ("all", "mockgame30"):
+        reset_server(ssh)
+        # S4+S5 mock-engine acceptance: the 30% ordinal-1 lever - a full
+        # lockstep game (worlds, commands, checksums) must survive with zero
+        # OOS and identical final worlds on every engine
+        run_relay_suite("mockgame30", 4399,
+                        ["--drop-pct", "30", "--drop-dir", "both",
+                         "--drop-ordinal", "1", "--drop-after", "1",
+                         "--seed", "1234"],
+                        lambda: th.suite_mockgame("127.0.0.1", 4399, seconds=16,
+                                                  key=0x4B000, settle=3.5))
+    if suite in ("all", "mockgame-vanilla"):
+        reset_server(ssh)
+        # the A/B baseline: the same game over the plain stage-3 relay
+        # (announce/ack mesh, local '>' execution, origin-excluded fan-out)
+        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+                                                    mode="vanilla", key=0x4C000))
     if suite in ("all", "churn"):
         print("== suite: churn (inside the box, two peer servers) ==")
         run_churn_suite(ssh)

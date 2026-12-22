@@ -164,6 +164,26 @@ volatile LONG g_sr_slot = 0;              // server-assigned slot (1..8)
 volatile LONG g_sr_grant = 2;             // stage-2 lever; constant per game
 volatile LONG g_sr_inject_ok = 0;         // H2 installed
 volatile LONG g_sr_quit = 0;
+
+// ---------------------------------------------------------------------------
+// S4+S5 stream mode (docs §9): server-authoritative turns. Vanilla mode is
+// preserved for A/B - the entire layer is flag-gated at runtime.
+//   g_sr_streamEnv   the EFPATCH_STREAM_TURNS intent (env var, set at init)
+//   g_sr_streamCap   the server build supports stream mode (WELCOME flags
+//                    bit0) - mixed-version skew guard: without it the shim
+//                    never arms, whatever the env says
+//   g_sr_serverTurns stream mode ACTIVE: every engine hook gates on this.
+//                    It arms on the FIRST in-game divert - the TURNBASE
+//                    datagram enters the out-queue atomically BEFORE that
+//                    divert's datagram (both under the out-queue lock), so
+//                    the server collects everything after the base and no
+//                    '>' can fall between the arming and the suppress - and
+//                    it drops on any session departure (vanilla behavior
+//                    resumes on DP fallback).
+// ---------------------------------------------------------------------------
+static volatile LONG g_sr_streamEnv = 0;
+volatile LONG g_sr_streamCap = 0;
+volatile LONG g_sr_serverTurns = 0;
 static RGE_Communications_Speed* g_sr_speedObj = nullptr; // H3: the pacing object
                                                           // (cached at SetActualLatency;
                                                           // the turn budget lives here)
@@ -304,7 +324,11 @@ static std::deque<std::string> g_sr_inQ;  // socket -> game (origin-slot byte + 
 // recovers (window overflow, ring wrap after a long blackout) fall back to
 // the DP peer-pull until S3 retires it.
 // ---------------------------------------------------------------------------
-#define SR_RING_SIZE 128                // power of two (seq & mask indexing)
+#define SR_RING_SIZE 512               // power of two (seq & mask indexing); the
+                                       // stream-mode uplink is denser (announces +
+                                       // commands + checksums) and a wrap would
+                                       // strand a hole permanently (the efserver
+                                       // dl ring enlarged for the same reason)
 #define SR_TX_STALL_MS 400              // unacked this long => sender re-sends (S3 finding:
                                         // 2 s turned every tail hole into a field stall;
                                         // healthy acks arrive <= ~300 ms at the 250 ms
@@ -353,6 +377,25 @@ static uint32_t g_sr_trRack = 0;        // v3: highest reverse rack decoded from
                                         // server's view of OUR uplink)
 static uint32_t g_sr_trHmask = 0;       // v3: last decoded hmask (acted-on marker)
 static DWORD g_sr_trLastLog = 0;        // v3: throttled trailer re-send log
+
+// ---------------------------------------------------------------------------
+// S4+S5 stream-mode receive state (socket thread only, docs §9). The server
+// releases each turn's collected '>' set, then the RELEASE {grant_turn, BF,
+// G} on the SAME ordered per-member stream. The shim injects the release
+// only once DL-contiguous (every datagram of the released set has arrived -
+// turn-entry set completeness, §9 invariant 3): a release landing ahead of
+// a downlink hole is HELD and flushed in seq order once the hole fills (the
+// S2 re-stream lane feeds it). Each processed release is translated into
+// the engine's grant 'D' (A = grant_turn) plus an 'S'{BF, G, ExecTurn =
+// grant_turn + 1} whenever the schedule changed - the vanilla turn-indexed
+// applier applies the new schedule at the same turn everywhere.
+// ---------------------------------------------------------------------------
+struct SrRelease { uint32_t seq; uint32_t turn; uint32_t bf; uint32_t gran; };
+static std::deque<SrRelease> g_sr_relHold;   // releases awaiting dl-contiguity
+static uint32_t g_sr_relHi = 0;              // highest RELEASE seq processed (dedup)
+static uint32_t g_sr_appliedBF = 0;          // last 'S' schedule synthesized
+static uint32_t g_sr_appliedG = 0;
+#define SR_PHASE_RELEASE 50
 
 // Socket-pump liveness (docs/server-relay-design.md §2.5). The 03:19 and
 // 02:48 sessions both lost the relay mid-match with the out-queue climbing
@@ -448,6 +491,37 @@ static bool sr_try_divert(const void* buf, uint32_t len)
     LeaveCriticalSection(&g_sr_ringLock);
 
     EnterCriticalSection(&g_sr_outLock);
+    // S4+S5: arm stream mode on the FIRST in-game divert. The TURNBASE
+    // enters the out-queue BEFORE this divert's datagram and the hook flag
+    // flips under the same lock - the server activates on the base and
+    // collects everything after it; no '>' can fall between the arming and
+    // the suppression. (A '>' diverted before this point was already
+    // queued - the server relays it vanilla-style, origin excluded, and
+    // its local add was NOT suppressed: both sides agree it executed once.)
+    if (!InterlockedCompareExchange(&g_sr_serverTurns, 0, 0) &&
+        InterlockedCompareExchange(&g_sr_streamCap, 0, 0) &&
+        InterlockedCompareExchange(&g_sr_streamEnv, 0, 0) && h) {
+        uint8_t pl[16];
+        uint32_t tb_turn = h->current_turn;
+        uint32_t tb_inc = h->PlayerOptions.CommandTurnIncrement;
+        uint32_t tb_bf = 10, tb_g = 30;
+        RGE_Communications_Speed* sp = h->Speed;
+        if (sp) {
+            tb_bf = sp->CurrentBufferFrames;
+            tb_g = sp->CurrentBufferGranularity;
+        }
+        memcpy(pl + 0, &tb_turn, 4);
+        memcpy(pl + 4, &tb_inc, 4);
+        memcpy(pl + 8, &tb_bf, 4);
+        memcpy(pl + 12, &tb_g, 4);
+        uint8_t tbd[SR_HEADER_LEN + sizeof pl];
+        uint32_t tn = sr_build(tbd, sizeof tbd, token, SR_T_TURNBASE, 0, 0, pl, sizeof pl);
+        if (tn) g_sr_outQ.push_back(std::string((const char*)tbd, tn));
+        InterlockedExchange(&g_sr_serverTurns, 1);
+        log("serverrelay: stream mode armed (TURNBASE turn=%u inc=%u BF=%u G=%u) - "
+            "server owns the turn clock",
+            tb_turn, tb_inc, tb_bf, tb_g);
+    }
     if (g_sr_outQ.size() < 1024)
         g_sr_outQ.push_back(dg);
     else
@@ -471,6 +545,7 @@ static bool sr_try_divert(const void* buf, uint32_t len)
             } else if (nowQ - g_sr_qHighSince > 2000) {
                 if (InterlockedCompareExchange(&g_sr_state, 0, 0) == 2) {
                     InterlockedExchange(&g_sr_state, 1);
+                    InterlockedExchange(&g_sr_serverTurns, 0);   // S4+S5: vanilla on the DP mesh
                     sr_chat_or(&g_sr_chatPending, SR_CHAT_LOST);
                     log("serverrelay: out queue stalled (q=%u, pump frozen %u ms) -> DP fallback",
                         (unsigned)q, nowQ - g_sr_qHighSince);
@@ -556,6 +631,7 @@ static void sr_disconnect(const char* why)
     InterlockedExchange(&g_sr_state, 0);
     InterlockedExchange(&g_sr_token, 0);
     InterlockedExchange(&g_sr_slot, 0);
+    InterlockedExchange(&g_sr_serverTurns, 0);   // S4+S5: vanilla behavior resumes
     g_sr_absentSince = 0;
     log("serverrelay: %s -> disconnected (%s)", why,
         g_sr_wasActive ? "was active" : "was connecting");
@@ -716,6 +792,24 @@ static void sr_pump_pre(TCommunications_Handler* h)
             uint32_t serial = 0;
             if (len >= 12) memcpy(&serial, payload + 8, 4);
             uint8_t type0 = (len >= 1) ? (uint8_t)payload[0] : 0;
+            // S4+S5: self-origin frames are the server's stream delivery
+            // (the stamped '>' echo, the grant 'D', the schedule 'S'). The
+            // originator's own serial gate has advanced past the frame's
+            // original serial - the local CommOut consumed it when the
+            // engine sent (PlayerHighSerialNumber[Me] = serial) and the
+            // vanilla gate dup-drops serial <= counter. Rewrite to
+            // counter[Me] + 1: the gate's ==-branch executes the frame and
+            // advances the counter naturally, keeping the per-origin
+            // stream contiguous. Game thread: no race with the engine's
+            // own counter writes (CommOut and this drain share it).
+            if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0) &&
+                origin == (uint8_t)InterlockedCompareExchange(&g_sr_slot, 0, 0) &&
+                len >= 12) {
+                uint32_t ns = h->PlayerHighSerialNumber[h->Me] + 1;
+                memcpy(&frame[1 + 8], &ns, 4);
+                serial = ns;
+                SRVLOG("inject self-origin serial rewritten -> %u", ns);
+            }
             SRVLOG("inject origin=%u len=%u t=%c(0x%02X) serial=%u", origin, len,
                    sr_tchar(type0), (unsigned)type0, (unsigned)serial);
             if (len < 1 || len > SR_HARD_MAX) {
@@ -1027,6 +1121,84 @@ static void sr_dl_nack(uint32_t from, uint32_t to)
 }
 
 // ---------------------------------------------------------------------------
+// S4+S5: translate a RELEASE {grant_turn, BF, G} into the engine's frames
+// (docs §9). 'S' first (the schedule change applies at the turn entry the
+// grant is about to trigger - ReloadBufferFrames applies the pending change
+// when current_turn >= ExecTurn), then the grant 'D'. Both are synthesized
+// as GTD-shaped wire frames attributed to our own slot; the inject drain
+// rewrites their GTD serials (self-origin) so the engine's serial gate
+// executes them. The 'D' carries A = grant_turn DIRECTLY - the inc-depth
+// subtraction is retired with the ack mesh (the granted turn IS the ack
+// value; H-D fills every human's LastTurnAck from it).
+// ---------------------------------------------------------------------------
+static void sr_release_inject(uint32_t grant_turn, uint32_t bf, uint32_t gran)
+{
+    if (!session_active() || !g_sr_inject_ok) return;
+    LONG slot = InterlockedCompareExchange(&g_sr_slot, 0, 0);
+    if (!slot) return;
+
+    if (bf && gran && (bf != g_sr_appliedBF || gran != g_sr_appliedG)) {
+        std::string s;
+        s.resize(12 + 6, 0);
+        s[0] = 'S';
+        // ExecTurn = grant_turn + SR_SCHED_MARGIN: the turn-indexed applier
+        // applies the change at the same reload on every client. The margin
+        // (mirrored by the server's change cooldown + delivery-debt deferral,
+        // efserver SR_SCHED_MARGIN) keeps the 'S' arrival well ahead of its
+        // ExecTurn under loss - the engine's single-pending
+        // SetFutureSpeedChange guard would otherwise drop a bunched change
+        // non-deterministically per client (schedule divergence -> OOS).
+        uint32_t exec = grant_turn + 4;
+        memcpy(&s[4], &exec, 4);              // header ExecuteOnTurn (trace fidelity)
+        uint16_t b16 = (uint16_t)bf, g16 = (uint16_t)gran, e16 = (uint16_t)exec;
+        memcpy(&s[12], &b16, 2);              // payload: {BuffCount, BuffGran,
+        memcpy(&s[14], &g16, 2);              //           ExecTurn} u16 x3
+        memcpy(&s[16], &e16, 2);
+        std::string entry;
+        entry.push_back((char)slot);
+        entry.append(s);
+        EnterCriticalSection(&g_sr_inLock);
+        if (g_sr_inQ.size() < 1024) g_sr_inQ.push_back(entry);
+        else log("serverrelay: in queue full, 'S' dropped");
+        LeaveCriticalSection(&g_sr_inLock);
+        g_sr_appliedBF = bf;
+        g_sr_appliedG = gran;
+        log("serverrelay: stream schedule %u x %u ms applies at turn %u", bf, gran, exec);
+    }
+
+    std::string d;
+    d.resize(12 + 12, 0);
+    d[0] = 'D';
+    uint32_t a = grant_turn;
+    memcpy(&d[4], &a, 4);                     // header ExecuteOnTurn = A
+    d[12] = 'D';                              // payload[0] (vanilla announce shape)
+    memcpy(&d[16], &a, 4);                    // payload[4..7] = A (H-D reads this)
+    std::string entry;
+    entry.push_back((char)slot);
+    entry.append(d);
+    EnterCriticalSection(&g_sr_inLock);
+    if (g_sr_inQ.size() < 1024) g_sr_inQ.push_back(entry);
+    else log("serverrelay: in queue full, grant 'D' dropped");
+    LeaveCriticalSection(&g_sr_inLock);
+    SRVLOG("release grant=%u (BF %u x G %u ms) -> grant 'D' injected",
+           grant_turn, bf, gran);
+}
+
+// Flush held RELEASEs the downlink stream just made contiguous (sorted by
+// seq; a filled hole advances dl_next past them). Socket thread only.
+static void sr_release_flush()
+{
+    while (!g_sr_relHold.empty() && g_sr_relHold.front().seq <= g_sr_dlNext) {
+        SrRelease r = g_sr_relHold.front();
+        g_sr_relHold.pop_front();
+        if (r.seq > g_sr_relHi) {
+            sr_release_inject(r.turn, r.bf, r.gran);
+            g_sr_relHi = r.seq;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Socket thread
 // ---------------------------------------------------------------------------
 static unsigned WINAPI sr_thread_proc(void*)
@@ -1118,6 +1290,7 @@ static unsigned WINAPI sr_thread_proc(void*)
         // --- server-loss detection (UDP has no FIN): fall back to probing ---
         if (st == 2 && g_sr_lastSrvMs && now - g_sr_lastSrvMs > 5000) {
             InterlockedExchange(&g_sr_state, 1);           // connecting: DP fallback + auto-reconnect
+            InterlockedExchange(&g_sr_serverTurns, 0);     // S4+S5: vanilla behavior on the DP mesh
             sr_chat_or(&g_sr_chatPending, SR_CHAT_LOST);
             g_sr_wasActive = false;
             log("serverrelay: server unresponsive > 5 s -> DP fallback, reconnecting");
@@ -1282,6 +1455,18 @@ static unsigned WINAPI sr_thread_proc(void*)
             uint32_t wexp = 1;
             if (plen >= 16) memcpy(&wexp, payload + 12, 4);
             if (!wexp) wexp = 1;
+            // v3.1 (S4+S5): WELCOME flags - bit0 = the server build supports
+            // stream mode. Without it the shim stays vanilla whatever the
+            // env says (mixed-version skew guard: an old server would drop
+            // the TURNBASE and never echo, and the suppressed local adds
+            // would lose commands).
+            if (plen >= 20) {
+                uint32_t wflags = 0;
+                memcpy(&wflags, payload + 16, 4);
+                InterlockedExchange(&g_sr_streamCap, (wflags & 1) ? 1 : 0);
+            } else {
+                InterlockedExchange(&g_sr_streamCap, 0);
+            }
             bool was_active = (InterlockedCompareExchange(&g_sr_state, 0, 0) == 2);
             g_sr_token = wtoken;
             InterlockedExchange(&g_sr_slot, aux);
@@ -1310,6 +1495,10 @@ static unsigned WINAPI sr_thread_proc(void*)
                 // the trailer continuity)
                 g_sr_trRack = 0;
                 g_sr_trHmask = 0;
+                // S4+S5: the dl seq space restarts - held releases and the
+                // dedup watermark belong to the old stream
+                g_sr_relHold.clear();
+                g_sr_relHi = 0;
             }
             bool first = !was_active;
             InterlockedExchange(&g_sr_state, 2);
@@ -1413,12 +1602,24 @@ static unsigned WINAPI sr_thread_proc(void*)
             SRVLOG("pump: PROBE pong sent n=%u", n);
             break;
         }
-        case SR_T_DATA: {
+        case SR_T_DATA:
+        case SR_T_RELEASE: {
+            // S4+S5: RELEASE datagrams SHARE the per-destination dl seq space
+            // with DATA (hole-free fan-out order across both types) - they
+            // MUST feed the same tracker: a tracker that sees only DATA
+            // sticks behind the interleaved release seqs, the keepalive ack
+            // freezes, and the server's stall timer floods the lane with
+            // re-streams (the first stream-suite run's cadence collapse).
             InterlockedExchange(&g_sr_phase, SR_PHASE_DATA);
-            SRVLOG("pump: DATA enter slot=%u dseq=%u plen=%u",
-                   (unsigned)aux, seq, (unsigned)plen);
+            SRVLOG("pump: DATA enter slot=%u dseq=%u plen=%u type=%u",
+                   (unsigned)aux, seq, (unsigned)plen, (unsigned)type);
             if (!session_active() || !g_sr_inject_ok) {
                 SRVLOG("pump: DATA skip (state/inject gate)");
+                break;
+            }
+            if (type == SR_T_RELEASE &&
+                !InterlockedCompareExchange(&g_sr_serverTurns, 0, 0)) {
+                SRVLOG("pump: RELEASE ignored (vanilla mode)");
                 break;
             }
             // S2 downlink tracking (socket thread only): duplicate re-stream
@@ -1452,6 +1653,11 @@ static unsigned WINAPI sr_thread_proc(void*)
                     if (!g_sr_dlOoo) g_sr_dlGapSince = 0;   // gap filled
                 }
                 if (seq > g_sr_dlHigh) g_sr_dlHigh = seq;
+                // S4+S5: the filled hole may have held turn releases - the
+                // released set's completeness just arrived, flush anything
+                // now DL-contiguous (in seq order)
+                if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0))
+                    sr_release_flush();
             }
 
             // v3 reverse-state trailer (docs §9 S3.2): the server's UPLINK
@@ -1503,6 +1709,47 @@ static unsigned WINAPI sr_thread_proc(void*)
                     g_sr_trHmask = tr_hmask;
                 }
             }
+            if (type == SR_T_RELEASE) {
+                // S4+S5: the stream-mode turn release {grant_turn, BF, G} -
+                // the window's released '>' set precedes it on this ordered
+                // stream: inject only once DL-contiguous (turn-entry set
+                // completeness), translate into the grant 'D' (+ 'S' on
+                // schedule change). The tracker above already dropped
+                // re-stream duplicates; g_sr_relHi guards the flush path.
+                if (plen < 12) break;
+                SrRelease rel;
+                rel.seq = seq;
+                memcpy(&rel.turn, payload, 4);
+                memcpy(&rel.bf, payload + 4, 4);
+                memcpy(&rel.gran, payload + 8, 4);
+                if (rel.seq && rel.seq <= g_sr_relHi) {
+                    SRVLOG("pump: RELEASE seq %u duplicate (hi %u) - not injected",
+                           rel.seq, g_sr_relHi);
+                    break;
+                }
+                if (rel.seq && rel.seq > g_sr_dlNext) {
+                    // hole below: hold - the released set has not fully
+                    // arrived (the tracker ooo-marked it; the flush runs on
+                    // the advance that fills the hole)
+                    bool inserted = false;
+                    for (auto it = g_sr_relHold.begin(); it != g_sr_relHold.end(); ++it) {
+                        if (it->seq > rel.seq) {
+                            g_sr_relHold.insert(it, rel);
+                            inserted = true;
+                            break;
+                        }
+                    }
+                    if (!inserted) g_sr_relHold.push_back(rel);
+                    SRVLOG("pump: RELEASE turn %u held (seq %u > dl_next %u)",
+                           rel.turn, rel.seq, g_sr_dlNext);
+                    break;
+                }
+                sr_release_inject(rel.turn, rel.bf, rel.gran);
+                if (rel.seq > g_sr_relHi) g_sr_relHi = rel.seq;
+                sr_release_flush();
+                break;
+            }
+
             std::string frame;
             frame.reserve(1 + plen);
             frame.push_back((char)aux);                    // origin slot
@@ -1597,6 +1844,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             InterlockedExchange(&g_sr_state, 1);           // HELLO/FIND loop re-targets
             InterlockedExchange(&g_sr_token, 0);
             InterlockedExchange(&g_sr_slot, 0);
+            InterlockedExchange(&g_sr_serverTurns, 0);     // S4+S5: re-arms on the target
             InterlockedExchange(&g_sr_relocating, 1);      // suppress reconnect chat
             InterlockedExchange(&g_sr_tblValid, 0);        // new server: table pending
             InterlockedExchange(&g_sr_tblCount, 0);
@@ -1609,6 +1857,7 @@ static unsigned WINAPI sr_thread_proc(void*)
             InterlockedExchange(&g_sr_state, 0);
             InterlockedExchange(&g_sr_token, 0);
             InterlockedExchange(&g_sr_slot, 0);
+            InterlockedExchange(&g_sr_serverTurns, 0);     // S4+S5
             break;
         case SR_T_PONG: {
             // fleet-probe reply (from a peer we PINGed) - distinct from the
@@ -1681,6 +1930,97 @@ static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
     SRVLOG("RESENDER store serial=%u size=%u t=%c(0x%02X)",
            serial, size, sr_tchar(t0), (unsigned)t0);
     return SR_NETWORK12(thisp, serial, buf, size, destmap);
+}
+
+// ---------------------------------------------------------------------------
+// S4+S5 engine hooks (docs §9). H-1 suppresses CommOut's local '>' add (the
+// echo executes); H-D reinterprets the received 'D' case as the grant
+// interpreter; H-S (in rge_communications_speed.cpp) neuters the host pacer.
+// All are gated on the runtime flag g_sr_serverTurns - vanilla mode is
+// preserved bit-for-bit for A/B.
+// ---------------------------------------------------------------------------
+
+// H-1: CommOut's GTD-tail local '>' AddItem (0x004399C3 - the one multiplayer
+// local InQ insertion; verified: the originator does not self-add on the wire,
+// its execution IS this local add). Stream mode: SKIP it - the server stamps
+// the command into its collection window and fans it out to ALL members
+// including the originator, and that echo inserts the exact same InQ entry
+// (player/seq preserved, turn server-assigned): one execution per command
+// (§9 invariant 4). Vanilla mode: call the real AddItem unchanged. The
+// wrapper's __fastcall(thisp, edx, +7 stack args) matches the original call
+// site's stack layout exactly (ecx = InQ, 7 dwords pushed).
+// The H-1/H-D seam addresses (verified in .lst; #defines so the inline-asm
+// block can use them as immediates).
+#define SR_CMDADD_CALL   0x004399C3  // CommOut's local '>' AddItem call site
+#define SR_CMDADD_TARGET 0x00446970  // RGE_Communications_Queue::AddItem
+#define SR_DCASE_ENTRY   0x00435781  // EvaluatePlayerMessage case 'D' entry
+#define SR_DCASE_NEXT    0x00435787  // the instruction after the stolen 6 bytes
+#define SR_DCASE_EXIT    0x00435C35  // the case's return-1 exit (mov eax,1)
+
+static int __fastcall sr_h1_hook(RGE_Communications_Queue* inq, void* edx,
+                                 uint32_t execTurn, void* cmd, uint32_t nBytes,
+                                 uint32_t pFrom, uint32_t inSeq,
+                                 uint32_t ctrlCmd, int issuer)
+{
+    if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0)) {
+        SRVLOG("H-1 suppress local '>' add (turn=%u seq=%u - the echo executes)",
+               execTurn, inSeq);
+        return 1;                          // AddItem's int return is unused by CommOut
+    }
+    return ((int(__fastcall*)(RGE_Communications_Queue*, void*, uint32_t, void*,
+                              uint32_t, uint32_t, uint32_t, uint32_t, int))
+            SR_CMDADD_TARGET)(inq, edx, execTurn, cmd, nBytes, pFrom, inSeq,
+                              ctrlCmd, issuer);
+}
+
+// H-D: EvaluatePlayerMessage's 'D' case entry (0x00435781, a 6-byte steal:
+// 'mov eax, [esi+20F8h]' - the StartedSavingTurn load). Stream mode: the
+// GRANT INTERPRETER - every received 'D' is the server's window release
+// (peer announces never reach the client in stream mode; the upstream 'D'
+// stream is telemetry-only). Fill LastTurnAck[q] = A for every live human q
+// (Humanity 2/5 - the same occupancy the DoCycle gate scans): the vanilla
+// advance gate passes and the client's turn rate = the release rate. The
+// vanilla SetPlayerTurnSpeed hints are buffer telemetry (retired) and the
+// per-origin monotonic clamp is superseded (the grant IS shared - all acks
+// move together; the max() guard below still protects against a stale
+// re-delivery). The inc-depth subtraction is retired: A = grant_turn IS the
+// ack value (the shim synthesizes the grant without the depth, so no
+// receiver-side field can skew it). Vanilla mode: replay the stolen
+// instruction and continue the original case. Pure asm - preserves every
+// register the interrupted switch case still holds (the stream path only
+// touches eax/ecx/edx and exits via the case's own return-1 label).
+__declspec(naked) void sr_grant_hook() // 0x00435781
+{
+    __asm
+    {
+        cmp     dword ptr [g_sr_serverTurns], 0
+        je      sr_gd_vanilla
+        mov     edx, [esp + 1Ch + 18h]      // Content (the frame payload)
+        mov     eax, [edx + 4]              // A = the granted turn (payload +4)
+        xor     ecx, ecx
+sr_gd_loop:
+        inc     ecx
+        cmp     ecx, 8
+        ja      sr_gd_done
+        movzx   edx, byte ptr [esi + ecx + 1FB8h]   // Humanity[q]
+        cmp     edx, 2
+        je      sr_gd_set
+        cmp     edx, 5
+        jne     sr_gd_loop
+sr_gd_set:
+        mov     edx, [esi + ecx * 4 + 2040h]        // LastTurnAck[q]
+        cmp     eax, edx
+        jbe     sr_gd_loop                          // monotonic: keep the max
+        mov     [esi + ecx * 4 + 2040h], eax
+        jmp     sr_gd_loop
+sr_gd_done:
+        push    SR_DCASE_EXIT                       // the case's return-1 exit
+        ret
+sr_gd_vanilla:
+        mov     eax, [esi + 20F8h]                  // replay the stolen 6 bytes
+        push    SR_DCASE_NEXT
+        ret
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1819,8 +2159,12 @@ void setServerRelayHooks()
     // 127.0.0.1:4380 is served by server/udp_relay.py on the host (Win10 +
     // WSL2 NAT cannot forward loopback UDP; the relay forwards to efserver
     // inside WSL2 and auto-tracks the WSL IP).
-    const char* host = "127.0.0.1";
+    const char* host = "127.0.0.1";  /* session toggle: WSL relay (armed testing) */
     const int port = 4380;
+    // S4+S5 stream-mode intent (docs §9): the runtime A/B lever. The engine
+    // hooks only arm when the server's WELCOME also carries the capability
+    // bit - against an old server the layer stays vanilla whatever this says.
+    g_sr_streamEnv = GetEnvironmentVariableA("EFPATCH_STREAM_TURNS", NULL, 0) ? 1 : 0;
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { log("serverrelay: WSAStartup failed"); return; }
 
@@ -1941,6 +2285,30 @@ void setServerRelayHooks()
     writeDword(SR_COMMOUT_EAX_IMM, (DWORD)&sr_send_hook_addr);
     const uint8_t callEax[3] = { 0xFF, 0xD0, 0x90 };
     writeData(SR_COMMOUT_CALL, callEax, sizeof callEax);
+
+    // S4+S5 H-1 (docs §9): CommOut's local '>' AddItem call site - suppressed
+    // in stream mode (the server's echo is the originator's only execution);
+    // passes through to the real AddItem in vanilla mode. setHookCall swaps
+    // the 5-byte call; the wrapper's __fastcall(thisp, edx, +7 stack args)
+    // matches the original call's stack layout exactly.
+    setHookCall((void*)SR_CMDADD_CALL, sr_h1_hook);
+
+    // S4+S5 H-D (docs §9): EvaluatePlayerMessage's 'D' case entry - the grant
+    // interpreter in stream mode, the vanilla announce handler otherwise.
+    // writeData lays 'jmp rel32; nop' over the 6-byte StartedSavingTurn load
+    // (0x00435781..86); the naked hook replays it on the vanilla path and
+    // exits via the case's own return-1 label in stream mode. No overlap with
+    // setRGECommunicationsSpeedHooks (0x0043589E+) or the DoCycle seams.
+    {
+        uint8_t jmpPatch[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+        DWORD rel = (DWORD)((uint8_t*)&sr_grant_hook) - SR_DCASE_ENTRY - 5;
+        memcpy(jmpPatch + 1, &rel, 4);
+        writeData(SR_DCASE_ENTRY, jmpPatch, sizeof jmpPatch);
+    }
+
+    log("serverrelay: stream mode intent %s (EFPATCH_STREAM_TURNS; arms only on "
+        "a stream-capable server + first in-game divert)",
+        g_sr_streamEnv ? "ON" : "off (vanilla A/B)");
 
     g_sr_thread = sr_create_thread(sr_thread_proc);
     g_sr_watchdog = sr_create_thread(sr_watchdog_proc);

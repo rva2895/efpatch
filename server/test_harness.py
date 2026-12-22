@@ -39,6 +39,7 @@ T_KEEPALIVE, T_PROBE, T_PONG, T_DROPPED, T_BYE = 5, 6, 7, 8, 9
 T_FIND, T_NOROOM, T_REDIRECT, T_RELOCATE = 10, 11, 12, 13
 T_ROOM_CLOSED, T_LOCK, T_UNLOCK, T_SLOTTABLE, T_FLEET = 14, 15, 16, 17, 18
 T_PING, T_REPORT, T_NACK = 19, 20, 21
+T_RELEASE, T_TURNBASE = 22, 23          # S4+S5 stream mode (docs §9)
 
 CANCEL_MARKER = 666            # showCountdown(666) = launch cancelled
 SR_MAX_SLOTS = 8
@@ -64,13 +65,17 @@ def d_frame(seq, turn, size=24):
     return bytes(b)
 
 
-def gt_frame(seq, turn, size=36):
-    """Synthetic '>' command frame."""
+def gt_frame(seq, turn, size=36, tag=None):
+    """Synthetic '>' command frame. tag (optional): a u32 at payload[12..16]
+    identifying the command across receivers (the server restamps header
+    [4..7] and relays the rest byte-identical, so the tag survives)."""
     b = bytearray(size)
     b[0] = 0x3E
     b[1] = seq & 0xFF
     struct.pack_into("<I", b, 4, turn)
     b[8:11] = b"cmd"
+    if tag is not None:
+        struct.pack_into("<I", b, 12, tag)
     return bytes(b)
 
 
@@ -120,6 +125,20 @@ class Client:
         self.tr_resends_tx = 0                  # v3: trailer-driven uplink re-sends
         self.grants = []                        # (mono, grant) heartbeat history
         self.rtts = []                          # (mono, rtt) heartbeat history
+        # S4+S5 stream mode (docs §9): the server's per-window turn releases
+        # {grant_turn, BF, G} - the field's turn clock. grant_turn advances
+        # +1 per window (gapless), the interval is the shared schedule
+        # (BF x G ms, tick-quantized), and every receiver's stamped '>' set
+        # is identical (server-assigned, echo included).
+        self.releases = []                      # (mono, grant_turn, BF, G, dl seq)
+        self.sent_tags = {}                     # tag -> grant_turn seen at send
+        self.sent_m = {}                        # seq byte -> the 'M' turn value sent
+        self.max_jump = 0                       # S4+S5: the largest release-frontier
+                                                # jump consumed in one poll batch - the
+                                                # private-trail signal (a delayed
+                                                # release burst-catches the engine up
+                                                # by that many turns)
+        self.max_prev = 0                       # driver bookkeeping for max_jump
         self._last_retransmit = 0.0
         # S2 downlink reliability (mirrors the shim): track the per-
         # destination fan-out seq, NACK holes (rate-limited + re-fired),
@@ -252,7 +271,14 @@ class Client:
                             tbl[e[0]] = struct.unpack("<I", e[1:5])[0]
                         self.slot_table = tbl
                         self.slottables.append((now, dict(tbl)))
-                    elif t == T_DATA:
+                    elif t == T_DATA or t == T_RELEASE:
+                        # S4+S5: RELEASE datagrams share the per-destination
+                        # dl seq space with DATA - they MUST feed the same
+                        # tracker, or dl_next sticks behind the interleaved
+                        # release seqs, the keepalive ack freezes, and the
+                        # server's stall timer floods the lane with
+                        # re-streams (the first stream-suite run's cadence
+                        # collapse).
                         turn = struct.unpack("<I", pl[4:8])[0] if len(pl) >= 8 else 0
                         if self._dl_last_rx:
                             sil = now - self._dl_last_rx
@@ -347,8 +373,20 @@ class Client:
                                 except Exception as exc:
                                     print("TRAILER-ERR %s: %r" % (self.name, exc))
                         if not dup:
-                            self.data.append((now, aux, turn, pl[0], bytes(pl)))
-                            self.data_by_origin.setdefault(aux, []).append(turn)
+                            if t == T_RELEASE:
+                                # S4+S5: the stream-mode turn release
+                                # {grant_turn, BF, G} - the field's turn
+                                # clock. The dl seq rides along: the shim
+                                # layer's contiguity hold keys on it (a
+                                # release arriving ahead of a downlink hole
+                                # must NOT advance the field's turn - the
+                                # released set is incomplete).
+                                if len(pl) >= 12:
+                                    w, bf, g = struct.unpack("<III", pl[:12])
+                                    self.releases.append((now, w, bf, g, seq))
+                            else:
+                                self.data.append((now, aux, turn, pl[0], bytes(pl)))
+                                self.data_by_origin.setdefault(aux, []).append(turn)
                     elif t == T_HEARTBEAT and len(pl) >= 8:
                         hrtt, hgrant = struct.unpack("<II", pl[:8])
                         self.rtts.append((now, hrtt))
@@ -479,6 +517,17 @@ class Client:
             pass
 
     # -- traffic ------------------------------------------------------------
+    def turnbase(self, turn=1, inc=2, bf=10, gran=25):
+        """S4+S5 (docs §9): arm stream mode - the server opens its collection
+        windows at `turn` with the reported schedule (BF x gran ms per turn)
+        and decodes this member's 'D' telemetry as announced = A - inc."""
+        self._send(T_TURNBASE, 0, struct.pack("<IIII", turn, inc, bf, gran))
+
+    def releases_since(self, grant):
+        with self.lock:
+            return [(t, w, bf, g, seq) for (t, w, bf, g, seq) in self.releases
+                    if w > grant]
+
     def send_data(self, payload):
         """Send one DATA frame with the next hole-free uplink seq and retain
         it in the send ring until the server's cumulative ACK covers it
@@ -1438,4 +1487,857 @@ def suite_highrtt(ip, port, seconds=11, expect_nacks=False, key=0x50000):
         c.bye()
         c.close()
     time.sleep(0.3)      # let delayed BYEs flush before the relay dies
+    return not problems, checks
+
+
+# ---------------------------------------------------------------------------
+# S4+S5 stream mode (docs §9): server-authoritative turns. The clients arm
+# stream mode with TURNBASE {turn, inc, BF, G}; the server then owns the turn
+# clock: '>' commands are collected into per-turn windows and released
+# stamped with the window turn, echoed to ALL members (the originator's echo
+# IS its execution - H-1 suppressed its local add); 'D' announces are
+# upstream telemetry only (never relayed peer-to-peer); 'M' passes through
+# unrestamped, origin excluded (byte-identical to the vanilla relay); each
+# window close emits RELEASE {grant_turn, BF, G} - the field's turn clock is
+# the release cadence.
+# ---------------------------------------------------------------------------
+
+def stream_drive(clients, seconds, base_turn=1, inc=2, quiet=True):
+    """Emulates the stream-mode engine loop: each client sits at its own
+    current_turn, advanced by RELEASE grants (turn = grant_turn + 1 once the
+    release for grant_turn arrives); at each turn entry it emits 'D'
+    telemetry (A = turn + inc - the lag controller's input), every 3rd turn
+    a tagged '>' command, every 7th an 'M' checksum. The tag is recorded
+    with the grant frontier at send time (the late->next-window check).
+
+    The harness client emulates the serial gate implicitly: it records every
+    delivered frame exactly once (the S2 dedup owns exactly-once)."""
+    stops = [threading.Event() for _ in clients]
+
+    def driver(c, stop):
+        turn = base_turn
+        seq = 0
+        tag_n = 0
+        seen_grant = base_turn - 1          # last release grant_turn consumed
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not stop.is_set():
+            advanced = False
+            for _t, w, _bf, _g, _seq in c.releases_since(seen_grant):
+                seen_grant = w              # consume in arrival order; the
+                turn = w + 1                # engine enters grant_turn + 1
+                advanced = True
+            if advanced:
+                jump = seen_grant - (c.max_prev or (base_turn - 1))
+                if jump > c.max_jump:
+                    c.max_jump = jump       # a delayed release burst-catches
+                c.max_prev = seen_grant     # the engine up by `jump` turns -
+                                            # the private-trail signature
+                # turn entry: telemetry announce (A = current_turn + inc)
+                seq += 1
+                c.send_data(d_frame(seq, turn + inc))
+                if turn % 3 == 0:
+                    seq += 1
+                    tag_n += 1
+                    tag = (c.member_id or 0) * 100000 + tag_n
+                    c.sent_tags[tag] = seen_grant    # window open at send time
+                    c.send_data(gt_frame(seq, turn, tag=tag))
+                elif turn % 7 == 0:
+                    seq += 1
+                    c.sent_m[seq & 0xFF] = turn
+                    c.send_data(m_frame(seq, turn))
+            time.sleep(0.02)                # poll the release stream at 40 Hz
+
+    threads = [threading.Thread(target=driver, args=(c, s), daemon=True)
+               for c, s in zip(clients, stops)]
+    for t in threads:
+        t.start()
+    return threads, stops
+
+
+def releases_unique(client):
+    """Deduped release history [(mono, grant_turn, BF, G)] - re-stream copies
+    repeat the same grant_turn (the S2 dedup is seq-keyed; a re-delivered
+    release injects twice engine-side and is monotonic-clamped there)."""
+    seen = set()
+    out = []
+    with client.lock:
+        for t, w, bf, g, _seq in client.releases:
+            if w in seen:
+                continue
+            seen.add(w)
+            out.append((t, w, bf, g))
+    return out
+
+
+def verify_stream_tags(clients, timeout=5.0):
+    """S4+S5 per-tagged-command invariants (docs §9), evaluated over every
+    receiver INCLUDING the originator (the flip of the stage-3 origin
+    exclusion - the echo is now the execution):
+      - ECHO + exactly-once: every sent tag reaches every receiver once;
+      - IDENTICAL ASSIGNMENT: all receivers saw the same window turn for it;
+      - LATE -> NEXT WINDOW: the stamp is never below the window that was
+        open when the command was sent (a command can only be stamped into
+        its own window or a later one - never a closed one);
+      - SEND-ORDER MONOTONICITY: an origin's stamps never regress in send
+        order.
+    Returns (ok, problems, per_tag) with per_tag[tag][receiver] = [turns]."""
+    ids = [c.member_id for c in clients]
+    deadline = time.monotonic() + timeout
+    problems = []
+    per_tag = {}
+    while time.monotonic() < deadline:
+        problems = []
+        per_tag = {}
+        for c in clients:
+            with c.lock:
+                for _, origin, turn, t0, pl in c.data:
+                    if t0 != 0x3E or len(pl) < 17:
+                        continue
+                    tag = struct.unpack_from("<I", pl, 12)[0]
+                    per_tag.setdefault(tag, {}).setdefault(c.member_id, []).append(turn)
+        sent_tags = set()
+        for c in clients:
+            sent_tags |= set(c.sent_tags)
+        for tag in sent_tags:
+            got = per_tag.get(tag, {})
+            for cid in ids:
+                turns = got.get(cid, [])
+                if not turns:
+                    problems.append("tag %d missing at receiver %d" % (tag, cid))
+                elif len(turns) > 1:
+                    problems.append("tag %d delivered %dx at receiver %d"
+                                    % (tag, len(turns), cid))
+            allturns = set()
+            for cid in ids:
+                allturns.update(got.get(cid, []))
+            if len(allturns) > 1:
+                problems.append("tag %d stamped differently across receivers: %s"
+                                % (tag, sorted(allturns)))
+            for c in clients:
+                gs = c.sent_tags.get(tag)
+                if gs is not None:
+                    for t in got.get(c.member_id, []):
+                        if t < gs + 1:
+                            problems.append("tag %d (sent at grant %d) stamped %d "
+                                            "< its own window" % (tag, gs, t))
+        # send-order monotonicity per origin: an origin's stamps never
+        # regress in send order (sent_tags preserves send order per client)
+        for c in clients:
+            stamps = []
+            for tg in c.sent_tags:
+                turns_l = per_tag.get(tg, {}).get(c.member_id, [])
+                if turns_l:
+                    stamps.append(turns_l[0])
+            for a, b in zip(stamps, stamps[1:]):
+                if b < a:
+                    problems.append("origin %d stamps regressed in send order: "
+                                    "%d -> %d" % (c.member_id, a, b))
+                    break
+        if not problems and sent_tags:
+            return True, [], per_tag
+        time.sleep(0.1)
+    if not problems:
+        problems.append("no tagged '>' traffic at all")
+    return False, problems, per_tag
+
+
+def stream_release_problems(clients, start_bf, start_g, lo_scale=0.5, hi_scale=2.0):
+    """S4+S5 release-cadence invariants (the field pace = the server cadence):
+      - the grant_turn sequence is gapless (+1 consecutive, exactly once);
+      - the inter-release interval tracks the shared schedule (BF x G ms,
+        tick-quantized to the server's 100 ms tick) - scaled bands;
+      - G stays within the controller's anti-flap envelope (two 1.25 steps
+        either way from the TURNBASE start)."""
+    probs = []
+    turns = []
+    intervals = []
+    g_lo, g_hi = start_g, start_g
+    for c in clients:
+        rels = releases_unique(c)
+        # ORDER-INSENSITIVE (the engine injects a held release in seq order -
+        # the harness's first-arrival order legitimately interleaves under
+        # loss; the engine's monotonic H-D clamp owns the ordering): the
+        # contract is completeness - each grant exactly once, +1 consecutive
+        ts = sorted(set(w for _, w, _, _ in rels))
+        turns = ts if len(ts) > len(turns) else turns
+        for a, b in zip(ts, ts[1:]):
+            if b != a + 1:
+                probs.append("%s grant sequence HOLE %d..%d" % (c.name, a, b))
+        times = [t for t, _, _, _ in rels]
+        intervals = [b - a for a, b in zip(times, times[1:])] if len(times) > 1 else intervals
+        for _, _, _, g in rels:
+            g_lo = min(g_lo, g)
+            g_hi = max(g_hi, g)
+    if not turns:
+        probs.append("no RELEASE grants at all")
+        return probs, turns, 0.0, g_lo, g_hi
+    if intervals:
+        mean = sum(intervals) / len(intervals)
+        target = start_bf * start_g / 1000.0
+        if mean < target * lo_scale or mean > target * hi_scale:
+            probs.append("release interval mean %.3f s outside [%.2f, %.2f] s "
+                         "(target %.3f)" % (mean, target * lo_scale,
+                                            target * hi_scale, target))
+    # anti-flap envelope: two 1.25 steps per direction
+    g_hi_cap = int(start_g * 1.5625) + 1
+    g_lo_cap = max(17, int(start_g * 0.64) - 1)
+    if g_hi > g_hi_cap:
+        probs.append("G climbed to %d (cap %d - lag controller conflated loss?)"
+                     % (g_hi, g_hi_cap))
+    if g_lo < g_lo_cap:
+        probs.append("G sank to %d (floor band %d)" % (g_lo, g_lo_cap))
+    return probs, turns, (sum(intervals) / len(intervals) if intervals else 0.0), g_lo, g_hi
+
+
+def suite_turnstamp(ip, port, seconds=9, key=0x48000, settle=2.0,
+                    members=3, expect_trail=False):
+    """S4+S5 stream mode (docs §9) - protocol-level acceptance. 3 clients arm
+    stream mode (TURNBASE turn=1 inc=2 BF=10 G=25 -> 250 ms windows) and run
+    the emulated engine loop; the assertions:
+
+      - the server's grant sequence is gapless and paces the field: release
+        intervals track BF x G (the field-pace == server-cadence check), and
+        every stamped '>' turn lies inside the grant range (stamps ARE
+        release turns - the client's clock is the server's clock);
+      - ECHO (the flipped origin-exclusion): every '>' reaches every receiver
+        including its originator, exactly once, and all receivers saw the
+        SAME stamp (identical server-assigned turn);
+      - LATE -> NEXT WINDOW: a command's stamp is never below the window
+        open at send time;
+      - 'D' telemetry is NEVER relayed (upstream only);
+      - 'M' passes through UNRESTAMPED and origin-EXCLUDED (byte-identical
+        to the vanilla relay);
+      - under loss (expect_trail, the 30% ordinal-1 acceptance lever): the
+        victim trails privately - its engine turn lags the grant frontier
+        while the release cadence holds - and G stays inside the anti-flap
+        envelope (loss never triggers the granularity controller)."""
+    checks = {}
+    problems = []
+
+    def check(name, ok, extra=""):
+        checks[name] = ok
+        print(("PASS " if ok else "FAIL ") + name + ("  " + extra if extra else ""))
+        if not ok:
+            problems.append(name + " " + extra)
+
+    inc, bf0, g0 = 2, 10, 25
+    clients, ok = form_room(ip, port, key, [2000 + i for i in range(members)],
+                            expected=members)
+    check("%d players seated" % members, ok and len(clients) == members and
+          all(c.member_id is not None for c in clients))
+    if not ok:
+        for c in clients:
+            c.bye()
+            c.close()
+        return not problems, checks
+
+    # arm stream mode: every client reports its base (the server opens the
+    # windows at the reported turn; the first reporter sets the schedule)
+    for c in clients:
+        c.turnbase(turn=1, inc=inc, bf=bf0, gran=g0)
+    threads, stops = stream_drive(clients, seconds, base_turn=1, inc=inc)
+    time.sleep(seconds)
+    for s in stops:
+        s.set()
+    time.sleep(settle)                      # recovery envelope under loss
+
+    # --- the release clock ---
+    probs, turns, mean_iv, g_lo, g_hi = stream_release_problems(clients, bf0, g0)
+    check("RELEASE grant sequence gapless (+1, exactly once)", not
+          [p for p in probs if "HOLE" in p], "; ".join(p for p in probs if "HOLE" in p))
+    target = bf0 * g0 / 1000.0
+    check("release cadence tracks the schedule (field pace == server cadence)",
+          0 < mean_iv <= target * 2.0 and bool(turns),
+          "mean interval %.3f s (target %.3f s), grants %d windows %d..%d"
+          % (mean_iv, target, len(turns), turns[0] if turns else 0,
+             turns[-1] if turns else 0))
+    check("granularity stays in the anti-flap envelope (loss != slowness)",
+          17 <= g_lo and g_hi <= int(g0 * 1.5625) + 1,
+          "G range %d..%d (start %d)" % (g_lo, g_hi, g0))
+
+    # --- stamps are the server's clock ---
+    range_ok, stamp_problems = True, []
+    for c in clients:
+        with c.lock:
+            stamps = [t for _, _, t, t0, _ in c.data if t0 == 0x3E]
+        if turns and any(t < turns[0] or t > turns[-1] + 1 for t in stamps):
+            range_ok = False
+            stamp_problems.append("%s stamps outside the grant range" % c.name)
+    check("stamped '>' turns lie inside the grant range (client clock = server clock)",
+          range_ok, "; ".join(stamp_problems))
+
+    # --- the echo / identical assignment / late->next-window ---
+    ok_t, probs_t, per_tag = verify_stream_tags(clients, timeout=8.0)
+    check("echo reaches the originator; exactly-once; identical assignment "
+          "(late -> next window holds)", ok_t, "; ".join(probs_t[:3]))
+    n_tags = sum(len(v) for v in per_tag.values())
+    check("tagged '>' traffic observed on all receivers", n_tags >= members,
+          "%d (tag, receiver) pairs, %d tags" % (n_tags, len(per_tag)))
+
+    # --- 'D' telemetry is never relayed ---
+    d_seen = 0
+    for c in clients:
+        with c.lock:
+            d_seen += sum(1 for _, _, _, t0, _ in c.data if t0 == 0x44)
+    check("no 'D' announce relayed peer-to-peer (upstream telemetry only)",
+          d_seen == 0, "%d 'D' frames received" % d_seen)
+
+    # --- 'M' pass-through: unrestamped, origin excluded ---
+    m_probs = []
+    for c in clients:
+        with c.lock:
+            for _, origin, _, t0, pl in c.data:
+                if t0 != 0x4D:
+                    continue
+                if origin == c.member_id:
+                    m_probs.append("%s received its own 'M' (echo must be excluded)"
+                                   % c.name)
+                else:
+                    sender = next((s for s in clients if s.member_id == origin), None)
+                    if sender is not None:
+                        want = sender.sent_m.get(pl[1] if len(pl) > 1 else 0)
+                        got = struct.unpack_from("<I", pl, 4)[0] if len(pl) >= 8 else None
+                        if want is not None and got != want:
+                            m_probs.append("'M' from %d RESTAMPED (%d -> %d)"
+                                           % (origin, want, got))
+    m_rx = 0
+    for c in clients:
+        with c.lock:
+            m_rx += sum(1 for _, _, _, t0, _ in c.data if t0 == 0x4D)
+    check("'M' unrestamped and origin-excluded (byte-identical relay)",
+          not m_probs and m_rx > 0, "; ".join(m_probs[:3]) or
+          "(%d 'M' frames relayed)" % m_rx)
+
+    # --- the private trail under loss (acceptance variant) ---
+    if expect_trail:
+        # A delayed release arrives late: at that wall-clock moment the clean
+        # clients' frontier is already AHEAD of the grant the victim just
+        # consumed - that differential IS the private trail (the victim's
+        # engine lagged the field while the pace never followed, then caught
+        # up). The ordinal-1 victim is the lossy member.
+        import bisect
+        victim, clean = clients[0], clients[1:]
+        max_trail = 0
+        for c in clean:
+            ct = [t for t, _w, _bf, _g in releases_unique(c)]
+            for tv, wv, _bf, _g in releases_unique(victim):
+                k = bisect.bisect_right(ct, tv)     # the clean frontier at tv
+                if k - wv > max_trail:
+                    max_trail = k - wv
+        check("the lossy client trails the grant frontier privately "
+              "(delay absorbed by stamps, pace never follows)", max_trail >= 1,
+              "max trail %d turns (victim jumps up to %d, clean %d)"
+              % (max_trail, victim.max_jump,
+                 max((c.max_jump for c in clean), default=0)))
+
+    for c in clients:
+        c.bye()
+        c.close()
+    time.sleep(0.3)
+    return not problems, checks
+
+
+# ---------------------------------------------------------------------------
+# S4+S5 mock engine clients (docs §9): emulated battlegrounds lockstep
+# engines. Each engine advances a deterministic world
+#     world(t+1) = f(world(t), commands(t))
+# and issues all three lockstep frames ('D' announce at turn entry, '>'
+# commands, 'M' checksums). The emulation implements the engine semantics the
+# stream-mode design is built on (decompile-verified facts):
+#   - the GTD serial gate (PreprocessMessages 0x00435359..0x00435441):
+#     per-origin next-expected counter, serial == counter+1 executes, serial
+#     below is a duplicate, serial above parks (hold ring, replayed in order);
+#   - the InQ: commands park by ExecTurn tag, GetNextItemOrdered pulls the
+#     lowest Code (seq + 1000*player) for the CURRENT turn - arrival order
+#     irrelevant, a stamp below the field's turn strands forever;
+#   - H-1 (stream): CommOut's local '>' AddItem is suppressed - the echo is
+#     the only execution (one execution per command, §9 invariant 4);
+#   - H-D (stream): every received 'D' is the server's grant - A fills EVERY
+#     human's LastTurnAck (the inc subtraction retired with the ack mesh);
+#     vanilla: the announce/ack mesh (receiver ack = A - own inc, monotonic;
+#     the announce fires at EVERY turn entry - the current_turn > 6 gate
+#     wraps only the SetPlayerTurnSpeed hints, verified decompile 85866-85905);
+#   - 'M': the creator-local Sync::Add is KEPT (both modes), the 54-entry ring
+#     validator runs at every Add with the real WTurn-matching semantics
+#     (entries whose WTurn equals the added entry's WTurn must match its
+#     WTime/checksums - a mismatch HALTS, StopOnSyncFail=1);
+#   - 'S': SetFutureSpeedChange stores ONE pending change; the turn-entry
+#     reload applies it when current_turn >= ExecTurn (verified
+#     ReloadBufferFrames 0x00447A50: 'current_turn < ExecTurn' refills with
+#     the OLD schedule);
+#   - the pace: a turn consumes BF x G of wall time (game <= real), the
+#     advance gated on the acks (the vanilla mesh / the stream grants).
+# The shim layer the engines run behind mirrors serverrelay.cpp's stream
+# behavior: the self-origin serial rewrite at inject (the originator's own
+# gate counter advanced when the engine sent - the vanilla gate would
+# dup-drop the echo), the RELEASE -> grant 'D' (+ 'S' on schedule change)
+# translation, and the poll ordering that gives turn-entry set completeness
+# (data frames before releases, arrival order = the inject order the shim's
+# dl-contiguity hold guarantees).
+#
+# The world function mixes the EXECUTION TURN and the APPLIED SCHEDULE into
+# the state (game_time accumulates BF x G per turn): a wrong stamp, a missed
+# echo or a skewed schedule application all DIVERGE the worlds - the 'M'
+# validator (and the suite's final state-equality check) catches it. That is
+# the strongest end-to-end assertion the protocol level cannot make.
+# ---------------------------------------------------------------------------
+
+class MockGate:
+    """The GTD serial gate. accept() returns the frames to evaluate NOW (the
+    accepted frame plus any hold-ring replays it unblocked), [] for
+    duplicates and parked frames."""
+
+    def __init__(self):
+        self.counters = {}                  # origin -> last executed serial
+        self.hold = {}                      # origin -> [(serial, frame)]
+        self.stats = {"exec": 0, "dup": 0, "held": 0}
+
+    def accept(self, origin, frame):
+        serial = int.from_bytes(frame[8:12], "little") if len(frame) >= 12 else 0
+        cnt = self.counters.get(origin)
+        if cnt is None:
+            cnt = serial - 1                # first contact (verified init)
+            self.counters[origin] = cnt
+        exp = cnt + 1
+        if serial < exp:
+            self.stats["dup"] += 1
+            return []
+        if serial > exp:
+            self.hold.setdefault(origin, []).append((serial, frame))
+            self.stats["held"] += 1
+            return []
+        out = [frame]
+        self.counters[origin] = serial
+        self.stats["exec"] += 1
+        held = self.hold.get(origin)
+        while held and held[0][0] == self.counters[origin] + 1:
+            s, f = held.pop(0)
+            self.counters[origin] = s
+            self.stats["exec"] += 1
+            out.append(f)
+        return out
+
+
+class MockWorld:
+    """world(t+1) = f(world(t), commands(t)). Deterministic; identical on all
+    clients given the same (turn, executed commands) sequence. The execution
+    turn and the per-turn schedule mix in: a wrong stamp or a skewed schedule
+    application diverges the state."""
+
+    def __init__(self, seed=12345):
+        self.acc = seed & 0x7FFFFFFF
+        self.t = 0
+        self.game_time = 0
+        self.hist = {}                  # turn -> (acc, game_time) after its sim
+
+    def step(self, turn, cmds, bf, gran):
+        """cmds: the turn's executed commands [(player, seq, payload)] in InQ
+        Code order (player-major, then seq). bf/gran: the schedule governing
+        this turn (game_time accumulates BF x G per turn - the buffer model)."""
+        acc = self.acc
+        for (p, s, pl) in sorted(cmds):
+            v = int.from_bytes(pl[:8], "little") if len(pl) >= 8 else 0
+            acc = (acc * 1103515245 + 12345 + v + turn * 2654435761) & 0x7FFFFFFF
+        acc = (acc * 1103515245 + 12345 + turn) & 0x7FFFFFFF
+        self.acc = acc
+        self.t = turn
+        self.game_time += bf * gran
+        self.hist[turn] = (acc, self.game_time)
+
+    def state(self):
+        return (self.t, self.acc, self.game_time)
+
+
+class MockSync:
+    """RGE_Communications_Synchronize: the 54-entry ring + Add -> immediate
+    ValidateChecksums. Ring entries whose WTurn equals the added entry's own
+    WTurn must match its (WTime, checksums); a mismatch HALTS (the OOS
+    detector). Entries arriving for an older turn sit unvalidated - the real
+    validator's semantics (the design relies on it: 'M' tags stay
+    creator-local, own-echo redundant)."""
+
+    RING = 54
+
+    def __init__(self, on_oos):
+        self.ring = [None] * self.RING
+        self.offset = 0
+        self.on_oos = on_oos
+        self.halts = 0
+
+    def add(self, player, wtime, wturn, cs1, cs2):
+        self.offset = (self.offset + 1) % self.RING
+        self.ring[self.offset] = (player, wtime, wturn, cs1, cs2)
+        for e in self.ring:
+            if e is not None and e[2] == wturn:
+                if (e[1], e[3], e[4]) != (wtime, cs1, cs2):
+                    self.halts += 1
+                    self.on_oos(player, wturn, (wtime, cs1, cs2),
+                                (e[1], e[3], e[4]))
+                    return False
+        return True
+
+
+class MockEngine:
+    """One emulated engine client + the shim layer it runs behind (stream or
+    vanilla). player = the engine player number == the server member id."""
+
+    def __init__(self, client, player, members, stream=True, inc=2,
+                 bf=10, gran=25, checksum_inc=10, seed=12345):
+        self.c = client
+        self.player = player
+        self.humans = set(range(1, members + 1))
+        self.stream = stream
+        self.inc = inc
+        self.bf, self.gran = bf, gran
+        self.checksum_inc = checksum_inc
+        self.turn = 1
+        self.acks = {}                       # LastTurnAck[q]
+        self.gate = MockGate()
+        self.world = MockWorld(seed=seed)    # the SAME seed on every client
+        self.inq = []                        # (ExecTurn, player, seq, payload)
+        self.sync = MockSync(self._on_oos)
+        self.pending_s = None                # (bf, gran, exec_turn)
+        self.applied_s = (bf, gran)
+        self.schedule_hist = [(1, bf, gran)]
+        self.gtd_serial = 0                  # GTDSerialNo
+        self.send_seq = 0                    # frame[1] per-send byte counter
+        self.issued = {}                     # cmd_id -> stamp the engine sent at
+        self.executed = []                   # (player, seq, cmd_id, turn)
+        self.stranded = 0                    # stamps below the field's turn
+        self.oos = []
+        self.halted = False
+        self.cursor = 0                      # Client.data consumption cursor
+        self.rel_cursor = 0                  # last consumed release grant_turn
+        self.turn_start = None
+        self.cmd_counter = 0
+
+    # -- the shim layer (serverrelay.cpp's stream behavior) -----------------
+    def shim_poll(self):
+        """One pump pass: consume the Client's arrivals in order, apply the
+        shim transforms, inject into the engine. Data frames BEFORE releases
+        - the inject order the shim's dl-contiguity hold guarantees (the
+        released set precedes the grant)."""
+        for (_t, origin, _turn, _t0, pl) in self.c.data_since(self.cursor):
+            self.cursor += 1
+            self.inject(origin, bytes(pl))
+        if self.stream:
+            for (_t, w, bf, gran, seq) in self.c.releases_since(self.rel_cursor):
+                # THE DL-CONTIGUITY HOLD (mirrors the shim): the released set
+                # precedes the release on the ordered stream - if a downlink
+                # hole sits below the release's seq, the set is INCOMPLETE
+                # and the grant must not advance the field's turn (the
+                # turn-entry set-completeness invariant). Stay unconsumed;
+                # the poll retries and the S2 lane fills the hole.
+                if seq and seq > self.c.dl_next:
+                    break
+                self.rel_cursor = w
+                self.shim_release(w, bf, gran)
+
+    def shim_release(self, w, bf, gran):
+        """sr_release_inject: 'S' on schedule change, then the grant 'D' -
+        both self-origin GTD frames (the serial rewrite happens in inject).
+        The 'S' ExecTurn carries the SR_SCHED_MARGIN (mirrors the shim): the
+        turn-indexed applier applies it at the same reload everywhere."""
+        if bf and gran and (bf, gran) != self.applied_s:
+            self.applied_s = (bf, gran)
+            frame = bytearray(12 + 6)
+            frame[0] = 0x53
+            frame[4:8] = struct.pack("<I", (w + 4) & 0xFFFF)
+            frame[12:18] = struct.pack("<HHH", bf, gran, (w + 4) & 0xFFFF)
+            self.inject(self.player, bytes(frame))
+        frame = bytearray(12 + 12)
+        frame[0] = 0x44
+        frame[4:8] = struct.pack("<I", w)
+        frame[12] = 0x44
+        frame[16:20] = struct.pack("<I", w)
+        self.inject(self.player, bytes(frame))
+
+    def inject(self, origin, frame):
+        """The inject path: the self-origin serial rewrite (stream mode - the
+        originator's own gate counter advanced when the engine sent; the
+        vanilla gate would dup-drop the echo), then the gate, then the
+        message cases."""
+        if self.stream and origin == self.player and len(frame) >= 12:
+            ns = self.gate.counters.get(self.player, 0) + 1
+            frame = frame[:8] + struct.pack("<I", ns) + frame[12:]
+        for f in self.gate.accept(origin, frame):
+            self.evaluate(origin, f)
+
+    # -- the receive path (EvaluatePlayerMessage cases) ---------------------
+    def evaluate(self, origin, frame):
+        t0 = frame[0] if frame else 0
+        if t0 == 0x3E:
+            # '>': the wire-branch InQ::AddItem (ExecuteOnTurn from the
+            # header stamp - the server's authoritative turn in stream mode)
+            a = int.from_bytes(frame[4:8], "little")
+            self.inq.append((a, origin, frame[1], frame[12:]))
+        elif t0 == 0x44:
+            a = int.from_bytes(frame[16:20], "little")   # payload[4..7] = A
+            if self.stream:
+                # H-D: the grant interpreter - A fills every human's ack
+                for q in self.humans:
+                    self.acks[q] = max(self.acks.get(q, 0), a)
+            else:
+                # vanilla: the announce case (receiver ack = A - OWN inc,
+                # monotonic; the early-exit drops regressions below turn 6)
+                if self.turn < 6 and a < self.turn:
+                    return
+                self.acks[origin] = max(self.acks.get(origin, 0), a - self.inc)
+        elif t0 == 0x4D:
+            # 'M': Sync::Add (unrestamped, origin excluded - never self)
+            wtime, wturn, _rnd, cs1, cs2 = struct.unpack("<IIIII", frame[12:32])
+            self.sync.add(origin, wtime, wturn, cs1, cs2)
+        elif t0 == 0x53:
+            # 'S': SetFutureSpeedChange - ONE pending change
+            bf, gran, exec_turn = struct.unpack("<HHH", frame[12:18])
+            if self.pending_s is None:
+                self.pending_s = (bf, gran, exec_turn)
+
+    def _on_oos(self, player, wturn, ours, theirs):
+        self.oos.append((player, wturn, ours, theirs))
+        self.halted = True                 # StopOnSyncFail = 1
+
+    # -- the comm layer (CommOut's GTD branch) ------------------------------
+    def comm_out(self, mtype, payload, stamp=None):
+        self.gtd_serial += 1
+        self.send_seq = (self.send_seq + 1) & 0xFF
+        self.gate.counters[self.player] = self.gtd_serial   # PlayerHighSerialNumber[Me]
+        frame = bytearray(12 + len(payload))
+        frame[0] = mtype
+        frame[1] = self.send_seq
+        frame[4:8] = struct.pack("<I", stamp if stamp is not None
+                                 else (self.turn + self.inc) & 0xFFFFFFFF)
+        frame[8:12] = struct.pack("<I", self.gtd_serial)
+        frame[12:] = payload
+        if mtype == 0x3E:
+            if self.stream:
+                pass                       # H-1: the echo executes (suppressed)
+            else:
+                a = int.from_bytes(frame[4:8], "little")
+                self.inq.append((a, self.player, self.send_seq, bytes(payload)))
+        self.c.send_data(bytes(frame))
+
+    # -- DoCycle -------------------------------------------------------------
+    def poll(self, now):
+        self.shim_poll()
+        if self.halted:
+            return
+        if self.turn_start is None:
+            self.turn_start = now
+            self.do_turn(self.turn, now)
+            return
+        if now - self.turn_start < self.bf * self.gran / 1000.0:
+            return                          # BufferTimeToUse: the budget not empty
+        if not self.gate_pass():
+            return                          # the vanilla waiting state
+        self.reload()
+        self.turn += 1
+        self.turn_start = now
+        self.do_turn(self.turn, now)
+
+    def gate_pass(self):
+        """AllPlayersAcknowledged (verified scan over Humanity{2,5} with
+        LastTurnAck at +0x2040): every live human's ack >= current_turn."""
+        t = self.turn
+        return all(self.acks.get(q, 0) >= t for q in self.humans)
+
+    def reload(self):
+        """The turn-entry reload (verified ReloadBufferFrames body): a pending
+        'S' applies when current_turn >= ExecTurn; below it the OLD schedule
+        refills the budget and the change stays pending."""
+        if self.pending_s is not None:
+            bf, gran, exec_turn = self.pending_s
+            if self.turn >= exec_turn:
+                self.pending_s = None
+                if (bf, gran) != (self.bf, self.gran):
+                    self.bf, self.gran = bf, gran
+                    self.schedule_hist.append((self.turn, bf, gran))
+
+    def do_turn(self, t, now):
+        """Turn entry: the sim (execute the turn's commands in InQ Code
+        order), self-ack, announce, the command policy, the checksum."""
+        cmds = [(p, s, pl) for (a, p, s, pl) in self.inq if a == t]
+        self.inq = [e for e in self.inq if e[0] != t]
+        for (_a, _p, _s, _pl) in self.inq:
+            if _a < t:
+                self.stranded += 1          # a stamp below the field's turn
+        self.inq = [e for e in self.inq if e[0] > t]
+        self.world.step(t, cmds, self.bf, self.gran)
+        for (p, s, pl) in sorted(cmds):
+            cid = int.from_bytes(pl[:4], "little") if len(pl) >= 4 else 0
+            self.executed.append((p, s, cid, t))
+        # self-ack + announce (the announce fires at EVERY turn entry - the
+        # current_turn > 6 gate wraps only the SetPlayerTurnSpeed hints)
+        self.acks[self.player] = t
+        a = t + self.inc
+        pl = bytearray(12)
+        pl[0] = 0x44
+        pl[4:8] = struct.pack("<I", a)
+        self.comm_out(0x44, bytes(pl), stamp=a)
+        # the command policy: a deterministic player action every 3rd turn
+        if t % 3 == 0:
+            self.cmd_counter += 1
+            cid = self.player * 100000 + self.cmd_counter
+            self.issued[cid] = a            # the stamp the engine sent at
+            pl = struct.pack("<II", cid, (self.player * 1000 + t) & 0xFFFFFFFF)
+            self.comm_out(0x3E, bytes(pl), stamp=a)
+        # the checksum cadence: creator-local Add KEPT + send (both modes)
+        if t % self.checksum_inc == 0:
+            w = self.world
+            pl = struct.pack("<IIIII", w.game_time, t, 0, w.acc,
+                             (t * 2654435761) & 0x7FFFFFFF)
+            self.sync.add(self.player, w.game_time, t, w.acc,
+                          (t * 2654435761) & 0x7FFFFFFF)
+            self.comm_out(0x4D, bytes(pl), stamp=t + self.inc)
+
+    def arm_stream(self):
+        """The first in-game divert's TURNBASE (the shim arms stream mode)."""
+        self.c.turnbase(turn=self.turn, inc=self.inc, bf=self.bf, gran=self.gran)
+
+
+def mock_drive(engines, seconds):
+    """One poll thread per engine (40 Hz). Returns (threads, stops)."""
+    stops = [threading.Event() for _ in engines]
+
+    def loop(e, stop):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not stop.is_set() and not e.halted:
+            e.poll(time.monotonic())
+            time.sleep(0.025)
+
+    threads = [threading.Thread(target=loop, args=(e, s), daemon=True)
+               for e, s in zip(engines, stops)]
+    for t in threads:
+        t.start()
+    return threads, stops
+
+
+def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
+                   settle=2.5):
+    """S4+S5 mock-engine game (docs §9): N emulated engines play a lockstep
+    game through the relay - each advances a deterministic world
+    world(t+1) = f(world(t), commands(t)) and issues all three lockstep
+    frames. mode='stream' arms the server-authoritative turn clock
+    (TURNBASE); mode='vanilla' runs the announce/ack mesh over the plain
+    stage-3 relay (the A/B baseline).
+
+    The assertions (the divergence killers the protocol level cannot make):
+      - ZERO OOS: the 'M' validator never halts on any client;
+      - IDENTICAL WORLDS: every client's final (turn, acc, game_time) is
+        equal - a wrong stamp, a missed echo or a skewed schedule
+        application all diverge it (the state mixes the execution turn and
+        the applied schedule in);
+      - EVERY COMMAND EXACTLY ONCE: every command any client issued executed
+        exactly once on every client (stream: the echo is the execution;
+        vanilla: the local add is);
+      - the same-turn-everywhere schedule application ('S' histories equal);
+      - no stranded commands (no stamp landed below the field's turn)."""
+    checks = {}
+    problems = []
+
+    def check(name, ok, extra=""):
+        checks[name] = ok
+        print(("PASS " if ok else "FAIL ") + name + ("  " + extra if extra else ""))
+        if not ok:
+            problems.append(name + " " + extra)
+
+    clients, ok = form_room(ip, port, key, [2100 + i for i in range(members)],
+                            expected=members)
+    check("%d mock engines seated" % members, ok and len(clients) == members and
+          all(c.member_id is not None for c in clients))
+    if not ok:
+        for c in clients:
+            c.bye()
+            c.close()
+        return not problems, checks
+
+    engines = [MockEngine(c, c.member_id, members, stream=(mode == "stream"))
+               for c in clients]
+    if mode == "stream":
+        for e in engines:
+            e.arm_stream()
+    threads, stops = mock_drive(engines, seconds)
+    time.sleep(seconds)
+    for s in stops:
+        s.set()
+    time.sleep(settle)                      # the recovery envelope under loss
+    for e in engines:
+        e.poll(time.monotonic())            # drain the tail
+        e.poll(time.monotonic())
+
+    turns = [e.world.t for e in engines]
+    check("the game actually ran (>= 20 turns on every engine)",
+          all(t >= 20 for t in turns), "final turns %s" % turns)
+
+    # zero OOS + identical worlds. Under loss the clients' turn positions
+    # legitimately trail apart (the private trail) - the divergence-killer
+    # invariant is equality AT THE COMMON TURN: every engine's state after
+    # turn T (acc, game_time) must be identical for the highest turn all of
+    # them completed.
+    oos_all = [e for e in engines if e.oos]
+    check("zero OOS halts (the 'M' validator, all clients)", not oos_all,
+          "; ".join("engine %d: %r" % (e.player, e.oos[:2]) for e in oos_all))
+    common = min(turns)
+    states = [e.world.hist.get(common) for e in engines]
+    check("identical world states at the common turn %d (acc, game_time)"
+          % common, len(set(states)) == 1 and None not in states,
+          "states %s (final turns %s)" % (states, turns))
+    spread = max(turns) - min(turns)
+    check("the turn positions stay within the private-trail bound",
+          spread <= 3, "turn spread %d" % spread)
+
+    # every command exactly once on every client. Under loss a client's turn
+    # position legitimately trails (the private trail): a command is DUE on
+    # an engine once that engine's OWN turn passed the stamp's execution
+    # window (sent stamp + 3 covers the server's restamp range).
+    all_issued = {}
+    for e in engines:
+        for cid, stamp in e.issued.items():
+            all_issued[cid] = stamp
+    cmd_probs = []
+    due_total = 0
+    for e in engines:
+        got = {}
+        for (p, s, cid, t) in e.executed:
+            got[cid] = got.get(cid, 0) + 1
+        for cid, stamp in all_issued.items():
+            if stamp + 3 > e.world.t:
+                continue                    # not yet due on THIS engine
+            due_total += 1
+            n = got.get(cid, 0)
+            if n == 0:
+                cmd_probs.append("engine %d: cmd %d never executed" % (e.player, cid))
+            elif n > 1:
+                cmd_probs.append("engine %d: cmd %d executed %dx" % (e.player, cid, n))
+        for cid, n in got.items():
+            if cid not in all_issued:
+                cmd_probs.append("engine %d: executed unknown cmd %d" % (e.player, cid))
+    check("every issued command executed exactly once on every client",
+          not cmd_probs and due_total > 0, "; ".join(cmd_probs[:3]) or
+          "(%d due command-checks of %d issued)" % (due_total, len(all_issued)))
+
+    # schedule determinism + no stranded stamps
+    scheds = [tuple(e.schedule_hist) for e in engines]
+    check("schedule application identical everywhere ('S' turn-indexed)",
+          len(set(scheds)) == 1, "schedules %s" % (scheds if len(set(scheds)) > 1 else
+                                                   "(%d applied)" % len(scheds[0])))
+    stranded = [e for e in engines if e.stranded]
+    check("no stranded commands (no stamp below the field's turn)",
+          not stranded, "; ".join("engine %d: %d" % (e.player, e.stranded)
+                                  for e in stranded))
+
+    # the gate stats (diagnostics): dup-drops are the re-delivery protection
+    gstats = [(e.gate.stats["exec"], e.gate.stats["dup"], e.gate.stats["held"])
+              for e in engines]
+    print("   gate stats (exec/dup/held): %s" % (gstats,))
+    tstats = [(len(e.inq), e.rel_cursor, e.c.dl_next, e.c.dl_high,
+               e.c.dl_ooo, e.c.dl_dups, e.c.tx_seq, e.c.acked_through)
+              for e in engines]
+    print("   engine transport (inq, rel_cur, dl_next, dl_high, dl_ooo, "
+          "dl_dups, tx_seq, acked): %s" % (tstats,))
+
+    for c in clients:
+        c.bye()
+        c.close()
+    time.sleep(0.3)
     return not problems, checks

@@ -187,6 +187,7 @@ def no_reset(s):
 # ---------------------------------------------------------------------------
 SR_MAGIC = 0x53524742      # 'SRGB'
 SR_T_DATA = 3
+SR_T_RELEASE = 22         # S4+S5 stream-mode turn release (loss-eligible stream traffic)
 
 _drop_cfg = None           # argparse namespace, None = disabled
 _pct_cfg = None            # argparse namespace, None = disabled
@@ -200,12 +201,13 @@ _rng = random.Random()     # seeded in main() (for --delay-jitter)
 
 
 def is_sr_data(data):
-    """True if this datagram is an SR_T_DATA frame (the only traffic the
-    loss levers may touch - control frames always pass so the seat, the
-    heartbeat and the S1 ACK/NACK exchange all stay alive)."""
+    """True if this datagram is loss-lever-eligible stream traffic: SR_T_DATA
+    and (S4+S5) SR_T_RELEASE - both are sequenced per-destination DATA-stream
+    datagrams whose loss the recovery lanes own. Control frames always pass
+    so the seat, the heartbeat and the S1 ACK/NACK exchange all stay alive."""
     return len(data) >= 12 \
         and int.from_bytes(data[0:4], "little") == SR_MAGIC \
-        and data[8] == SR_T_DATA
+        and data[8] in (SR_T_DATA, SR_T_RELEASE)
 
 
 def drop_should_drop(data, client_ep, direction, now):
@@ -228,8 +230,10 @@ def drop_should_drop(data, client_ep, direction, now):
     if len(data) >= 12:
         magic = int.from_bytes(data[0:4], "little")
         dtype = data[8]
-        if magic == SR_MAGIC and dtype != SR_T_DATA:
-            return False                    # control frames always pass
+        if magic == SR_MAGIC and dtype != SR_T_DATA and dtype != SR_T_RELEASE:
+            return False                    # control frames always pass (RELEASE
+                                            # is a data-stream datagram - S4+S5:
+                                            # the turn clock must be loss-exercised)
         if magic != SR_MAGIC:
             return False                    # never touch foreign datagrams
     key = (client_ep, direction)

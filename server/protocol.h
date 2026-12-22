@@ -50,6 +50,35 @@
  * acks remain the grant-input RTT source. Replayed ring copies carry
  * send-time (stale) trailers - receivers take max(rack) per peer.
  *
+ * v3.1 (S4+S5, stream mode - docs §9): server-authoritative turns. Two new
+ * types, and the WELCOME payload gains a 4 B flags word:
+ *
+ *   SR_T_TURNBASE (C->S, match start): {u32 current_turn, u32 inc, u32 BF,
+ *   u32 G}. The shim emits it on the FIRST in-game divert, ordered BEFORE
+ *   any turn-traffic datagram already in the out-queue (the server
+ *   activates stream mode on it and collects everything after). The server
+ *   opens the collection windows at the reported base turn with the
+ *   reported schedule; per-member `inc` decodes the upstream 'D' telemetry
+ *   (announced = A - inc). The per-room stream state lives entirely
+ *   server-side: a room without TURNBASE keeps the stage-3 relay behavior
+ *   byte-identical (vanilla mode preserved for A/B).
+ *
+ *   SR_T_RELEASE (S->C, per window close): {u32 grant_turn, u32 BF, u32 G}.
+ *   The window's stamped '>' set PRECEDES it on the same ordered per-member
+ *   stream; it is sequenced exactly like DATA (per-destination dl seq, S2
+ *   replay ring, v3 reverse-state trailer) so the recovery lanes cover it -
+ *   a lost release is re-streamed like any fan-out datagram. The shim
+ *   injects it only once DL-contiguous (turn-entry set completeness, §9
+ *   invariant 3) and translates it into the engine's grant 'D' (A =
+ *   grant_turn) plus an 'S'{BF, G, ExecTurn = grant_turn + 1} whenever the
+ *   schedule changed - the vanilla turn-indexed applier applies the new
+ *   schedule at the same turn everywhere.
+ *
+ *   WELCOME flags (bit0 = stream-capable server): lets a stream-capable
+ *   shim stay in vanilla mode against an old server (mixed-version skew) -
+ *   without the bit it never emits TURNBASE and never arms the stream hooks.
+ *   Old shims reading a 16 B prefix are unaffected (payload is u32x5 now).
+ *
  * Both ends are little-endian (game client is x86, server x86-64); all fields
  * are read/written byte-wise, no struct mapping over the wire.
  */
@@ -72,7 +101,9 @@ extern "C" {
 enum {
     SR_T_HELLO     = 1,  /* C->S  host only: create-or-join. payload: u32 roomKey, u32 selfDPID,
                                u16 expectedHumans, u8 flags(bit0=host), u8 pad                    */
-    SR_T_WELCOME   = 2,  /* S->C  aux=memberId       payload: token,grant,rtt,expected_seq (u32x4)  */
+    SR_T_WELCOME   = 2,  /* S->C  aux=memberId       payload: token,grant,rtt,expected_seq,
+                                flags (u32x5; flags bit0 = stream-capable, v3.1;
+                                16 B readers see the u32x4 prefix unchanged)      */
     SR_T_DATA      = 3,  /* both  aux=originMemberId payload: game wire message; seq = stream seq   */
     SR_T_HEARTBEAT = 4,  /* S->C  aux=proto version  payload: rtt,grant,ack (u32x3; ack = received
                                 through uplink seq, cumulative)                                    */
@@ -95,10 +126,19 @@ enum {
     SR_T_FLEET     = 18, /* S->C  payload: u8 n, n x {u32 ip, u16 port} (relay peers)             */
     SR_T_PING      = 19, /* C->S  payload: u32 tSent (stateless fleet probe; peer replies PONG)   */
     SR_T_REPORT    = 20, /* C->S  payload: u32 roomKey, u8 n, n x {u32 ip, u16 port, u32 rtt}     */
-    SR_T_NACK      = 21  /* both  payload: u32 from_seq, u32 to_seq - re-send the seqs in
+    SR_T_NACK      = 21, /* both  payload: u32 from_seq, u32 to_seq - re-send the seqs in
                                 [from_seq, to_seq] from the sender's send/replay ring.
                                 S->C: the shim's UPLINK send ring (S1);
                                 C->S: efserver's per-member DOWNLINK replay ring (S2) */
+    SR_T_RELEASE   = 22, /* S->C  payload: u32 grant_turn, u32 BF, u32 G - the stream-mode
+                                turn release (docs §9 S4+S5). Sequenced like DATA (dl
+                                seq + replay ring + trailer); the shim injects it once
+                                DL-contiguous and translates it into the engine's
+                                grant 'D' + 'S' schedule change                    */
+    SR_T_TURNBASE  = 23, /* C->S  payload: u32 current_turn, u32 inc, u32 BF, u32 G -
+                                match-start stream base (docs §9 S4+S5); the first
+                                in-game divert emits it, ordered before any
+                                turn-traffic datagram already queued               */
 };
 
 static inline uint16_t sr_le16(uint16_t v) { return v; }              /* LE host: identity */

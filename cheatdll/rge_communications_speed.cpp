@@ -17,10 +17,27 @@ int dword_7A5390[9] = { 0 };
 int dword_7A53B4 = 0;
 int dword_7A53B8 = 0;
 
+// S4+S5 stream mode (docs §9): the server owns pacing - the host's
+// AnalyzeGameSpeed heuristic is NEUTERED while stream mode is active (no
+// client-side pace decisions, no competing 'S' originator; the schedule
+// changes ride the per-window RELEASE instead). Defined in serverrelay.cpp.
+extern volatile LONG g_sr_serverTurns;
+
 __declspec(naked) void onAnalyzeGameSpeed() //00448036
 {
     __asm
     {
+        // stream mode: jump straight to the no-change epilogue (0044819C:
+        // pop edi/esi/ebp, xor eax, pop ebx, add esp,10h, retn 0Ch). The
+        // hook sits AFTER the function prologue, so the pops are valid;
+        // the DoCycle caller pre-zeroes NewGranularity/NewBufferFrames
+        // and never reads them after the call - the neuter is inert.
+        cmp     dword ptr [g_sr_serverTurns], 0
+        je      vanilla_analyze
+        push    0044819Ch
+        ret
+
+    vanilla_analyze:
         mov     edx, [esi + 11Ch]
         cmp     eax, 5
         jnb     short loc_7EA902
