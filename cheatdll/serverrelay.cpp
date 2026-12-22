@@ -184,6 +184,15 @@ volatile LONG g_sr_quit = 0;
 static volatile LONG g_sr_streamEnv = 0;
 volatile LONG g_sr_streamCap = 0;
 volatile LONG g_sr_serverTurns = 0;
+
+// S4+S5 catch-up (docs §9): the grant frontier (the latest RELEASEd turn,
+// written by the socket thread) vs the engine's current_turn (the game
+// thread) - while the frontier is more than one turn ahead, the engine's
+// frame metering is bypassed (onBufferTimeToUse) so a grant backlog (a
+// recovery burst, the match-start schedule adoption) drains at the loop
+// rate and the client re-joins the field's wall clock quickly.
+volatile LONG g_sr_catchUp = 0;
+static volatile uint32_t g_sr_grantFrontier = 0;
 static RGE_Communications_Speed* g_sr_speedObj = nullptr; // H3: the pacing object
                                                           // (cached at SetActualLatency;
                                                           // the turn budget lives here)
@@ -369,7 +378,6 @@ static DWORD g_sr_lastTxStall = 0;      // socket thread only (stall pass spacin
 static uint32_t g_sr_dlNext = 1;        // next expected downlink DATA seq
 static uint32_t g_sr_dlHigh = 0;        // highest downlink seq seen
 static uint64_t g_sr_dlOoo = 0;         // received-beyond-contiguous bitmap
-static DWORD g_sr_dlGapSince = 0;       // ms the oldest hole opened (0 = none)
 static DWORD g_sr_dlLastNack = 0;       // ms of the last downlink NACK sent
 static DWORD g_sr_dlLastNackLog = 0;    // socket thread only (throttled log)
 static uint32_t g_sr_trRack = 0;        // v3: highest reverse rack decoded from
@@ -755,6 +763,19 @@ static void sr_pump_pre(TCommunications_Handler* h)
         if (*f != 2) *f = 2;
     }
 
+    // S4+S5 catch-up: while the grant frontier runs more than one turn ahead
+    // of the engine's clock, bypass the frame-metering wait (the
+    // onBufferTimeToUse branch) so a grant backlog - a recovery burst, the
+    // match-start schedule adoption - drains at the loop rate. Game thread:
+    // h->current_turn is stable here.
+    if (h && h->PlayerOptions.ProgramState == 5) {
+        uint32_t frontier = g_sr_grantFrontier;
+        InterlockedExchange(&g_sr_catchUp,
+                            (frontier > h->current_turn + 1) ? 1 : 0);
+    } else {
+        InterlockedExchange(&g_sr_catchUp, 0);
+    }
+
     // drain chat notifications (game thread: safe to touch the chat UI here)
     LONG pending = InterlockedExchange(&g_sr_chatPending, 0);
     if (pending & SR_CHAT_JOINED)
@@ -936,11 +957,11 @@ static void sr_pump_post(TCommunications_Handler* h)
                 (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
                 (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0),
                 g_sr_ulWin, turnMs, bufF, bufG);
-            chat("srv: r=%u dp=%u rp=%u rtt=%u g=%u turn=%u",
-                 g_cnt_relay_exec, g_cnt_dp_exec, g_cnt_replay,
+            chat("srv: r=%u rp=%u rtt=%u g=%u turn=%ux%u",
+                 g_cnt_relay_exec, g_cnt_replay,
                  (uint32_t)InterlockedCompareExchange(&g_sr_rtt, 0, 0),
                  (uint32_t)InterlockedCompareExchange(&g_sr_grant, 0, 0),
-                 turnMs);
+                 bufF, bufG);
             s_prev_rel = g_cnt_relay_exec;
             s_prev_dp = g_cnt_dp_exec;
             s_prev_rp = g_cnt_replay;
@@ -1136,6 +1157,8 @@ static void sr_release_inject(uint32_t grant_turn, uint32_t bf, uint32_t gran)
     if (!session_active() || !g_sr_inject_ok) return;
     LONG slot = InterlockedCompareExchange(&g_sr_slot, 0, 0);
     if (!slot) return;
+    g_sr_grantFrontier = grant_turn;   // the catch-up flag's input (game
+                                       // thread reads it in sr_pump_pre)
 
     if (bf && gran && (bf != g_sr_appliedBF || gran != g_sr_appliedG)) {
         std::string s;
@@ -1335,26 +1358,16 @@ static unsigned WINAPI sr_thread_proc(void*)
             LeaveCriticalSection(&g_sr_ringLock);
         }
 
-        // --- S2 downlink: keep NACKing an open hole; abandon after 2 s ---
+        // --- S2 downlink: keep NACKing an open hole until it fills ---
+        // NO abandonment: a skipped datagram is server-authored turn content
+        // (stamped commands, grants, schedule changes) - resuming past it
+        // diverges the world (OOS death). The clock holds instead (the
+        // vanilla waiting state); the server's loss-unrecoverable drop is
+        // the only exit for a genuinely unrecoverable member, and the replay
+        // ring (512 slots) + the recovery cadence are engineered to outpace
+        // sustained loss.
         if (st == 2 && g_sr_dlOoo) {
             sr_dl_nack(g_sr_dlNext, g_sr_dlHigh - 1);      // rate-limited internally
-            if (g_sr_dlGapSince && now - g_sr_dlGapSince > 10000) {
-                // S3.2: the abandonment window matches the 8 s grant window -
-                // at extreme loss a hole legitimately takes seconds to fill
-                // (each re-stream attempt dies with p); abandoning earlier
-                // would sacrifice frames permanently (S3: no store, no
-                // peer-pull). Resume at the oldest out-of-order frame
-                // already held; the lost frames still fall to the DP
-                // peer-pull until S3 retires it.
-                uint32_t shift = 0;
-                uint64_t bits = g_sr_dlOoo;
-                while (!(bits & 1ull)) { bits >>= 1; ++shift; }
-                log("serverrelay: downlink gap %u..%u unrecoverable after 10 s - resuming at seq %u",
-                    g_sr_dlNext, g_sr_dlNext + shift - 1, g_sr_dlNext + shift);
-                g_sr_dlOoo >>= shift;
-                g_sr_dlNext += shift;
-                g_sr_dlGapSince = 0;
-            }
         }
 
         // --- fleet probing + RTT reporting (only while seated and unlocked;
@@ -1488,7 +1501,6 @@ static unsigned WINAPI sr_thread_proc(void*)
                 g_sr_dlNext = 1;
                 g_sr_dlHigh = 0;
                 g_sr_dlOoo = 0;
-                g_sr_dlGapSince = 0;
                 // v3: fresh reverse-state decode window too - the seat's
                 // uplink/downlink counters restart, so old trailers would
                 // be stale noise (on a re-ack the seat persists and so does
@@ -1642,15 +1654,14 @@ static unsigned WINAPI sr_thread_proc(void*)
                     sr_dl_nack(g_sr_dlNext, g_sr_dlNext + 31);
                     g_sr_dlNext = seq + 1;
                     g_sr_dlOoo = 0;
-                    g_sr_dlGapSince = 0;
                 } else {
                     if (seq > g_sr_dlNext) {
-                        if (!g_sr_dlGapSince) g_sr_dlGapSince = now;
                         sr_dl_nack(g_sr_dlNext, seq - 1);
                     }
                     g_sr_dlOoo |= 1ull << (seq - g_sr_dlNext);
                     while (g_sr_dlOoo & 1ull) { g_sr_dlOoo >>= 1; ++g_sr_dlNext; }
-                    if (!g_sr_dlOoo) g_sr_dlGapSince = 0;   // gap filled
+                                                  // abandonment timer measures the
+                                                  // CURRENT oldest hole's age
                 }
                 if (seq > g_sr_dlHigh) g_sr_dlHigh = seq;
                 // S4+S5: the filled hole may have held turn releases - the

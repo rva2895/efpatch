@@ -1,10 +1,36 @@
 #include "stdafx.h"
 #include "rge_communications_speed.h"
 
+// S4+S5 stream mode (docs §9): defined in serverrelay.cpp. The engine
+// hooks here gate on these at runtime - declared before every user so the
+// inline asm in each naked hook resolves them.
+extern volatile LONG g_sr_serverTurns;
+extern volatile LONG g_sr_catchUp;
+
 __declspec(naked) void onBufferTimeToUse() //00447B79
 {
     __asm
     {
+        // S4+S5 stream mode + catch-up (docs §9): while the grant frontier is
+        // more than one turn ahead of the engine (a recovery burst, the
+        // match-start schedule adoption), grant every frame unconditionally -
+        // the metering wait is skipped, the budget accounting is preserved
+        // (TotalBufferFramesRemaining decrements, LastFrameHadTime=1, the turn
+        // ends at BF frames), so the backlog drains at the loop rate and the
+        // game-time converges to the field's from below (never exceeds 1:1).
+        // Vanilla path: the patched budget shape ((frames_run+1) x G) as before.
+        cmp     dword ptr [g_sr_serverTurns], 0
+        je      vanilla_bttu
+        cmp     dword ptr [g_sr_catchUp], 0
+        je      vanilla_bttu
+        dec     edx                                 ; TotalBufferFramesRemaining-1
+        mov     dword ptr [esi+23Ch], 1             ; LastFrameHadTime = 1
+        mov     [esi+124h], edx                     ; store the new remaining
+        mov     dword ptr [esi+22Ch], 0             ; BufferTimePassed = 0
+        pop     esi
+        mov     eax, 1                              ; granted
+        retn    4
+    vanilla_bttu:
         sub     ecx, edx
         inc     ecx
         imul    ecx, eax
@@ -22,6 +48,7 @@ int dword_7A53B8 = 0;
 // client-side pace decisions, no competing 'S' originator; the schedule
 // changes ride the per-window RELEASE instead). Defined in serverrelay.cpp.
 extern volatile LONG g_sr_serverTurns;
+extern volatile LONG g_sr_catchUp;   // S4+S5: the grant-backlog flag (serverrelay.cpp)
 
 __declspec(naked) void onAnalyzeGameSpeed() //00448036
 {

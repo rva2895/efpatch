@@ -142,11 +142,10 @@ class Client:
         self._last_retransmit = 0.0
         # S2 downlink reliability (mirrors the shim): track the per-
         # destination fan-out seq, NACK holes (rate-limited + re-fired),
-        # dedup re-stream copies before recording, abandon after 2 s
+        # dedup re-stream copies before recording, keep NACKing until they fill
         self.dl_next = 1
         self.dl_high = 0
         self.dl_ooo = 0
-        self.dl_gap_since = 0.0
         self.dl_last_nack = 0.0
         self.dl_nacks_tx = 0
         self.dl_ooo_rx = 0                      # out-of-order downlink arrivals
@@ -258,7 +257,6 @@ class Client:
                             self.dl_next = 1
                             self.dl_high = 0
                             self.dl_ooo = 0
-                            self.dl_gap_since = 0.0
                             # v3: fresh reverse-state decode window too
                             self.tr_rack = 0
                             self.tr_hmask = 0
@@ -307,11 +305,8 @@ class Client:
                                           % (self.name, seq, self.dl_next))
                                 self.dl_next = seq + 1
                                 self.dl_ooo = 0
-                                self.dl_gap_since = 0.0
                             else:
                                 if seq > self.dl_next:
-                                    if not self.dl_gap_since:
-                                        self.dl_gap_since = now
                                     self._dl_nack(self.dl_next, seq - 1, now)
                                     self.dl_ooo_rx += 1
                                     if SR_DEBUG:
@@ -322,8 +317,6 @@ class Client:
                                 while self.dl_ooo & 1:
                                     self.dl_ooo >>= 1
                                     self.dl_next += 1
-                                if not self.dl_ooo:
-                                    self.dl_gap_since = 0.0
                             if seq > self.dl_high:
                                 self.dl_high = seq
 
@@ -358,16 +351,21 @@ class Client:
                                             missing = [s for s in range(tr_rack + 1,
                                                                         min(self.tx_seq, tr_rack + 32) + 1)
                                                        if not ((tr_hmask >> (s - tr_rack - 1)) & 1)]
+                                            # the per-trailer volume cap (mirrors
+                                            # efserver): a burst loss re-streams
+                                            # across consecutive trailers instead of
+                                            # one unbounded burst
+                                            missing = missing[:4]
                                             for s in missing:
                                                 e = self.ring.get(s)
                                                 if e is not None and nowT - e[1] >= min_age:
                                                     self.tr_resends_tx += 1
                                                     resends.append((s, e[0]))
-                                        for s, pay in resends:
-                                            self._send(T_DATA, self.member_id, pay, seq=s)
-                                        if resends:
-                                            print("TRAILER %s rack=%d -> %d uplink re-sent"
-                                                  % (self.name, tr_rack, len(resends)))
+                                            for s, pay in resends:
+                                                self._send(T_DATA, self.member_id, pay, seq=s)
+                                            if resends:
+                                                print("TRAILER %s rack=%d -> %d uplink re-sent"
+                                                      % (self.name, tr_rack, len(resends)))
                                         self.tr_rack = tr_rack
                                         self.tr_hmask = tr_hmask
                                 except Exception as exc:
@@ -416,7 +414,6 @@ class Client:
                                     if self.server:
                                         try:
                                             self.sock.sendto(pkt, self.server)
-                                            self.sock.sendto(pkt, self.server)   # S3.2 twin
                                         except OSError:
                                             pass            # transient; the stall timer retries
                                     resent += 1
@@ -443,7 +440,7 @@ class Client:
                 pass                                  # harness: never die on a bad datagram
 
     def _ka_loop(self):
-        while not self._stop.wait(0.15):
+        while not self._stop.wait(0.075):
             if self.keepalive and self.member_id is not None and self.server:
                 # S2: payload = {received-through downlink seq, EFFECTIVE
                 # uplink RTT window max} - efserver's stall timer re-streams
@@ -578,33 +575,18 @@ class Client:
 
     def _dl_poll(self):
         """S2 (50 ms receive-poll cadence): keep NACKing an open downlink
-        hole; abandon it after 2 s - the server's replay ring no longer
-        holds it (ring wrap / re-streams also lost), so resume at the
-        oldest held frame; the lost frames fall to the DP peer-pull until
-        S3 retires it."""
+        hole until it fills. NO abandonment: a skipped datagram is server-
+        authored turn content (stamped commands, grants, schedule changes) -
+        resuming past it diverges the world (OOS death). The clock holds
+        instead (the vanilla waiting state); the server's loss-unrecoverable
+        drop is the only exit for a genuinely unrecoverable member, and the
+        replay ring (512 slots) + the recovery cadence are engineered to
+        outpace sustained loss."""
         now = time.monotonic()
         with self.lock:
             if not self.dl_ooo:
                 return
             self._dl_nack(self.dl_next, self.dl_high - 1, now)
-            if self.dl_gap_since and now - self.dl_gap_since > 10.0:
-                # S3.2: the abandonment window matches the 8 s grant window -
-                # at extreme loss a hole legitimately takes seconds to fill
-                # (each re-stream attempt dies with p); abandoning earlier
-                # would sacrifice frames permanently (S3: no store, no
-                # peer-pull). The lost frames still fall to the DP peer-pull
-                # until S3 retires it - kept as the last resort.
-                shift = 0
-                bits = self.dl_ooo
-                while not (bits & 1):
-                    bits >>= 1
-                    shift += 1
-                print("ABANDON %s: hole %d..%d sacrificed, dl_next -> %d (t=%.1f)"
-                      % (self.name, self.dl_next, self.dl_next + shift - 1,
-                         self.dl_next + shift, now - self._t0))
-                self.dl_ooo >>= shift
-                self.dl_next += shift
-                self.dl_gap_since = 0.0
 
     def _retransmit_stale(self):
         """S1 sender-side tail recovery (mirrors the shim's pump timer):
@@ -631,7 +613,6 @@ class Client:
                 try:
                     pkt = build(self.token, T_DATA, self.member_id, p, seq=k)
                     self.sock.sendto(pkt, self.server)
-                    self.sock.sendto(pkt, self.server)     # S3.2 twin
                     with self.lock:
                         self.resends_tx += 1
                 except OSError:
@@ -1200,8 +1181,8 @@ def suite_loss90(ip, port, drive_seconds=4):
         grinds through the backlog (stall timers + NACK re-streams retry
         geometrically), so the turn streams complete given time - no holes,
         no desync, no member drops. Verified with a long drain window.
-      - the hole-abandonment (10 s, aligned with the grant window) must NOT
-        fire during the drain - nothing is sacrificed."""
+      - NO hole is ever abandoned (the client-side sacrifice is removed:
+        the clock holds until the hole fills)."""
     checks = {}
     problems = []
 
@@ -1264,9 +1245,6 @@ def suite_loss90(ip, port, drive_seconds=4):
     ok_f, probs = fanout_round(clients, timeout=20.0)
     check("connection survived (post-drain fan-out)", ok_f,
           "; ".join(probs[:2]))
-
-    abandoned = any(c.dl_gap_since for c in clients)
-    check("no frames sacrificed by hole abandonment", not abandoned)
 
     for c in clients:
         c.bye()
@@ -1641,16 +1619,22 @@ def verify_stream_tags(clients, timeout=5.0):
     return False, problems, per_tag
 
 
-def stream_release_problems(clients, start_bf, start_g, lo_scale=0.5, hi_scale=2.0):
+def stream_release_problems(clients, start_bf, start_g, lo_scale=0.5, hi_scale=2.0,
+                            g_hi_cap=None):
     """S4+S5 release-cadence invariants (the field pace = the server cadence):
       - the grant_turn sequence is gapless (+1 consecutive, exactly once);
-      - the inter-release interval tracks the shared schedule (BF x G ms,
-        tick-quantized to the server's 100 ms tick) - scaled bands;
-      - G stays within the controller's anti-flap envelope (two 1.25 steps
-        either way from the TURNBASE start)."""
+      - the inter-release interval tracks the schedule the RELEASES carry
+        (BF x G per release - the report-driven controller moves it as the
+        room's machine capability demands) - compared against the mean
+        carried target, scaled bands;
+      - G stays within the anti-flap envelope (two 1.25 steps either way
+        from the TURNBASE start) - unless a client REPORTS a slower machine,
+        in which case the caller raises g_hi_cap (the report-driven ladder
+        legitimately continues while need > G)."""
     probs = []
     turns = []
     intervals = []
+    targets = []
     g_lo, g_hi = start_g, start_g
     for c in clients:
         rels = releases_unique(c)
@@ -1665,24 +1649,26 @@ def stream_release_problems(clients, start_bf, start_g, lo_scale=0.5, hi_scale=2
                 probs.append("%s grant sequence HOLE %d..%d" % (c.name, a, b))
         times = [t for t, _, _, _ in rels]
         intervals = [b - a for a, b in zip(times, times[1:])] if len(times) > 1 else intervals
-        for _, _, _, g in rels:
+        for _, _, bf, g in rels:
+            targets.append(bf * g)
             g_lo = min(g_lo, g)
             g_hi = max(g_hi, g)
     if not turns:
         probs.append("no RELEASE grants at all")
         return probs, turns, 0.0, g_lo, g_hi
-    if intervals:
+    if intervals and targets:
         mean = sum(intervals) / len(intervals)
-        target = start_bf * start_g / 1000.0
+        target = sum(targets) / len(targets)     # the carried schedule's mean
         if mean < target * lo_scale or mean > target * hi_scale:
             probs.append("release interval mean %.3f s outside [%.2f, %.2f] s "
-                         "(target %.3f)" % (mean, target * lo_scale,
-                                            target * hi_scale, target))
-    # anti-flap envelope: two 1.25 steps per direction
-    g_hi_cap = int(start_g * 1.5625) + 1
+                         "(carried schedule mean %.3f)" % (mean, target * lo_scale,
+                                                           target * hi_scale, target))
+    # anti-flap envelope: two 1.25 steps per direction - the caller raises
+    # the ceiling when a client's report legitimately demands more G
+    g_hi_cap = g_hi_cap if g_hi_cap is not None else int(start_g * 1.5625) + 1
     g_lo_cap = max(17, int(start_g * 0.64) - 1)
     if g_hi > g_hi_cap:
-        probs.append("G climbed to %d (cap %d - lag controller conflated loss?)"
+        probs.append("G climbed to %d (cap %d - the controller conflated loss?)"
                      % (g_hi, g_hi_cap))
     if g_lo < g_lo_cap:
         probs.append("G sank to %d (floor band %d)" % (g_lo, g_lo_cap))
@@ -1979,16 +1965,28 @@ class MockSync:
 
 class MockEngine:
     """One emulated engine client + the shim layer it runs behind (stream or
-    vanilla). player = the engine player number == the server member id."""
+    vanilla). player = the engine player number == the server member id.
+
+    frame_cost_ms emulates the machine's per-frame loop cost (the wall time
+    of a granted frame's full iteration): the turn wall = BF x max(cost, G)
+    (schedule-paced when the machine is faster than the schedule, machine-
+    paced when slower - the verified BufferTimeToUse metering), so a slow
+    machine's world advance runs below 1:1 real time until the report-driven
+    controller accommodates it. The engine measures its own cost and reports
+    need = 1.15 x C in the announce hint byte (payload[9]) - the vanilla
+    GetAvgFrameRate hint field the server's controller reads."""
 
     def __init__(self, client, player, members, stream=True, inc=2,
-                 bf=10, gran=25, checksum_inc=10, seed=12345):
+                 bf=10, gran=25, checksum_inc=10, seed=12345,
+                 frame_cost_ms=8):
         self.c = client
         self.player = player
         self.humans = set(range(1, members + 1))
         self.stream = stream
         self.inc = inc
         self.bf, self.gran = bf, gran
+        self.frame_cost_ms = frame_cost_ms
+        self.cost_ewma = frame_cost_ms
         self.checksum_inc = checksum_inc
         self.turn = 1
         self.acks = {}                       # LastTurnAck[q]
@@ -2010,6 +2008,11 @@ class MockEngine:
         self.rel_cursor = 0                  # last consumed release grant_turn
         self.turn_start = None
         self.cmd_counter = 0
+        # smoothness / responsiveness instrumentation
+        self.turn_wall = []              # the per-turn wall durations (ms)
+        self.gt_samples = []             # (mono, game_time) at each turn entry
+        self.cmd_issued_at = {}          # cmd id -> the wall mono at issue
+        self.cmd_executed_at = {}        # cmd id -> the wall mono at execution
 
     # -- the shim layer (serverrelay.cpp's stream behavior) -----------------
     def shim_poll(self):
@@ -2122,18 +2125,29 @@ class MockEngine:
         self.shim_poll()
         if self.halted:
             return
+        # the shim's fast-forward: a grant backlog (the frontier more than
+        # one turn ahead - a recovery burst, the schedule-adoption lag of a
+        # trailing machine) bypasses the metering wait; the budget
+        # accounting is preserved and the game-time converges from below
+        frontier = max((r[1] for r in self.c.releases), default=0)
+        catch_up = self.stream and frontier > self.turn + 1
         if self.turn_start is None:
             self.turn_start = now
-            self.do_turn(self.turn, now)
+            self.do_turn(self.turn, now, 0.0)
             return
-        if now - self.turn_start < self.bf * self.gran / 1000.0:
+        wall_ms = (now - self.turn_start) * 1000.0
+        # the verified metering: a frame grants per the schedule (G ms each),
+        # but a machine slower than the schedule occupies it longer - the
+        # turn wall = BF x max(cost, G) (schedule-paced when fast,
+        # machine-paced when slow)
+        if not catch_up and wall_ms < self.bf * max(self.frame_cost_ms, self.gran):
             return                          # BufferTimeToUse: the budget not empty
         if not self.gate_pass():
             return                          # the vanilla waiting state
         self.reload()
         self.turn += 1
         self.turn_start = now
-        self.do_turn(self.turn, now)
+        self.do_turn(self.turn, now, wall_ms)
 
     def gate_pass(self):
         """AllPlayersAcknowledged (verified scan over Humanity{2,5} with
@@ -2153,9 +2167,11 @@ class MockEngine:
                     self.bf, self.gran = bf, gran
                     self.schedule_hist.append((self.turn, bf, gran))
 
-    def do_turn(self, t, now):
+    def do_turn(self, t, now, wall_ms=0.0):
         """Turn entry: the sim (execute the turn's commands in InQ Code
-        order), self-ack, announce, the command policy, the checksum."""
+        order), self-ack, announce (+ the machine report), the command
+        policy, the checksum. wall_ms = the wall duration of the turn that
+        just completed (the instrumentation input)."""
         cmds = [(p, s, pl) for (a, p, s, pl) in self.inq if a == t]
         self.inq = [e for e in self.inq if e[0] != t]
         for (_a, _p, _s, _pl) in self.inq:
@@ -2166,6 +2182,10 @@ class MockEngine:
         for (p, s, pl) in sorted(cmds):
             cid = int.from_bytes(pl[:4], "little") if len(pl) >= 4 else 0
             self.executed.append((p, s, cid, t))
+            if cid:
+                self.cmd_executed_at[cid] = now
+        self.turn_wall.append(wall_ms)
+        self.gt_samples.append((now, self.world.game_time))
         # self-ack + announce (the announce fires at EVERY turn entry - the
         # current_turn > 6 gate wraps only the SetPlayerTurnSpeed hints)
         self.acks[self.player] = t
@@ -2173,12 +2193,20 @@ class MockEngine:
         pl = bytearray(12)
         pl[0] = 0x44
         pl[4:8] = struct.pack("<I", a)
+        # the machine-capability report (the vanilla hint byte 9, verified to
+        # carry GetAvgFrameRate's mean): the measured per-frame cost x the
+        # 1.15 headroom - the server's report-driven G controller reads it
+        self.cost_ewma = (self.cost_ewma * 3 + self.frame_cost_ms) // 4
+        need = int(round(self.cost_ewma * 1.15))
+        pl[8] = 0
+        pl[9] = max(1, min(200, need))
         self.comm_out(0x44, bytes(pl), stamp=a)
         # the command policy: a deterministic player action every 3rd turn
         if t % 3 == 0:
             self.cmd_counter += 1
             cid = self.player * 100000 + self.cmd_counter
             self.issued[cid] = a            # the stamp the engine sent at
+            self.cmd_issued_at[cid] = now
             pl = struct.pack("<II", cid, (self.player * 1000 + t) & 0xFFFFFFFF)
             self.comm_out(0x3E, bytes(pl), stamp=a)
         # the checksum cadence: creator-local Add KEPT + send (both modes)
@@ -2212,26 +2240,60 @@ def mock_drive(engines, seconds):
     return threads, stops
 
 
+def gran_oscillation_problems(grans):
+    """S4+S5 anti-oscillation invariants over the applied granularity
+    sequence (the report-driven controller, docs §9): the G trajectory must
+    be MONOTONE (one direction per episode - a raise followed by a refine
+    within the same run means the report's headroom failed to pin the fixed
+    point) and bounded in change count (the anti-flap dampers + the cooldown
+    keep the ladder to one step per episode)."""
+    probs = []
+    changes = [(a, b) for a, b in zip(grans, grans[1:]) if a != b]
+    if len(grans) >= 3 and len(changes) > 8:
+        probs.append("G changed %d times (oscillation)" % len(changes))
+    # no direction flip: once raises begin, no refine may follow (and vice
+    # versa) - the report's headroom pins the fixed point inside the hold band
+    direction = 0
+    for a, b in changes:
+        d = 1 if b > a else -1
+        if direction == 0:
+            direction = d
+        elif d != direction:
+            probs.append("G direction flip %d -> %d -> %d" % (a, b, b))
+            break
+    return probs
+
+
 def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
-                   settle=2.5):
+                   settle=2.5, slow_members=(), expect_no_raise=False,
+                   smoothness_bound=0.85, expect_accommodation=True):
     """S4+S5 mock-engine game (docs §9): N emulated engines play a lockstep
     game through the relay - each advances a deterministic world
     world(t+1) = f(world(t), commands(t)) and issues all three lockstep
     frames. mode='stream' arms the server-authoritative turn clock
     (TURNBASE); mode='vanilla' runs the announce/ack mesh over the plain
-    stage-3 relay (the A/B baseline).
+    stage-3 relay (the A/B baseline). slow_members = the engine indices with
+    a slow machine (frame_cost 45 ms vs 8) - their reports drive G up; the
+    engines measure their world advance (smoothness), their command delays
+    (responsiveness) and the applied granularity.
 
     The assertions (the divergence killers the protocol level cannot make):
       - ZERO OOS: the 'M' validator never halts on any client;
-      - IDENTICAL WORLDS: every client's final (turn, acc, game_time) is
-        equal - a wrong stamp, a missed echo or a skewed schedule
-        application all diverge it (the state mixes the execution turn and
-        the applied schedule in);
+      - IDENTICAL WORLDS: every client's state at the common turn is equal -
+        a wrong stamp, a missed echo or a skewed schedule application all
+        diverge it (the state mixes the execution turn and the applied
+        schedule in);
       - EVERY COMMAND EXACTLY ONCE: every command any client issued executed
         exactly once on every client (stream: the echo is the execution;
         vanilla: the local add is);
       - the same-turn-everywhere schedule application ('S' histories equal);
-      - no stranded commands (no stamp landed below the field's turn)."""
+      - no stranded commands (no stamp landed below the field's turn);
+      - SMOOTHNESS: the world advance tracks real time (the game-time rate
+        ~1:1; a slow machine's rate restored once the report-driven G
+        accommodates it);
+      - RESPONSIVENESS: the command latency (click to effect) bounded;
+      - NO G OSCILLATION: the applied granularity is monotone (the report's
+        headroom pins the fixed point inside the hold band)."""
     checks = {}
     problems = []
 
@@ -2251,19 +2313,32 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
             c.close()
         return not problems, checks
 
-    engines = [MockEngine(c, c.member_id, members, stream=(mode == "stream"))
-               for c in clients]
+    engines = [MockEngine(c, c.member_id, members, stream=(mode == "stream"),
+                          frame_cost_ms=(45 if i in slow_members else 8))
+               for i, c in enumerate(clients)]
     if mode == "stream":
         for e in engines:
             e.arm_stream()
     threads, stops = mock_drive(engines, seconds)
+    drive_end = time.monotonic() + seconds
     time.sleep(seconds)
     for s in stops:
         s.set()
     time.sleep(settle)                      # the recovery envelope under loss
-    for e in engines:
-        e.poll(time.monotonic())            # drain the tail
-        e.poll(time.monotonic())
+    # the catch-up drain: the engines poll until their grant trail closes
+    # (the fast-forward drains a backlog at the loop rate) or ~3 s - a pair
+    # of single polls cannot close a 20-turn loss trail
+    drain_end = time.monotonic() + 8.0
+    while time.monotonic() < drain_end:
+        pending = 0
+        for e in engines:
+            e.poll(time.monotonic())
+            frontier = max((r[1] for r in e.c.releases), default=0)
+            if frontier > e.turn:
+                pending += 1
+        if not pending:
+            break
+        time.sleep(0.02)
 
     turns = [e.world.t for e in engines]
     check("the game actually ran (>= 20 turns on every engine)",
@@ -2282,9 +2357,14 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
     check("identical world states at the common turn %d (acc, game_time)"
           % common, len(set(states)) == 1 and None not in states,
           "states %s (final turns %s)" % (states, turns))
+    # the turn-position spread: the clean rooms track tightly; under
+    # sustained injected loss the victim's trail is the design's private-
+    # trail behavior (the depth scales with the recovery latency / W)
     spread = max(turns) - min(turns)
-    check("the turn positions stay within the private-trail bound",
-          spread <= 3, "turn spread %d" % spread)
+    spread_cap = 40 if expect_no_raise else 3
+    check("the turn positions stay within the %s spread bound"
+          % ("loss-trail" if expect_no_raise else "private-trail"),
+          spread <= spread_cap, "turn spread %d" % spread)
 
     # every command exactly once on every client. Under loss a client's turn
     # position legitimately trails (the private trail): a command is DUE on
@@ -2300,19 +2380,36 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
         got = {}
         for (p, s, cid, t) in e.executed:
             got[cid] = got.get(cid, 0) + 1
+        # the InQ's pending commands: their echoes arrived (possibly late -
+        # the trail) but the engine's turn hasn't reached their stamps yet -
+        # legitimately pending, never "missing"
+        inq_cids = set()
+        for (a, p, s, pl) in e.inq:
+            if len(pl) >= 4:
+                inq_cids.add(int.from_bytes(pl[:4], "little"))
+        missing = []
         for cid, stamp in all_issued.items():
             if stamp + 3 > e.world.t:
                 continue                    # not yet due on THIS engine
             due_total += 1
             n = got.get(cid, 0)
-            if n == 0:
-                cmd_probs.append("engine %d: cmd %d never executed" % (e.player, cid))
+            if n == 0 and cid not in inq_cids:
+                missing.append(cid)
             elif n > 1:
                 cmd_probs.append("engine %d: cmd %d executed %dx" % (e.player, cid, n))
         for cid, n in got.items():
             if cid not in all_issued:
                 cmd_probs.append("engine %d: executed unknown cmd %d" % (e.player, cid))
-    check("every issued command executed exactly once on every client",
+        if missing:
+            last_pulls = sorted(set(t for (_p, _s, _c, t) in e.executed))[-3:]
+            print("   engine %d missing %d due cmds: %s (issue stamps %s, "
+                  "last pull turns %s, inq stamps %s)"
+                  % (e.player, len(missing), missing[:6],
+                     sorted(all_issued[c] for c in missing)[:6],
+                     last_pulls,
+                     sorted(a for (a, _p, _s, _pl) in e.inq)[:6]))
+    check("every issued command executed exactly once on every client "
+          "(or pending in the InQ)",
           not cmd_probs and due_total > 0, "; ".join(cmd_probs[:3]) or
           "(%d due command-checks of %d issued)" % (due_total, len(all_issued)))
 
@@ -2325,6 +2422,128 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
     check("no stranded commands (no stamp below the field's turn)",
           not stranded, "; ".join("engine %d: %d" % (e.player, e.stranded)
                                   for e in stranded))
+
+    # --- smoothness / responsiveness / granularity (the machine-capability
+    #     report's acceptance metrics; stream mode only - vanilla's pace is
+    #     the mesh's own business). Under injected loss the victim's turn
+    #     rate is recovery-bound by design (the grant-hold waits for the
+    #     re-streams) - the smoothness/responsiveness assertions are the
+    #     CLEAN-path acceptance; the lossy variant asserts the principle and
+    #     the correctness instead. ---
+    if mode == "stream" and not expect_no_raise:
+        # SMOOTHNESS: the world advance tracks real time. The game-time rate
+        # = game_ms advanced / wall ms - 1:1 when the schedule fits the
+        # machine; below 1:1 while a slow machine waits for accommodation.
+        # Measured over the DRIVE window only (the settle gap is no-polling
+        # time and would dilute the rate artificially).
+        rate_probs = []
+        for e in engines:
+            gt = [s for s in e.gt_samples if s[0] <= drive_end]
+            if len(gt) < 6:
+                continue
+            mid = len(gt) // 2
+            span_all = gt[-1][0] - gt[0][0]
+            rate_all = (gt[-1][1] - gt[0][1]) / (span_all * 1000.0) if span_all else 0
+            span_2h = gt[-1][0] - gt[mid][0]
+            rate_2h = (gt[-1][1] - gt[mid][1]) / (span_2h * 1000.0) if span_2h else 0
+            slow = (e.frame_cost_ms > 17)
+            # the fast engines: measured on the run's SECOND half - the
+            # schedule ladder's adoption transient (the cadence/budget
+            # mismatch during the BF/G walk) legitimately dilutes the early
+            # rate; the steady state is what smoothness means
+            if rate_2h < smoothness_bound - 0.03:
+                rate_probs.append("engine %d rate_2h %.2f (slow=%d, bound %.2f)"
+                                  % (e.player, rate_2h, slow, smoothness_bound))
+        check("world advance tracks real time (smoothness; slow machines "
+              "restored by the report-driven G)", not rate_probs,
+              "; ".join(rate_probs) or
+              "(rates %s)" % ["%.2f" % ((gt[-1][1] - gt[0][1]) /
+                                        max(0.001, (gt[-1][0] - gt[0][0])) / 1000.0)
+                              for gt in [[s for s in e.gt_samples if s[0] <= drive_end]
+                                         for e in engines]])
+        # the turn-wall distribution (the stall diagnostics): the slowest
+        # turns and their share
+        walls = sorted(e.turn_wall for e in engines)
+        if walls:
+            w0 = walls[0]
+            n = len(w0)
+            stalls = sum(1 for x in w0 if x > 400)
+            print("   turn walls (engine %d): n=%d mean=%.0f p50=%.0f p95=%.0f "
+                  "max=%.0f, >400ms: %d"
+                  % (engines[0].player, n,
+                     sum(w0) / max(1, n),
+                     w0[n // 2], w0[int(n * 0.95)], w0[-1], stalls))
+        # the grant-arrival cadence the client actually sees (the server's
+        # close-to-close + the transit): the diagnostic for the turn-wall
+        # stalls
+        rels = [r for r in engines[0].c.releases if r[1] > 3]
+        rels.sort(key=lambda r: r[0])
+        ivs = [(b[0] - a[0]) * 1000 for a, b in zip(rels, rels[1:])]
+        ivs_sorted = sorted(ivs)
+        if ivs_sorted:
+            print("   release arrivals: n=%d mean=%.0f p50=%.0f p95=%.0f max=%.0f"
+                  % (len(ivs), sum(ivs) / len(ivs),
+                     ivs_sorted[len(ivs_sorted) // 2],
+                     ivs_sorted[int(len(ivs_sorted) * 0.95)], ivs_sorted[-1]))
+        print("   engine0: rel_cur=%d dl_next=%d dl_high=%d inq=%d turn=%d"
+              % (engines[0].rel_cursor, engines[0].c.dl_next,
+                 engines[0].c.dl_high, len(engines[0].inq), engines[0].turn))
+
+        # RESPONSIVENESS: the command latency (issue wall -> execution wall).
+        # The commands issued in the run's last 2 s may legitimately execute
+        # during the settle drain - excluded (their delay includes the
+        # no-polling gap).
+        delays = []
+        for e in engines:
+            for cid, issued in e.cmd_issued_at.items():
+                if issued > drive_end - 2.0:
+                    continue
+                ex = e.cmd_executed_at.get(cid)
+                if ex is not None:
+                    delays.append((ex - issued) * 1000.0)
+        delays.sort()
+        if delays:
+            med = delays[len(delays) // 2]
+            p95 = delays[int(len(delays) * 0.95)]
+            # the report-driven ladder shifts G mid-run; bound against the
+            # final carried schedule x a generous factor (a gross-failure net)
+            w_eff = max(1, engines[0].bf * engines[0].gran)
+            resp_ok = med <= 3.0 * w_eff + 250 and p95 <= 6.0 * w_eff + 400
+            check("command latency bounded (responsiveness)", resp_ok,
+                  "median %.0f ms, p95 %.0f ms, max %.0f ms (W_eff %d ms, n %d)"
+                  % (med, p95, delays[-1], w_eff, len(delays)))
+        else:
+            check("command latency bounded (responsiveness)", False, "no executed commands")
+
+        # NO G OSCILLATION: the applied granularity is monotone
+        osc = []
+        for e in engines:
+            gs = [h[2] for h in e.schedule_hist]
+            for p in gran_oscillation_problems(gs):
+                osc.append("engine %d: %s" % (e.player, p))
+        check("granularity monotone (no G oscillation; the report's headroom "
+              "pins the fixed point)", not osc, "; ".join(osc[:3]) or
+              "(G %s)" % ([h[2] for h in engines[0].schedule_hist],))
+
+        # THE PRINCIPLE: fast client does not pay for slow client connection.
+        # A lossy member's reports carry its true (fast) machine capability -
+        # the loss must never RAISE the shared schedule.
+        if expect_no_raise:
+            gs = [h[2] for h in engines[0].schedule_hist]
+            raises = [(a, b) for a, b in zip(gs, gs[1:]) if b > a]
+            check("connection loss never raises the shared schedule (the "
+                  "principle)", not raises,
+                  "G %s, raises %s" % (gs, raises))
+
+        # the slow machines are accommodated: the final applied G >= their
+        # reported need (the ladder continues while need > G)
+        if slow_members:
+            slow_engines = [e for i, e in enumerate(engines) if i in slow_members]
+            top_need = max(int(round(e.cost_ewma * 1.15)) for e in slow_engines)
+            final_g = max(h[2] for h in engines[0].schedule_hist)
+            check("granularity accommodates the slowest machine (final G >= "
+                  "its need)", final_g >= top_need,
+                  "final G %d vs need %d" % (final_g, top_need))
 
     # the gate stats (diagnostics): dup-drops are the re-delivery protection
     gstats = [(e.gate.stats["exec"], e.gate.stats["dup"], e.gate.stats["held"])

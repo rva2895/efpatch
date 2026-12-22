@@ -84,7 +84,11 @@ def main():
     # build
     out, err = sh(ssh, "cd %s && make clean >/dev/null && make 2>&1" % DIR, timeout=120)
     print("build:\n" + (out or err))
-    if "efserver" not in (out + err):
+    # "efserver" appears in make's error lines too (*** [Makefile:6: efserver]
+    # Error 1) - a success check on the name alone false-positives on a failed
+    # build and leaves the unit pointing at a deleted binary (the remote
+    # restart-loop incident). Require the build to be clean.
+    if "error" in (out + err).lower() or "efserver" not in (out + err):
         print("BUILD FAILED")
         sys.exit(1)
 

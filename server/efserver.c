@@ -70,7 +70,12 @@
                                          * field stall; grant anti-flap now evaluates
                                          * 4x/s, still +-1 step per heartbeat) */
 #define SR_PROBE_MS             2000u
-#define SR_TICK_MS              100u
+#define SR_TICK_MS              15u      /* the room-processing cadence: the window
+                                          * closes are quantized by this - the
+                                          * grant cadence inherits the quantization
+                                          * as a permanent game-time rate tax
+                                          * (tick/W: 30/125 = 24% stutter; 15/125 =
+                                          * 12%); the room loop is trivial per tick */
 #define SR_MAX_ROOMS            16u
 #define SR_ROOM_IDLE_MS         20000u   /* empty-room GC (timeout flushes first) */
 #define SR_MAX_PEERS            8u
@@ -97,14 +102,14 @@
                                          * pipeline - the gate stalls on the tail, not
                                          * the mean (EWMA measured ~400 ms while the
                                          * stalls ran 1-2.5 s) */
-#define SR_KA_QUANT_MS          150u     /* keepalive cadence: the ack rides it, so every
-                                         * sample carries 0..150 ms of pure reporting
-                                         * lag - a MAX statistic sits at the ceiling,
-                                         * so the FULL cadence is subtracted (a
-                                         * half-correction leaves the ceiling in place
-                                         * and the grant churns on clean lanes); the
-                                         * residual under-counts healthy frames by
-                                         * ~cadence/2 but loss spikes dominate the max */
+#define SR_KA_QUANT_MS          75u      /* keepalive cadence (the shim and the harness
+                                         * report their downlink ack on this cadence;
+                                         * halved with W - the delivered-frontier
+                                         * quantization must stay well under a turn):
+                                         * the sample correction - the FULL interval
+                                         * is reporting lag, a MAX statistic sits at
+                                         * the ceiling, so the FULL cadence is
+                                         * subtracted */
 #define SR_HB_QUANT_MS          250u     /* heartbeat cadence: same correction on the
                                          * shim's uplink samples */
 #define SR_GRANT_DROP_MS        80u      /* DATA gaps below this are intra-batch, not turns */
@@ -119,10 +124,13 @@
 #define SR_RX_WINDOW            64u      /* out-of-order tracking window (bitmap) */
 #define SR_NACK_MS              250u     /* min spacing between NACKs to one member */
 #define SR_NACK_MAX             32u      /* seqs requested per NACK (burst cap) */
-#define SR_DL_STALL_MS          400u     /* downlink unacked this long => re-stream (S3 finding:
-                                         * 2 s made every tail hole a ~2 s field stall; the
-                                         * 150 ms keepalive ack cadence detects the lag
-                                         * well inside this) */
+#define SR_DL_STALL_MS          150u     /* downlink unacked this long => re-stream: the
+                                         * pass cadence must outpace the sustained-
+                                         * loss hole rate (at W=125 the downlink is
+                                         * ~30 dg/s per member; 30% loss = 9 holes/s;
+                                         * the 400 ms pass recovered only ~6/s and the
+                                         * holes accumulated into a sacrifice) - the
+                                         * per-pass volume cap bounds the burst */
 
 /* S4+S5 stream mode (docs §9): the server owns the turn clock. Collection
  * windows close on the shared schedule (BF x G ms per turn, steered toward
@@ -137,7 +145,12 @@
  * past SR_STREAM_FRESH_MS is excluded from the measurement (a stale
  * announce is a death, not slowness) and pauses the stream for the §9 S2
  * grace before the vanilla wait-timeout flow takes over. */
-#define SR_STREAM_W_MS          250u     /* W_desired: target turn duration (argv[5]) */
+#define SR_STREAM_W_MS          125u     /* W_desired: target turn duration (argv[5]);
+                                          * the responsiveness lever - the input
+                                          * latency scales with it, the game-time
+                                          * rate stays 1:1 at any value (the buffer
+                                          * model); the room tick (SR_TICK_MS) must
+                                          * stay well under it */
 #define SR_STREAM_G_MIN         17u      /* granularity floor (the patched engine clamp) */
 #define SR_STREAM_G_MAX         200u     /* vanilla 2000 ms turn cap territory */
 #define SR_STREAM_TURN_MAX      2000u    /* vanilla cap: BF x G <= this */
@@ -152,6 +165,16 @@
                                           * vanilla wait-timeout flow takes over */
 #define SR_STREAM_FRESH_MS      3000u    /* a member silent this long is excluded from
                                           * the lag measurement */
+#define SR_STREAM_MAX_TRAIL     16u      /* the delivered frontier lagging the release
+                                          * frontier by this many turns for
+                                          * SR_STREAM_TRAIL_DROP_MS drops the member:
+                                          * its recovery is failing and its client's
+                                          * hole-abandonment would sacrifice datagrams
+                                          * and diverge the world (the OOS halt) - the
+                                          * vanilla-faithful wait-timeout semantics:
+                                          * the game continues without the member */
+#define SR_STREAM_TRAIL_DROP_MS 3000u    /* the lag must sustain this long before the
+                                          * drop (a recovery burst is not a death) */
 #define SR_WIN_MAX              128u     /* '>' frames collected per window (burst cap;
                                           * overflow is logged - the echo IS the
                                           * execution, so an overflow drop is a lost
@@ -167,8 +190,11 @@
  * well before its ExecTurn - the engine's single-pending SetFutureSpeedChange
  * guard can never drop a change on one client and apply it on another (the
  * non-deterministic schedule divergence the mock-engine game exposed). */
-#define SR_SCHED_MARGIN         4u       /* turns between the release and ExecTurn */
-#define SR_SCHED_COOLDOWN       5u       /* windows between schedule changes */
+#define SR_SCHED_MARGIN         6u       /* turns between the release and ExecTurn:
+                                          * 750 ms at W=125 - the 'S' must arrive
+                                          * before its ExecTurn on every client
+                                          * (the recovery envelope is ~150-350 ms) */
+#define SR_SCHED_COOLDOWN       7u       /* windows between schedule changes */
 #define SR_DL_RING              512u     /* downlink replay ring depth (per member):
                                           * the stream-mode fan-out is denser than
                                           * the stage-3 relay's (the released set +
@@ -247,6 +273,15 @@ typedef struct {
      * the decode stable). */
     uint32_t sr_inc;       /* the member's announce grant depth (TURNBASE) */
     uint32_t sr_announced; /* last decoded progress turn (A - inc) */
+    uint32_t sr_need;      /* S4+S5: the member's SELF-REPORTED per-frame cost
+                            * (the engine's GetAvgFrameRate 50-frame mean x 1.15
+                            * headroom, riding the announce hint byte) - the G
+                            * controller's input; the machine capability signal,
+                            * connection-contamination-free by construction */
+    uint64_t sr_lag_since; /* the delivered-lag onset (0 = none): the member's
+                            * delivered frontier lagging the release frontier
+                            * by more than SR_STREAM_MAX_TRAIL turns - the
+                            * loss-unrecoverable drop's timer */
     /* S4+S5: the lag controller's DELIVERED frontier - the grant_turn of the
      * last RELEASE datagram this member has ACKED (its dl_ack covers the
      * interleaved DATA+RELEASE seq space; sr_relw maps the seqs back to
@@ -293,6 +328,13 @@ typedef struct {
     int sr_low_run;        /* controller: consecutive LOW-lag windows */
     uint32_t sr_sched_win; /* the window of the last schedule change (the
                             * SR_SCHED_COOLDOWN gate) */
+    uint32_t sr_last_exec; /* the ExecTurn of the last sent 'S' (the episode
+                            * reachability gate: the next episode fires only
+                            * when every fresh member's engine turn has passed
+                            * it - the previous 'S' applied everywhere - or
+                            * the single-pending SetFutureSpeedChange guard
+                            * would drop it on the lagging clients and their
+                            * schedules would diverge) */
     uint32_t sr_serial[SR_MAX_SLOTS + 1];  /* per-origin relay serial: in stream
                             * mode the server CONSUMES 'D' telemetry, so the
                             * senders' original GTD serial space has permanent
@@ -606,7 +648,9 @@ static void drop_member(Room* r, Member* m, const char* reason, int close_if_cre
     m->last_grant_eval = 0;
     m->sr_inc = 0;         /* S4+S5: announce decode state resets with the seat */
     m->sr_announced = 0;
+    m->sr_need = 0;
     m->sr_delivered = 0;
+    m->sr_lag_since = 0;
     memset(m->sr_relw, 0, sizeof m->sr_relw);
     send_slottable(r);
 }
@@ -674,83 +718,121 @@ static uint32_t grant_for(const Member* m, uint32_t turn_ms)
     return g;
 }
 
-/* S4+S5 lag controller (docs §9) - runs at every window close, BEFORE the
- * release (the release carries the schedule that applies from the NEXT
- * turn: the shim synthesizes 'S'{BF, G, ExecTurn = grant_turn + 1} when it
- * changed, and the vanilla turn-indexed applier applies it identically on
- * every client at the same turn).
+/* S4+S5 report-driven G controller (docs §9) - runs at every window close,
+ * BEFORE the release (the release carries the schedule that applies from the
+ * NEXT turn: the shim synthesizes 'S'{BF, G, ExecTurn = grant_turn + margin}
+ * when it changed, and the vanilla turn-indexed applier applies it identically
+ * on every client at the same turn).
  *
- *   lag_max = max over live members (window_turn - announced[m])
+ * G's input is the clients' SELF-REPORTED machine capability: the engine's
+ * own per-frame cost measurement (GetAvgFrameRate = the 50-frame mean of the
+ * FrameTSLC intervals - the wall duration of each granted frame's full loop
+ * iteration, pacing waits excluded by the Set/Skip recording) rides the
+ * announce hint bytes. The report carries 1.15 headroom and is
+ * connection-contamination-free by construction: a lost packet can delay
+ * its arrival but never change its value. The principle (fast client does
+ * not pay for slow client connection) is enforced at the source - the
+ * shared schedule reacts to machine capability only. The lag inference
+ * (delivered - announced) is RETIRED; the delivered frontier keeps its
+ * remaining roles: the schedule-change debt gate and the recovery lanes.
  *
- * A member whose announce is stale (silent > SR_STREAM_FRESH_MS) is
- * EXCLUDED - a dead member's frozen announce is a death, not slowness
- * (the clean loss/slowness split: loss never triggers the controller).
- * Members below the announce floor (vanilla emits no 'D' before turn 7)
- * count as keeping up unless they are genuinely stuck behind it.
- * Anti-flap: PERSIST consecutive windows per direction, one step per
- * episode, hysteresis band [LOW, HIGH]. */
+ * The bands, in utilization terms (report = 1.15 x the machine's cost;
+ * utilization = cost / G):
+ *   RAISE  report > G          - the highest reporter's utilization is above
+ *                                ~87%; the schedule must coarsen
+ *   HOLD   0.75G <= report <= G
+ *   REFINE report < 0.75G      - sustained headroom; the schedule refines
+ * The client headroom (1.15) is deliberately SMALLER than the raise step
+ * (x 1.25): the fixed point G = 1.15 x max(cost) lands INSIDE the hold band
+ * (a client that just barely keeps up is pushed to comfort in one episode -
+ * the report is stationary there, since the cost is G-independent - no
+ * oscillation). A stale member is excluded (a silent announce is a death,
+ * not slowness). Anti-flap: the deepen damper 2 / the release damper 3,
+ * one step per episode, the cooldown + the delivery-debt gate on every
+ * change. */
 static void stream_controller(Room* r, uint64_t now)
 {
-    uint32_t lag_max = 0;
+    uint32_t target = SR_STREAM_G_MIN;   /* the floor: the room's G never
+                                          * refines below the engine clamp */
     uint32_t debt_max = 0;
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
         if (!m->used) continue;
         if (now - m->last_seen > SR_STREAM_FRESH_MS) continue;   /* death, not slowness */
-        /* vanilla announces start at turn entry 7 - below the floor a
-         * missing announce is not lag evidence */
-        uint32_t ann = m->sr_announced > 6u ? m->sr_announced : 6u;
-        /* lag against the DELIVERED frontier (what this member has actually
-         * received + acked) - the loss/slowness split: a lossy member's
-         * delivered frontier stalls with its acks, its announced catches
-         * up, lag stays flat; a slow machine consumes turns slower than
-         * its clean downlink delivers them, lag grows */
-        uint32_t lag = (m->sr_delivered > ann) ? (m->sr_delivered - ann) : 0;
-        if (lag > lag_max) lag_max = lag;
+        if (m->sr_need > target) target = m->sr_need;    /* the highest report wins:
+                                                          * the world's step schedule must
+                                                          * fit the slowest machine */
         /* the delivery debt (the release frontier this member has NOT yet
          * acked) - nonzero means a recovery is in flight on its lane */
         uint32_t debt = (r->sr_grant > m->sr_delivered)
                             ? (r->sr_grant - m->sr_delivered) : 0;
         if (debt > debt_max) debt_max = debt;
+        /* the loss-unrecoverable drop timer: the member's delivered frontier
+         * lagging unrecoverably - the drop precedes its client's hole
+         * abandonment (which would sacrifice datagrams and diverge the
+         * world); vanilla wait-timeout semantics */
+        if (debt > SR_STREAM_MAX_TRAIL) {
+            if (!m->sr_lag_since) m->sr_lag_since = now;
+        } else {
+            m->sr_lag_since = 0;
+        }
+    }
+
+    /* the loss-unrecoverable drop: the member's recovery is failing (the
+     * delivered lag sustained past the bound) - drop it before its client's
+     * hole abandonment sacrifices datagrams and diverges the world; the
+     * vanilla wait-timeout flow continues on the survivors */
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* m = &r->members[i];
+        if (!m->used) continue;
+        if (m->sr_lag_since && now - m->sr_lag_since > SR_STREAM_TRAIL_DROP_MS) {
+            logf_ts("stream room %s: slot %u loss-unrecoverable (delivered lag > "
+                    "%u turns for %u ms) - dropping",
+                    room_id(r), m->slot, (unsigned)SR_STREAM_MAX_TRAIL,
+                    (unsigned)SR_STREAM_TRAIL_DROP_MS);
+            drop_member(r, m, "loss-unrecoverable", 0);
+        }
     }
 
     /* the schedule-change gates (see SR_SCHED_MARGIN): the cooldown since
-     * the last change, and NO change while any fresh member's delivery is
+     * the last change; NO change while any fresh member's delivery is
      * behind the release frontier (a recovery in flight - the new 'S' could
      * arrive after a client already applied the previous one and the
-     * engine's single-pending guard would drop it non-deterministically) */
-    int sched_allowed = (r->sr_window - r->sr_sched_win >= SR_SCHED_COOLDOWN)
-                        && debt_max == 0;
+     * engine's single-pending SetFutureSpeedChange guard would drop it
+     * non-deterministically); and NO change until every fresh member's
+     * ENGINE TURN has passed the previous episode's ExecTurn (the previous
+     * 'S' applied everywhere - the reachability gate: a lagging client
+     * applies the last 'S' trail+margin turns after its release, and an
+     * un-gated ladder would drop steps on the lagging clients and DIVERGE
+     * their schedules - the slow-machine OOS the mock game caught) */
+    uint32_t min_ann = (uint32_t)-1;
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        Member* m = &r->members[i];
+        if (!m->used) continue;
+        if (now - m->last_seen > SR_STREAM_FRESH_MS) continue;
+        if (m->sr_announced < min_ann) min_ann = m->sr_announced;
+    }
+    int sched_allowed = ((uint32_t)(r->sr_window - r->sr_sched_win) >= SR_SCHED_COOLDOWN)
+                        && debt_max == 0
+                        && min_ann != (uint32_t)-1
+                        && min_ann >= r->sr_last_exec;
 
-    if (lag_max >= SR_STREAM_LAG_HIGH) {
+    /* the G direction (the bands over the reports) and the BF direction
+     * (toward W/G) - each episode applies ONE step of each and the change
+     * rides the schedule-change protocol (the cooldown + the debt gate +
+     * the margin): the clients adopt every step before the next fires, so
+     * the release cadence always matches the clients' APPLIED budget. An
+     * immediate jump to the targets would put ExecTurn beyond a lagging
+     * client's reach and the cadence would outrun the field (the adoption
+     * trail the first W=125 run demonstrated). */
+    int g_dir = 0;
+    if (target > r->sr_gran) {
         r->sr_low_run = 0;
-        if (sched_allowed && ++r->sr_high_run >= (int)SR_STREAM_PERSIST) {
-            uint32_t g = r->sr_gran + r->sr_gran / 4u;           /* x 1.25 */
-            if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
-            if (g != r->sr_gran) {
-                logf_ts("stream room %s: lag %u >= HIGH, G %u -> %u ms (window %u ms)",
-                        room_id(r), lag_max, r->sr_gran, g,
-                        r->sr_bf * r->sr_gran);
-                r->sr_gran = g;
-                r->sr_sched_win = r->sr_window;
-            }
-            r->sr_high_run = 0;                                  /* one step per episode */
-        }
-    } else if (lag_max <= SR_STREAM_LAG_LOW) {
+        if (++r->sr_high_run >= (int)SR_STREAM_PERSIST) g_dir = 1;
+    } else if (target * 4u < r->sr_gran * 3u) {                  /* report < 0.75 G */
         r->sr_high_run = 0;
-        if (sched_allowed && ++r->sr_low_run >= (int)SR_STREAM_PERSIST
-            && r->sr_gran > SR_STREAM_G_MIN) {
-            uint32_t g = r->sr_gran * 4u / 5u;                   /* / 1.25 */
-            if (g < SR_STREAM_G_MIN) g = SR_STREAM_G_MIN;
-            if (g != r->sr_gran) {
-                logf_ts("stream room %s: lag %u <= LOW, G %u -> %u ms (window %u ms)",
-                        room_id(r), lag_max, r->sr_gran, g,
-                        r->sr_bf * r->sr_gran);
-                r->sr_gran = g;
-                r->sr_sched_win = r->sr_window;
-            }
-            r->sr_low_run = 0;                                   /* one step per episode */
-        }
+        if (++r->sr_low_run >= (int)SR_GRANT_RELEASE_N && r->sr_gran > SR_STREAM_G_MIN)
+            g_dir = -1;
     } else {
         r->sr_high_run = 0;
         r->sr_low_run = 0;
@@ -758,14 +840,43 @@ static void stream_controller(Room* r, uint64_t now)
 
     /* BF = W_desired / G, clamped to [1, TURN_MAX/G] - BufferFrames' ping
      * absorber role is retired; it now just slices the target turn into
-     * granularity-sized steps */
-    uint32_t bf = (r->sr_gran) ? (g_stream_w + r->sr_gran / 2u) / r->sr_gran : 1;
-    if (!bf) bf = 1;
+     * granularity-sized steps. The turn exceeds the target only when a
+     * machine's granularity demands it (G > W forces BF=1). */
+    uint32_t bf_target = (r->sr_gran) ? (g_stream_w + r->sr_gran / 2u) / r->sr_gran : 1;
+    if (!bf_target) bf_target = 1;
     uint32_t bf_max = SR_STREAM_TURN_MAX / r->sr_gran;
     if (!bf_max) bf_max = 1;
-    if (bf > bf_max) bf = bf_max;
-    r->sr_bf = bf;
+    if (bf_target > bf_max) bf_target = bf_max;
+    int bf_dir = (bf_target > r->sr_bf) ? 1 : (bf_target < r->sr_bf ? -1 : 0);
+
+    if (sched_allowed && (g_dir != 0 || bf_dir != 0)) {
+        uint32_t g = r->sr_gran;
+        if (g_dir > 0) {
+            g = r->sr_gran + r->sr_gran / 4u;                    /* x 1.25 */
+            if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
+        } else if (g_dir < 0) {
+            g = r->sr_gran * 4u / 5u;                            /* / 1.25 */
+            if (g < SR_STREAM_G_MIN) g = SR_STREAM_G_MIN;
+        }
+        uint32_t bf = r->sr_bf + (uint32_t)bf_dir;               /* one frame per episode */
+        if (!bf) bf = 1;
+        uint32_t bfm = SR_STREAM_TURN_MAX / ((g) ? g : 1u);
+        if (!bfm) bfm = 1;
+        if (bf > bfm) bf = bfm;
+        if (g != r->sr_gran || bf != r->sr_bf) {
+            logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (report %u, W %u)",
+                    room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
+            r->sr_gran = g;
+            r->sr_bf = bf;
+            r->sr_sched_win = r->sr_window;
+            r->sr_last_exec = r->sr_window + SR_SCHED_MARGIN;   /* the reachability gate */
+        }
+        r->sr_high_run = 0;
+        r->sr_low_run = 0;
+    }
 }
+
+static int dl_restream(Member* m, uint32_t from, uint32_t to);   /* fwd: the dup-RELEASE twin */
 
 /* S4+S5 window close (docs §9): release the collected set stamped with the
  * window turn - fanned out to ALL members including each command's
@@ -813,7 +924,10 @@ static void stream_close_window(Room* r, uint64_t now)
         if (!m->used) continue;
         send_to(r, m, SR_T_RELEASE, 0, pl, 12);
         /* the delivered-frontier map: this member's ack of the release's dl
-         * seq (keepalive) will advance sr_delivered to this grant */
+         * seq (keepalive) will advance sr_delivered to this grant. NO dup
+         * twin: at W=125 the per-member datagram rate is the path's
+         * bottleneck (the WSL NAT test path congests at ~60 dg/s) and the
+         * S2 lanes cover a lost release in ~one recovery cycle */
         m->sr_relw[m->dl_seq & (SR_DL_RING - 1u)] = r->sr_window;
     }
     if (g_verbose >= 2)
@@ -1106,12 +1220,19 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                      * round trip is IN FLIGHT, not lost - re-streaming it
                      * would triple downlink traffic under pure delay. True
                      * losses re-stream once their age exceeds the gate
-                     * (each later trailer still showing them re-arms). */
-                    uint32_t min_age = m->rtt + 50u;
+                     * (each later trailer still showing them re-arms). The
+                     * rtt is SANITIZED (capped at 1 s): under a re-stream
+                     * flood the probe RTT inflates absurdly, which would
+                     * disable the gate and sustain the flood. The volume is
+                     * capped per trailer event: a burst loss is re-streamed
+                     * across consecutive trailers (the frame-cadence retry)
+                     * instead of one unbounded burst - the flood cycle the
+                     * W=125 WSL-NAT path produced is bounded by design. */
+                    uint32_t min_age = (m->rtt > 1000u ? 1000u : m->rtt) + 50u;
                     uint64_t nowT = now_ms();
                     uint32_t from = tr_rack + 1, to = m->dl_seq, sent = 0;
                     if (to - from + 1 > 32) to = from + 31;   /* mask depth */
-                    for (uint32_t s = from; s <= to; ++s) {
+                    for (uint32_t s = from; s <= to && sent < 4; ++s) {
                         if ((tr_hmask >> (s - from)) & 1u) continue;   /* received */
                         struct DlRing* e = &m->dl_ring[s & (SR_DL_RING - 1u)];
                         if (e->seq == s && e->when && nowT - e->when < min_age)
@@ -1179,10 +1300,21 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                         m->sr_announced = a - m->sr_inc;
                     else
                         m->sr_announced = a;    /* no TURNBASE yet: best effort */
-                    if (g_verbose >= 2)
-                        logf_ts("stream room %s: telemetry slot %u announced %u (A %u, inc %u)",
-                                room_id(r), m->slot, m->sr_announced, a, m->sr_inc);
                 }
+                /* the machine-capability report: the announce's hint byte 9
+                 * (the frame's byte 21) = GetAvgFrameRate's 50-frame mean of
+                 * the per-frame loop cost, x the client's 1.15 headroom - the
+                 * G controller's sole input (the vanilla hint field, already
+                 * flowing; 0 = no report yet). The vanilla hint[8] (the
+                 * latency-mixed one) is ignored. */
+                if (len >= 22 && payload[21])
+                    m->sr_need = payload[21];
+                if (g_verbose >= 2)
+                    logf_ts("stream room %s: telemetry slot %u announced %u (A %u, inc %u, need %u)",
+                            room_id(r), m->slot, m->sr_announced, len >= 8 ?
+                            (uint32_t)(payload[4] | (payload[5] << 8) |
+                                       (payload[6] << 16) | ((uint32_t)payload[7] << 24)) : 0,
+                            m->sr_inc, m->sr_need);
                 return;
             }
             /* 'M' and anything else: relayed unrestamped EXCEPT the serial -
@@ -1229,6 +1361,14 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
             r->stream = 1;
             r->sr_window = cturn;
             r->sr_grant = 0;
+            /* the release cadence STARTS at the clients' own schedule (the
+             * TURNBASE pair = their engine-native budget): they keep up from
+             * the first window, no adoption trail. The controller then walks
+             * BF (and G) toward the W target one step per cooldown episode -
+             * each step's 'S' is applied by the clients before the next one
+             * fires (the smooth schedule adoption; an immediate jump to W
+             * would put ExecTurn beyond a lagging client's reach forever and
+             * the cadence would outrun the field). */
             r->sr_bf = bf ? bf : 10u;
             r->sr_gran = gran ? gran : 30u;
             if (r->sr_gran < SR_STREAM_G_MIN) r->sr_gran = SR_STREAM_G_MIN;
@@ -1494,10 +1634,17 @@ static void tick(void)
              * timer. A fan-out dropped with nothing behind it never
              * triggers a NACK (no out-of-order follower); once the member's
              * keepalive ack has lagged the fan-out seq for SR_DL_STALL_MS,
-             * re-stream the unacked range (dedup makes it idempotent). */
+             * re-stream the unacked range (dedup makes it idempotent). The
+             * per-pass volume is capped: under a burst-loss episode the
+             * unacked range can span dozens of datagrams and an unbounded
+             * re-stream burst would amplify the very loss it is repairing
+             * (the W=125 flood cycle) - the range resumes on the next
+             * stall pass. */
             if (m->dl_seq > m->dl_ack && m->dl_unack_since &&
                 now - m->dl_unack_since > SR_DL_STALL_MS) {
-                int n = dl_restream(m, m->dl_ack + 1, m->dl_seq);
+                uint32_t hi = m->dl_ack + 8u;
+                if (hi > m->dl_seq) hi = m->dl_seq;
+                int n = dl_restream(m, m->dl_ack + 1, hi);
                 m->dl_unack_since = now;         // retry on the next stall pass
                 if (n && g_verbose >= 1)
                     logf_ts("REPLAY slot %u seqs %u..%u: %u re-streamed (stall timer)",

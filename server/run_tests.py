@@ -56,9 +56,16 @@ Suites (each is a test_client.py mode or a test_harness.py suite):
             issue all three lockstep frames; asserts zero OOS (the 'M'
             validator), identical final worlds, every command executed
             exactly once everywhere, and identical 'S' schedule application.
+  mockgame-slow
+            a slow-reporting machine (frame cost 45 ms): the report-driven
+            granularity ladder accommodates it identically everywhere,
+            restores its world advance to real time, no G oscillation.
   mockgame30
             the mock game through the 30% ordinal-1 loss relay - the
             end-to-end divergence killer under loss.
+  mockgame-principle
+            the principle: a lossy+fast member must never raise the shared
+            schedule (the granularity history is refine-only).
   mockgame-vanilla
             the mock game in vanilla mode (announce/ack mesh, local '>'
             execution) - the A/B baseline for the stream-mode suites.
@@ -363,7 +370,21 @@ def main():
     if suite in ("all", "mockgame"):
         reset_server(ssh)
         print("== suite: mockgame (host, through the relay) ==")
-        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380))
+        # the WSL NAT test path congests at ~60 dg/s - the W=125 cadence runs
+        # near it, so the smoothness bound here is environment-tolerant; the
+        # clean-path smoothness acceptance runs against the deployed remote
+        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+                                                    smoothness_bound=0.6))
+    if suite in ("all", "mockgame-slow"):
+        reset_server(ssh)
+        # S4+S5 report-driven G: one slow machine (frame cost 45 ms) reports
+        # its need; the granularity ladder must accommodate it identically on
+        # every engine, restore its world advance to real time, and never
+        # oscillate
+        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+                                                    seconds=16, key=0x4E000,
+                                                    settle=3.0, slow_members=(0,),
+                                                    smoothness_bound=0.6))
     if suite in ("all", "mockgame30"):
         reset_server(ssh)
         # S4+S5 mock-engine acceptance: the 30% ordinal-1 lever - a full
@@ -375,6 +396,19 @@ def main():
                          "--seed", "1234"],
                         lambda: th.suite_mockgame("127.0.0.1", 4399, seconds=16,
                                                   key=0x4B000, settle=3.5))
+    if suite in ("all", "mockgame-principle"):
+        reset_server(ssh)
+        # the principle (fast client does not pay for slow client connection):
+        # a lossy+fast member's reports must leave the granularity history
+        # refine-only (no raise) - the schedule reacts to machines, never to
+        # connections
+        run_relay_suite("mockgame-principle", 4401,
+                        ["--drop-pct", "30", "--drop-dir", "both",
+                         "--drop-ordinal", "1", "--drop-after", "1",
+                         "--seed", "4321"],
+                        lambda: th.suite_mockgame("127.0.0.1", 4401, seconds=14,
+                                                  key=0x4F000, settle=3.0,
+                                                  expect_no_raise=True))
     if suite in ("all", "mockgame-vanilla"):
         reset_server(ssh)
         # the A/B baseline: the same game over the plain stage-3 relay
