@@ -2,7 +2,7 @@
 
 **Status:** stage 1 VERIFIED in-engine; lobby-scoped sessions added (shim connects/disconnects on lobby enter/leave, efserver runs concurrent per-lobby rooms keyed by the DP session GUID)
 **Targets:** `battlegrounds_x2.exe` (CC and EF; standalone and Voobly builds via `common.cpp` patch APIs)
-**Last updated:** 2026-12-21 (§9 S1 + S2 IMPLEMENTED + suite-verified: reliable uplink, downlink replay, protocol v2, updrop/updrop50/upblackout/dndrop/dnblackout/highrtt/jitter suites; S3 RESEND retirement for sim types + S3.1 tail-latency hardening; S3.2 grant/recovery overhaul: effective-RTT grant input, hysteresis, DUP-SEND stopgap, DPID re-ack; complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
+**Last updated:** 2026-12-22 (§9 S1+S2 IMPLEMENTED + suite-verified: reliable uplink, downlink replay, protocol v2, updrop/updrop50/upblackout/dndrop/dnblackout/highrtt/jitter suites; S3 RESEND retirement for sim types + S3.1 tail-latency hardening; S3.2 grant/recovery overhaul: effective-RTT grant input, hysteresis, DUP-SEND stopgap, DPID re-ack; S4+S5 merged design complete (§9, decompile-verified 35/35, implementation next); complete message audit §2.2, gate-formula correction §2.8, pacing model + patch map §2.7, originator finding, stage-2 experiments §6.1/§6.2 + limitation §6.2, RESEND disposition §2.9, stage-3 plan §9)
 
 ## Constraint summary
 
@@ -493,16 +493,105 @@ Design properties:
 - New/changed state: efserver per-member `tr_rack`/`tr_hmask` (memset-zeroed on fresh seats, preserved on re-acks); shim `g_sr_trRack`/`g_sr_trHmask` (reset on genuine rejoins, preserved on re-acks); harness `Client.tr_rack/tr_hmask/tr_resends_tx`. Trace: efserver `trailer slot=%u rack=%u -> %u downlink re-streamed` (verbose 2), shim throttled `uplink trailer rack=%u -> %u re-sent from send ring`, harness `TRAILER <name> rack=%d -> %d uplink re-sent`.
 - Suite impact: the uplink recovery-exchange check accepts trailer-driven re-sends (`tr_resends`) alongside server NACKs — either proves the loss lever armed and recovery fired.
 
-**S4 — server turn stamping (protocol level)** *(efserver + shim)*
-- efserver assigns ExecuteOnTurn at admission (arrival order within the turn-collection window; late commands → next turn), stamps the streamed frames, and fans out to **all** members including the originator.
-- **Test (protocol-level)**: harness clients send commands; verify monotonic server stamps, echo to the originator, and identical turn assignment on every receiving client.
+**S4+S5 — server-authoritative turns (stream mode) — DESIGN COMPLETE 2026-12-22 (decompile-verified, 35/35 assertions); implementation next**
 
-**S5 — stream-driven client turn advance** *(shim + engine; the 3b core)*
-- the DoCycle hook seam (0x432E46 — ours) gates the turn advance on stream availability ("next turn's data present") instead of the buffer clock; the originator's local self-add is suppressed (the stream echo is the only execution source — verify where `new_command` self-adds first); buffer model, `AnalyzeGameSpeed`, `'S'`, grants, announce/ack, H3 retire from the clock role.
-- **Test (in-engine)**: the stage-2 asymmetric session repeated — field pace = τ_game for everyone (≈4 tps at 250 ms, vs 1.82 tps measured in Stage 2), the delayed client trails privately within W×τ, delivery counters show `dp=` → aux only, no OOS.
-- Risk note: this touches the engine's execution path — the highest-risk step; land on a stable 3a checkpoint.
+Merged per design review: S4-as-pass-through is engine-neutral (no-op in-engine), and S4-as-server-assigned diverges without echo-execution — the steps share an atomic core and are designed/implemented as one arc (design review Option 1), verified at two milestones (protocol suite, then in-engine A/B).
+
+#### The verified vanilla facts this design is built on (decompile + .lst, 2026-12-22; 35/35 assertions)
+
+- `new_command` (0x00432900): `if (Multiplayer) CommOut(0x3E, …) else { GetNextSequence; AddItem }` — **the originator does not self-add in multiplayer**; the old S5 "self-add suppression seam" (in `new_command`) does not exist.
+- The originator's execution is **CommOut's own local AddItem** (GTD tail): `if (MsgType == 62) AddItem(InQ, ExecuteOnTurn, frame, len, Me, frame[1])` — commands only. This is the one multiplayer local add (survey: all other `InQ::AddItem` sites are SP-branch mirrors or the wire-receive branch).
+- The receive path has **no own-player filter**: EvaluatePlayerMessage's `'>'` case is an unconditional `AddItem(InQ, ExecuteOnTurn, content, len, fromPlayer, seq)`; `InQ::AddItem` inserts unconditionally (ring slot, `Code = seq + 1000×player` canonical ordering key); `GetNextItemOrdered(current_turn)` pulls the lowest-Code entry with `ExecTurn == current_turn` — arrival order irrelevant, the InQ parks by turn tag. DirectPlay never delivers self-sends, so vanilla never needed a filter — the receive path is echo-ready.
+- `'M'`: the creator **locally Adds its own checksum** (`sendCrcValues…` → `Sync::Add(WhoAmI, …)`) then sends; `Sync::Add` appends to the 54-ring and immediately `ValidateChecksums`, which compares ring entries with `WTurn == worldturn` (WTime/cs/Random mismatch → OOS halt) — **`'M'` tags must stay creator-local; re-stamping breaks `WTurn` matching → false OOS**.
+- `'S'` = `{BuffCount u16, BuffGran u16, ExecTurn u16}`; `SetFutureSpeedChange` stores ONE pending change (`NextLatencyChangeTurn`), `ReloadBufferFrames` applies it when `current_turn ≥ ExecTurn` — **turn-indexed application verified** (all clients switch schedules at the same turn, skew-immune). `SendSpeedChange` is host-only, ExecTurn = current_turn + inc.
+- The vanilla advance: the engine self-acks `LastTurnAck[Me] = current_turn` at turn entry; emits `'D'` for others (turn > 6); the gate scans `LastTurnAck[q] ≥ current_turn` over Humanity{2,5} (the scan walks LastTurnAck at 0x2040) → pass: `ReloadBufferFrames` + `AnalyzeGameSpeed` (MeHost) + `current_turn++`. `BufferTimeToUse` meters the schedule against real time: a sim frame is granted only when real ≥ frames_run × G (game ≤ real), `remaining--` per granted frame; remaining == 0 → the gate decides. Field pace = max(BF × G schedule, ack-wait) — **the ack-wait is the §6.2 coupling** (measured 2026-12-22: 1.66 tps under the 30% ordinal-1 lever with zero hard stalls — the field runs at half pace, permanently).
+
+#### The role reassignment (why the variables change jobs)
+
+| vanilla role | stream-model role |
+|---|---|
+| `ExecuteOnTurn` = fixed 2 (ping absorber: 2-turn command flight) | **server-assigned per collection window** — the latency absorber itself (late command → next window) |
+| `BufferFrames` scales turn duration for ping | **retired as a network role** — derived: `BF = W_desired / G` |
+| `Granularity` = real-ms per sim step (slow-machine accommodation, host-steered via `'S'`) | **shared tick schedule, server-owned** (game-ms per sim step on every client; adapted server-side for slow machines) |
+| `'S'` frame = host-originated re-target | **retired** — schedule changes ride the per-window release frame; host `AnalyzeGameSpeed` neutered (H-S) |
+| announce/ack mesh accumulation gates the advance | upstream `'D'` = per-member progress telemetry; downstream **grant `'D'`** fills all acks (H-D) |
+
+#### The stream-mode architecture
+
+Transport: all three lockstep frames flow client→server (the existing H1 divert). Per-type server semantics:
+
+- `'>'` command → stamped with the **collection-window turn** (arrival order; late → next window) → fan-out to **ALL members including the originator** → injected → `InQ` via the wire branch — the suppressed local add's exact entry (same player/seq), with the server's authoritative turn. H-1 suppresses the creator's local add; the echo is the only execution.
+- `'M'` checksum → pass-through **unrestamped** (creator-local `WTurn` tag; re-stamping breaks `ValidateChecksums`' WTurn matching) → fan-out **excluding the originator** (the creator-local `Sync::Add` at 102106 stays — the ring's own entry). H-M suppresses the creator's local add for symmetry of the insertion principle: **lockstep frames are never locally Added; the server-relayed copy is the single insertion** — wait, correction: for `'M'` the creator-local Add is KEPT (verified design: re-stamp harmful, own-echo redundant); the uniform principle applies to `'>'` only. `'M'` delivery is byte-identical to today.
+- `'D'` upstream → telemetry: `announced[m] = A − inc` (per-member progress; the controller's input; base adoption at match start). Never relayed peer-to-peer.
+- Window close → the server releases the collected set (stamped) and emits the **grant** `'D'{A = turn + inc}` per member. H-D (the hooked `'D'` receive case) fills `LastTurnAck[q] = A − inc` for ALL human players — the vanilla DoCycle gate (`∀ human q: LastTurnAck[q] ≥ current_turn`) passes → advance. The server is the sole pacer: the client's turn rate = the grant rate.
+- The shim holds the grant's injection until it is **dl-contiguous** (the released set's datagrams precede it on the same ordered/reliable per-member stream) → **turn-entry set-completeness guaranteed** (`GetNextItemOrdered` never waits — verified; a straggler command after turn entry would never execute → divergence). Ordinary `'>'`/`'M'` inject immediately (out-of-order-safe: the InQ parks by turn tag).
+
+#### The engine hooks (stream-gated by the runtime flag `g_sr_serverTurns`; vanilla mode preserved for A/B)
+
+| hook | site | stream-mode behavior |
+|---|---|---|
+| H-1 | CommOut GTD tail: `AddItem(InQ, …)` under `MsgType == 62` | skip (suppress the creator's local `'>'` add; the echo is the execution) |
+| H-M | `sendCrcValues…`: `Sync::Add(WhoAmI, …)` | suppress; the server includes the originator in `'M'` fan-out → the echo inserts the identical ring entry (values pass through unrestamped) |
+| H-D | EvaluatePlayerMessage `'D'` case | grant interpreter: `LastTurnAck[q] = A − inc ∀ human q`; ignore `SetPlayerTurnSpeed` hints (buffer telemetry, retired) |
+| H-S | `onAnalyzeGameSpeed` (0x448036, existing hook) | neuter in stream mode (no client-side pace decisions, no competing `'S'` originator) |
+| — | DoCycle 0x432E46, `BufferTimeToUse` 0x447B79 | **untouched** — the vanilla advance + metering, fed by grants (H-D) and the shared schedule |
+
+#### The server-side pace controller (replaces AnalyzeGameSpeed's policy)
+
+State per room: `BF` (steps per turn, from TURNBASE), `G` (game-ms per step), `grant_turn`, `announced[m]`, persistence counters. Per window close:
+
+```
+lag_max = max over live members(grant_turn − announced_turn[m])   # normal pipeline ≈ 1–2
+
+if lag_max ≥ HIGH (3) for PERSIST (2) consecutive windows:   # a client can't keep up the sim
+    G ← min(G × 1.25, G_max)                                 # coarser steps: less work per game-ms
+elif lag_max ≤ LOW (1) for PERSIST (2) consecutive windows and G > G_min:
+    G ← max(G ÷ 1.25, G_min)                                 # finer steps: smoother simulation
+else: hold
+
+BF ← clamp(round(W_desired / G), 1, BF_max)                  # W_desired = 250 ms default (steerable)
+release cadence ← BF × G                                     # the server paces grants to match the schedule
+emit 'S'{BF, G, ExecTurn = grant_turn + 1} per member        # the vanilla turn-indexed applier applies
+                                                             # the new schedule at the same turn everywhere
+```
+
+- Verified mechanics: `BufferTimeToUse` grants a sim frame only when `anchor + real_elapsed ≥ frames_run × G` — game time never outruns real; a machine that iterates slower than its schedule consumes frames at its own rate (game time below 1× real) and `lag_max` grows → `G` rises until its game rate covers real → lag stabilizes. Headroom → `G` falls (finer frames) until the slowest machine's margin is consumed.
+- **Loss never triggers the controller**: under v3 the lanes deliver every granted turn eventually-once; a lossy client executes turns at real-time pace, its announce tracks the grant frontier, lag stays flat → no false trigger. Loss is the stamps-and-lanes problem; slowness is the granularity problem — the clean split.
+- Dead members self-exclude via the existing 10 s timeout. Clamps: `G ∈ [17, 200]` → turn duration ∈ [170, 2000] ms (the stage-2 floor and vanilla's 2000 ms cap). Anti-flap: the §6.1 discipline (persistence, one step per episode, hysteresis band).
+
+#### What retires
+
+- The `'S'` frame's **policy** (host latency steering) — the **mechanism** (turn-indexed parameter application via `SetFutureSpeedChange`/`NextLatencyChangeTurn`/reload) is reused, server-originated.
+- Announce/ack mesh accumulation (`'D'` peer-to-peer) — replaced by upstream telemetry + downstream grants.
+- `BufferFrames`' ping-absorber role — latency is absorbed by the server-assigned stamps.
+- H3's clock role (dormant until S6); `'1'`/`'2'` pings keep flowing until S6.
+
+#### Invariants (each maps to a verified decompile property)
+
+1. **Tick-determinism**: all clients run identical step sequences (shared `{BF, G}`, turn-indexed application — verified `NextLatencyChangeTurn` consumer at ReloadBufferFrames).
+2. **Game-time ≤ real-time, → 1×** (`BufferTimeToUse` schedule check — verified body).
+3. **Turn-entry completeness**: the grant is dl-contiguity-held → the entire released set arrived before turn entry (Check: `GetNextItemOrdered` never waits).
+4. **One execution per command**: H-1 suppresses the creator's local add; the echo inserts the identical InQ entry (player/seq preserved, turn server-assigned).
+5. **`'M'` tags comparable**: pass-through unrestamped → `WTurn` matching compares same-turn states (verified validator).
+
+#### Implementation order (next session)
+
+1. `protocol.h`: TURNBASE `{current_turn, inc, BF, G}`; release frame `{grant_turn, BF, G}` (the grant `'D'` gains the schedule fields, or a dedicated type — implementer's choice, documented).
+2. efserver: room turn base, collection windows, `'>'`-only stamping, echo fan-out (drop `except_slot` for `'>'`), grants per window close, the controller.
+3. shim: H-1, H-M, H-D, H-S, the grant contiguity hold, TURNBASE emission at match start.
+4. harness: `suite_turnstamp` (monotonic stamps, echo, identical assignment, late→next-turn, grant pacing under loss) + the flipped origin-exclusion assertions + the field-pace assertion.
+5. Full suite → in-engine A/B (vanilla mode vs stream mode via `g_sr_serverTurns`) → the 30% ordinal-1 acceptance run (field holds W; victim trails privately; zero OOS).
+
+#### Open verification items (in-engine)
+
+- Match-start base alignment (TURNBASE snap; the DoCycle seam can force-set `current_turn` — our hook).
+- Turns 1–6 (vanilla emits no announces there; grants cover from TURNBASE).
+- Pause/resume backlog release under stream mode.
+- Mid-match join alignment (the joiner's engine clock vs the grant stream).
+- `'M'` ring consistency under server-aligned turns (zero OOS over a long match = the gate).
 
 **S6 — control-plane cleanup** *(shim + efserver)*
+
 - retire `'1'`/`'2'`/`'D'`-announce/`'S'`/grant/H3; the server owns pace changes (originates `'S'`-equivalents as a virtual serial origin, or as stream metadata); `'M'` stays (OOS detection). The game-speed setting must reach the server (lobby option or config — open item, see §10).
 
 Exit criteria for the whole stage: the Stage-2 asymmetric test re-run — clean client at τ_game real-time, delayed client trailing privately, zero OOS, and the `frames acted` report showing all lockstep frames server-streamed.

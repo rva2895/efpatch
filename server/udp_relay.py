@@ -221,6 +221,10 @@ def drop_should_drop(data, client_ep, direction, now):
         # --drop-peer N selects the local UDP port the game shim took (stable
         # across relay restarts of a given game instance); 0 = all clients.
         return False
+    if _drop_cfg.drop_ordinal and _client_ord.get(client_ep) != _drop_cfg.drop_ordinal:
+        # --drop-ordinal N selects the Nth client to CONNECT through this
+        # relay (1-based; 0 = all) - arms the lever before the games launch.
+        return False
     if len(data) >= 12:
         magic = int.from_bytes(data[0:4], "little")
         dtype = data[8]
@@ -253,6 +257,8 @@ def pct_should_drop(data, client_ep, direction, now):
     if _pct_cfg.drop_dir not in ("both", direction):
         return False
     if _pct_cfg.drop_peer and client_ep[1] != _pct_cfg.drop_peer:
+        return False
+    if _pct_cfg.drop_ordinal and _client_ord.get(client_ep) != _pct_cfg.drop_ordinal:
         return False
     if now - _pct_cfg.t0 < _pct_cfg.drop_after:
         return False
@@ -362,6 +368,10 @@ def parse_drop_args(argv):
                    help="start counting after N matching datagrams (skip warmup)")
     p.add_argument("--drop-peer", type=int, default=0, metavar="PORT",
                    help="only the shim on this local UDP port (0 = all)")
+    p.add_argument("--drop-ordinal", type=int, default=0, metavar="N",
+                   help="drop only for the Nth client to connect (1-based "
+                        "connection order; 0 = all) - lets you arm the relay "
+                        "before launching the games")
     p.add_argument("--listen-port", type=int, default=4380, metavar="P",
                    help="local UDP port to serve (default 4380; a second "
                         "instance with different drop options can serve "
@@ -413,9 +423,12 @@ def main():
         if not hasattr(drop_args, "t0"):
             drop_args.t0 = time.time()
         _pct_cfg = drop_args
+        sel = (f"ordinal {drop_args.drop_ordinal}" if drop_args.drop_ordinal
+               else f"peer {drop_args.drop_peer}" if drop_args.drop_peer
+               else "all clients")
         log(f"random loss armed: {drop_args.drop_pct}% per DATA datagram "
             f"dir={drop_args.drop_dir} after {drop_args.drop_after:g}s "
-            f"(defeats duplicate transmission; seed "
+            f"victim={sel} (defeats duplicate transmission; seed "
             f"{drop_args.seed or 'system'})")
     if drop_args.drop_every:
         drop_args.t0 = time.time()
