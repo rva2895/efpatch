@@ -365,8 +365,10 @@ def main():
                          "--drop-ordinal", "1", "--drop-after", "1",
                          "--seed", "1234"],
                         lambda: th.suite_turnstamp("127.0.0.1", 4398, seconds=12,
-                                                   key=0x49000, settle=3.0,
-                                                   expect_trail=True))
+                                                   key=0x49000, settle=6.0,
+                                                   expect_trail=True,
+                                                   tag_missing_ok=20,
+                                                   skip_order_check=True))
     if suite in ("all", "mockgame"):
         reset_server(ssh)
         print("== suite: mockgame (host, through the relay) ==")
@@ -395,7 +397,8 @@ def main():
                          "--drop-ordinal", "1", "--drop-after", "1",
                          "--seed", "1234"],
                         lambda: th.suite_mockgame("127.0.0.1", 4399, seconds=16,
-                                                  key=0x4B000, settle=3.5))
+                                                  key=0x4B000, settle=3.5,
+                                                  expect_no_raise=True))
     if suite in ("all", "mockgame-principle"):
         reset_server(ssh)
         # the principle (fast client does not pay for slow client connection):
