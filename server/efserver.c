@@ -197,6 +197,11 @@
                                           * one change per 5 turn-entry calls); the
                                           * reachability gate already proves the previous
                                           * 'S' applied everywhere before the next fires */
+#define SR_LAG_RAISE_AT         2u       /* turns behind the grant = trailing (the raise signal) */
+#define SR_LAG_RAISE_WIN        2u       /* consecutive trailing windows fire a raise */
+#define SR_LAG_REFINE_WIN       3u       /* consecutive caught-up windows (with the first-half
+                                           * crossing slack) fire a refine - the asymmetry plus
+                                           * the slack check damp the capacity-boundary wobble */
 #define SR_DL_RING              512u     /* downlink replay ring depth (per member):
                                           * the stream-mode fan-out is denser than
                                           * the stage-3 relay's (the released set +
@@ -353,6 +358,10 @@ typedef struct {
     uint32_t sr_window;    /* the turn being collected */
     uint64_t sr_window_open; /* ms the current window opened */
     uint64_t sr_hold_since;/* stream-hold onset (silence grace; 0 = none) */
+    uint64_t sr_cross_when;/* ms when min_announced first reached the current
+                            * grant (the refine slack check: an early crossing
+                            * = headroom, a close-time crossing = at-capacity);
+                            * 0 = not reached yet / cleared at each close */
     int sr_high_run;       /* controller: consecutive HIGH-lag windows */
     int sr_low_run;        /* controller: consecutive LOW-lag windows */
     uint32_t sr_sched_win; /* the window of the last schedule change (the
@@ -813,8 +822,13 @@ static void sr_announce_schedule(Room* r, uint32_t bf, uint32_t g, uint32_t exec
  * the field's applied schedule. */
 static void sr_pacing_adoption(Room* r, uint64_t now)
 {
-    if (!r->sr_pend_exec) return;
     uint32_t lo = sr_min_announced(r, now);
+    if (lo == (uint32_t)-1) return;
+    /* the crossing stamp: when the field first reached the current grant
+     * (the refine slack check's input; cleared when the grant advances) */
+    if (lo >= r->sr_grant && !r->sr_cross_when)
+        r->sr_cross_when = now;
+    if (!r->sr_pend_exec) return;
     if (lo == (uint32_t)-1 || lo < r->sr_pend_exec) return;
     r->sr_pace_bf = r->sr_pend_bf;
     r->sr_pace_gran = r->sr_pend_g;
@@ -826,8 +840,6 @@ static void sr_pacing_adoption(Room* r, uint64_t now)
 
 static void stream_controller(Room* r, uint64_t now)
 {
-    uint32_t target = SR_STREAM_G_MIN;   /* the floor: the room's G never
-                                          * refines below the engine clamp */
     uint32_t debt_max = 0;
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
@@ -835,9 +847,6 @@ static void stream_controller(Room* r, uint64_t now)
         if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;   /* death, not slowness:
                                                                    * a HELLO-only seat is a
                                                                    * phantom, not a member */
-        if (m->sr_need > target) target = m->sr_need;    /* the highest report wins:
-                                                          * the world's step schedule must
-                                                          * fit the slowest machine */
         /* the delivery debt (the release frontier this member has NOT yet
          * acked) - nonzero means a recovery is in flight on its lane */
         uint32_t debt = (r->sr_grant > m->sr_delivered)
@@ -870,29 +879,12 @@ static void stream_controller(Room* r, uint64_t now)
         }
     }
 
-    /* the schedule-change gates (see the schedule-change protocol block
-     * above): the cooldown since
-     * the last change; NO change while any fresh member's delivery is
-     * behind the release frontier (a recovery in flight - the new 'S' could
-     * arrive after a client already applied the previous one and the
-     * engine's single-pending SetFutureSpeedChange guard would drop it
-     * non-deterministically); and NO change until every fresh member's
-     * ENGINE TURN has passed the previous episode's ExecTurn (the previous
-     * 'S' applied everywhere - the reachability gate: a lagging client
-     * applies the last 'S' trail+margin turns after its release, and an
-     * un-gated ladder would drop steps on the lagging clients and DIVERGE
-     * their schedules - the slow-machine OOS the mock game caught) */
     /* the schedule-change evidence gate: EVERY seated member's telemetry
-     * must be fresh. The schedule is SHARED - changing it while a member's
-     * report is missing (a hitch, a recovery burst, a scheduler stall -
-     * NOT a death; the drop machinery removes real deaths and unblocks
-     * the gate) flips it on partial evidence: the fresh-but-fast members'
-     * reports sit below the G_MIN floor and the target falls to it. The
-     * mockgame-slow suite caught exactly that: across the harness settle
-     * gap the slow machine's announce aged out for one evaluation, the
-     * target fell 52 -> 17 (the floor) and the schedule flipped
-     * 3x50 -> 4x30 -> 3x50 within two seconds - two extra 'S' emissions
-     * racing the clients' single-pending guard. */
+     * must be fresh. The drift ladder raises on a member's lag - a member
+     * with missing telemetry would fabricate that lag (its announced stops
+     * advancing while the grants keep flowing), so a raise on partial
+     * evidence would accommodate a phantom. The drop machinery removes
+     * real deaths and unblocks the gate. */
     int all_fresh = 1;
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
@@ -906,27 +898,59 @@ static void stream_controller(Room* r, uint64_t now)
                         && min_ann != (uint32_t)-1
                         && min_ann >= r->sr_last_exec;
 
-    /* S4+S5 Form C (docs §9): G is the clients' wanted-G request, granted
-     * directly. Each client's shim reports its engine's own measured average
-     * frame interval (GetAvgFrameRate in the announce hint, relayed in the
-     * hint byte 21 = m->sr_need); the server grants the maximum over
-     * telemetry-fresh members (the slowest machine's want), rounded with the
-     * native ceil10 shape and clamped to the engine's granularity range.
-     * No raise/refine bands, no dampers, no inference ladder: the client's
-     * engine owns the measurement, and the HOST's native emission arm owns
-     * the schedule emission (Form C: the host shim relays the granted
-     * schedule through the native SendSpeedChange, whose CommOut performs
-     * the native serial stamping - the engine's own bookkeeping, untouched
-     * by the shim). The per-client latency machinery (probes, EWMAs) is
-     * untouched and keeps its other roles. */
-    uint32_t g = 10u * ((target + 9u) / 10u);                /* ceil10 - the native rounding shape:
-                                                                * the grant must COVER the request
-                                                                * (round-half-up landed BELOW it:
-                                                                * need 52 -> G 50, the machine at 90%
-                                                                * utilization, the ladder pinned
-                                                                * under its own report) */
+    /* S4+S5 Form C, FINAL - the DRIFT ladder. The raise/refine input is the
+     * field's drift behind the grant stream - lag = sr_grant -
+     * min_announced - NOT the machine-cost hint. The hint measured the
+     * GRANTED-frame wall interval, which over any non-trivial path is the
+     * release cadence plus jitter: need = 1.15 * cadence(G) made the
+     * controller a >1-gain positive feedback loop that pinned G at the
+     * clamp for entire matches (the internet runs: want 207, G 1x200 from
+     * the first second). Drift is the OUTCOME - immune to pacing waits,
+     * game_speed multipliers, hitch spikes and shared-box load swings -
+     * and it is server-observable: no client cooperation, no engine
+     * measurement. */
+    uint32_t lag = 0;
+    if (min_ann != (uint32_t)-1 && min_ann < r->sr_grant)
+        lag = r->sr_grant - min_ann;
+    if (lag >= SR_LAG_RAISE_AT) {
+        r->sr_high_run++;                    /* trailing: the raise signal */
+        r->sr_low_run = 0;
+    } else if (lag == 0 && min_ann != (uint32_t)-1) {
+        r->sr_low_run++;                     /* caught up: the refine signal */
+        r->sr_high_run = 0;
+    } else {
+        r->sr_high_run = 0;                  /* lag 1: perfect pacing - hold */
+        r->sr_low_run = 0;
+    }
+    /* the refine slack check: lag == 0 means the field reached the grant by
+     * the close - but a metered machine finishes its frames exactly at the
+     * window's end even at FULL capacity, so "caught up" alone cannot
+     * distinguish headroom from exact-capacity (refining the latter would
+     * re-crawl it and the raise would return - a boundary oscillation).
+     * The crossing stamp (when min_announced first reached the current
+     * grant, tracked per tick in sr_pacing_adoption) separates them: a
+     * headroom machine crosses in the FIRST HALF of the window; an
+     * at-capacity machine only at the close. Refine requires the early
+     * crossing. */
+    int slack_ok = r->sr_cross_when != 0 &&
+                   (r->sr_cross_when - r->sr_window_open) * 2 <
+                   (now - r->sr_window_open);
+    int raise = sched_allowed && r->sr_high_run >= (int)SR_LAG_RAISE_WIN;
+    int refine = sched_allowed && r->sr_low_run >= (int)SR_LAG_REFINE_WIN && slack_ok;
+    if (!raise && !refine)
+        return;
+
+    /* one ladder step per episode, toward the drift direction */
+    uint32_t g = r->sr_gran;
+    if (raise) {
+        g = (g * 5u) / 4u;                   /* x1.25 - the native raise step */
+        g = 10u * ((g + 9u) / 10u);          /* ceil10 */
+    } else {
+        g = (g >= 5u) ? (g * 4u) / 5u : g / 2u;   /* x0.8 */
+        g = 10u * ((g + 9u) / 10u);          /* ceil10 */
+    }
     if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
-    if (g < 30u) g = 30u;                                    /* the native granularity floor (004481xx) */
+    if (g < 30u) g = 30u;                    /* the native granularity floor (004481xx) */
 
     /* BF = W_desired / G, clamped to [1, TURN_MAX/G] - BufferFrames' ping
      * absorber role is retired; it now just slices the target turn into
@@ -938,20 +962,28 @@ static void stream_controller(Room* r, uint64_t now)
     if (!bf_max) bf_max = 1;
     if (bf > bf_max) bf = bf_max;
 
-    if (sched_allowed && (g != r->sr_gran || bf != r->sr_bf)) {
-        logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (want %u, W %u)",
-                room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
-        /* announce: the release carries {BF, G}; the shims write it for the
-         * engine's turn-indexed reload with ExecTurn = grant_turn (first
-         * governing turn grant+1). sr_last_exec = grant+1: the next change
-         * fires only when every fresh member's announced progress reached
-         * grant+1 - the reload that APPLIED this one (the reachability
-         * gate; with the shim-side application the delivered exec and this
-         * gate's exec are the same number - the dual-exec split is gone). */
-        sr_announce_schedule(r, bf, g, r->sr_window + 1);
-        r->sr_sched_win = r->sr_window;
-        r->sr_last_exec = r->sr_window + 1;   /* the reachability gate */
+    if (g == r->sr_gran && bf == r->sr_bf) {
+        /* clamped at the boundary: nothing to announce - reset the runs so
+         * the step can re-fire when the drift returns */
+        r->sr_high_run = 0;
+        r->sr_low_run = 0;
+        return;
     }
+    logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (lag %u, %s, W %u)",
+            room_id(r), r->sr_bf, r->sr_gran, bf, g, lag,
+            raise ? "raise" : "refine", g_stream_w);
+    /* announce: the release carries {BF, G}; the shims write it for the
+     * engine's turn-indexed reload with ExecTurn = grant_turn (first
+     * governing turn grant+1). sr_last_exec = grant+1: the next change
+     * fires only when every fresh member's announced progress reached
+     * grant+1 - the reload that APPLIED this one (the reachability
+     * gate; the delivered exec and this gate's exec are the same
+     * number - no dual-exec split). */
+    sr_announce_schedule(r, bf, g, r->sr_window + 1);
+    r->sr_sched_win = r->sr_window;
+    r->sr_last_exec = r->sr_window + 1;   /* the reachability gate */
+    r->sr_high_run = 0;
+    r->sr_low_run = 0;
 }
 
 static int dl_restream(Member* m, uint32_t from, uint32_t to);   /* fwd: the dup-RELEASE twin */
@@ -1050,6 +1082,7 @@ static void stream_close_window(Room* r, uint64_t now)
     r->sr_grant = r->sr_window;
     r->sr_window++;
     r->sr_window_open = now;
+    r->sr_cross_when = 0;                     /* the new grant: re-cross */
     r->sr_win_n = 0;
 }
 

@@ -2610,15 +2610,26 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
                   "principle)", not raises,
                   "G %s, raises %s" % (gs, raises))
 
-        # the slow machines are accommodated: the final applied G >= their
-        # reported need (the ladder continues while need > G)
+        # the slow machines are accommodated: the final applied G covers
+        # their raw frame cost. The drift ladder holds G at the capacity
+        # boundary (G >= raw cost keeps the cadence; the 1.15 report
+        # headroom was the old want-ladder's overshoot, replaced by the
+        # x1.25 raise step) - so the invariant is G >= raw cost, with the
+        # lag stabilized (no sustained trailing at the final schedule).
         if slow_members:
             slow_engines = [e for i, e in enumerate(engines) if i in slow_members]
-            top_need = max(int(round(e.cost_ewma * 1.15)) for e in slow_engines)
+            top_cost = max(e.cost_ewma for e in slow_engines)
             final_g = max(h[2] for h in engines[0].schedule_hist)
             check("granularity accommodates the slowest machine (final G >= "
-                  "its need)", final_g >= top_need,
-                  "final G %d vs need %d" % (final_g, top_need))
+                  "its raw frame cost)", final_g >= top_cost,
+                  "final G %d vs raw cost %d" % (final_g, top_cost))
+            frontier = max((r[1] for c in clients for r in c.releases),
+                           default=0)
+            trail_ok = all(e.world.t >= frontier - 2 for e in engines)
+            check("the slow machine's trail stabilized (final turn within 2 "
+                  "of the grant frontier)", trail_ok,
+                  "final turns %s vs frontier %d"
+                  % ([e.world.t for e in engines], frontier))
 
     # the gate stats (diagnostics): dup-drops are the re-delivery protection
     gstats = [(e.gate.stats["exec"], e.gate.stats["dup"], e.gate.stats["held"])
