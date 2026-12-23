@@ -98,20 +98,23 @@ P = {
 
 # ---- server grammars (verbose 2) ----
 S_P = {
-    "collect_gt": re.compile(r"stream room (\S+): collect slot (\d+) '>' turn (\d+) serial (\d+) len (\d+) crc ([0-9A-F]{8}) \(win (\d+)\)$"),
-    "collect_s": re.compile(r"stream room (\S+): collect slot (\d+) 'S' turn (\d+) \{bf (\d+) g (\d+) exec (\d+)\} serial (\d+) len (\d+) crc ([0-9A-F]{8}) \(win (\d+)\)$"),
-    "release_fr": re.compile(r"stream room (\S+): release slot (\d+) t (\S)\(0x[0-9A-F]{2}\) turn (\d+)->(\d+) serial (\d+) len (\d+) crc ([0-9A-F]{8})$"),
-    "window": re.compile(r"stream room (\S+): window (\d+) released \((\d+) cmds, BF (\d+) x G (\d+) ms\)$"),
-    "telemetry": re.compile(r"stream room (\S+): telemetry slot (\d+) announced (\d+) \(A (\d+), inc (\d+), need (\d+)\)$"),
+    "collect_gt": re.compile(r"stream room (\S+): collect slot (\d+) '>' turn (\d+) serial (\d+) len (\d+) crc ([0-9A-F]{8}) \(win (\d+)\)"),
+    "collect_s": re.compile(r"stream room (\S+): collect slot (\d+) 'S' turn (\d+) \{bf (\d+) g (\d+) exec (\d+)\} serial (\d+) len (\d+) crc ([0-9A-F]{8}) \(win (\d+)\)"),
+    "release_fr": re.compile(r"stream room (\S+): release slot (\d+) t (\S)\(0x[0-9A-F]{2}\) turn (\d+)->(\d+) serial (\d+) len (\d+) crc ([0-9A-F]{8})"),
+    "window": re.compile(r"stream room (\S+): window (\d+) released \((\d+) cmds, BF (\d+) x G (\d+) ms\)"),
+    "telemetry": re.compile(r"stream room (\S+): telemetry slot (\d+) announced (\d+) \(A (\d+), inc (\d+), need (\d+)\)"),
 }
 
 SIM_TYPES = (">", "D", "M", "S")
 
 
 def ts_of(line, path, ln):
+    """The [HH:MM:SS.mmm] stamp in ms-since-midnight, or None - foreign
+    lines (other efpatch modules, the engine log) carry other formats and
+    are skipped by the caller; the parsed vocabulary itself stays strict."""
     m = TS.match(line)
     if not m:
-        die("%s:%d: line has no [HH:MM:SS.mmm] stamp: %r" % (path, ln, line[:90]))
+        return None
     h, mi, s, ms = (int(x) for x in m.groups())
     return h * 3600000 + mi * 60000 + s * 1000 + ms
 
@@ -146,12 +149,15 @@ class Log:
     def _parse(self):
         lines = open(self.path, encoding="utf-8", errors="replace").readlines()
         pending = None          # (kind, ts, fields, line_no) awaiting companion
+        rw_pending = None       # (rewritten serial, line idx) - precedes inject
         base = 0                # midnight wrap
         prev = -1
         # index the lines: pair headers with companions within 3 lines
         for i, raw in enumerate(lines):
             ln = i + 1
             line = raw.rstrip("\r\n")
+            if not TS.match(line):
+                continue          # foreign module output - not our grammar
             ts = ts_of(line, self.path, ln) + base
             if ts < prev:                     # midnight wrap
                 base += 24 * 3600000
@@ -193,23 +199,27 @@ class Log:
                 target[-1]["scontent"] = content
                 continue
 
+            m = P["rewritten"].search(line)
+            if m:
+                # the shim logs the rewrite BEFORE the inject header
+                rw_pending = (int(m.group(1)), i)
+                continue
+
             m = P["inject_hdr"].search(line)
             if m:
                 if pending:
                     die("%s:%d: inject header while %s header still awaits its "
                         "turn/crc companion - logs are from a pre-OOS-diff build"
                         % (self.path, ln, pending[0]))
-                pending = ("inject", ts, {
-                    "ts": ts, "origin": int(m.group(1)), "len": int(m.group(2)),
-                    "type": m.group(3), "serial": int(m.group(5)),
-                    "turn": None, "crc": None, "rewritten": False}, ln)
-                continue
-
-            m = P["rewritten"].search(line)
-            if m:
-                if pending and pending[0] == "inject":
-                    pending[2]["rewritten"] = True
-                    pending[2]["serial"] = int(m.group(1))
+                rec = {"ts": ts, "origin": int(m.group(1)),
+                       "len": int(m.group(2)), "type": m.group(3),
+                       "serial": int(m.group(5)),
+                       "turn": None, "crc": None, "rewritten": False}
+                if rw_pending and i - rw_pending[1] <= 2:
+                    rec["rewritten"] = True
+                    rec["serial"] = rw_pending[0]
+                    rw_pending = None
+                pending = ("inject", ts, rec, ln)
                 continue
 
             m = P["divert_hdr"].search(line)
@@ -306,6 +316,17 @@ class Log:
         if not self.world or self.world[0].get("sched") is None:
             die("%s: world: lines lack the sched= field - log predates the "
                 "OOS-diff instrumentation" % self.path)
+        # clip to the match: releases/injects after the last in-game world
+        # sample are post-quit lobby traffic (the server keeps streaming
+        # releases to a seated room) - not part of the compared match
+        ingame = [w for w in self.world if w["state"] == 5]
+        self.match_end = max((w["ts"] for w in ingame), default=None)
+        if self.match_end is not None:
+            lim = self.match_end + 1000
+            self.releases = [r for r in self.releases if r[0] <= lim]
+            self.injects = [r for r in self.injects if r["ts"] <= lim]
+            self.diverts = [d for d in self.diverts if d["ts"] <= lim]
+            self.rxdp = [r for r in self.rxdp if r["ts"] <= lim]
 
     # ---- views ----
     def in_match(self, ts):
@@ -397,35 +418,79 @@ def main():
                  len(l.world), len(l.oos)))
 
     # ---- 1. TURNBASE parity ----
+    # the base TURN (the client's local turn at its first divert) may skew
+    # by +-1 across clients - a known open item (docs §9 match-start base
+    # alignment), absorbed by the server's absolute stamps. The PARITY
+    # verdict covers inc/BF/G (a mismatch would be a real divergence).
     tbs = {l.turnbase for l in logs}
-    check("TURNBASE parity (inc/BF/G)", len(tbs) == 1,
-          "differing: %s" % tbs if len(tbs) > 1 else str(logs[0].turnbase))
+    key_pairs = {(tb[1], tb[2], tb[3]) for tb in tbs}   # (inc, BF, G)
+    check("TURNBASE parity (inc/BF/G)", len(key_pairs) == 1,
+          "differing: %s" % tbs if len(key_pairs) > 1 else str(logs[0].turnbase))
+    if len({tb[0] for tb in tbs}) > 1:
+        print("  NOTE: base-turn skew %s (known open item - the server's "
+              "absolute stamps absorb it)" % sorted({tb[0] for tb in tbs}))
 
     # ---- 2. release parity ----
+    # The clients quit at different turns - compare the COMMON PREFIX
+    # strictly (a mid-match difference IS a divergence) and report the
+    # tail lengths as quit-order noise.
     keyf_rel = lambda r: r[1:]
     rels = [l.releases for l in logs]
-    i = first_seq_mismatch(rels[0], rels[1], keyf_rel)
-    all_same = all(first_seq_mismatch(rels[0], r, keyf_rel) is None
+    ncommon = min(len(x) for x in rels)
+    i = first_seq_mismatch(rels[0][:ncommon], rels[1][:ncommon], keyf_rel)
+    all_same = all(first_seq_mismatch(rels[0][:ncommon],
+                                      r[:ncommon], keyf_rel) is None
                    for r in rels[1:])
     check("release streams identical (grant, BF, G) across clients",
           all_same,
           ("first diff at index %d:\n%s\n%s" % (i, ctx(rels[0], i, 2, keyf_rel),
                                                 ctx(rels[1], i, 2, keyf_rel)))
-          if i is not None else "(%d releases)" % len(rels[0]))
+          if i is not None else
+          "(%d common releases; tails %s - quit-order noise)"
+          % (ncommon, [len(x) - ncommon for x in rels]))
 
     # ---- 3. injected-stream parity per type ----
-    keyf_in = lambda r: (r["turn"], r["crc"], r["origin"], r["serial"])
-    keyf_in_loose = lambda r: (r["turn"], r["crc"])
-    for t in SIM_TYPES:
+    # '>': byte-identical content (crc, seq-free), server-stamped turn.
+    # 'D': the synthesized grants - self-attributed per client, so compare
+    #      the GRANT TURNS only (origin/serial are client-local by design).
+    # 'M': per-turn CROSS-ORIGIN comparison - each origin's 'M' exists only
+    #      on the OTHER clients (origin-excluded fan-out), and with the
+    #      seq-free crc two same-turn 'M' frames compare on type+turn+
+    #      content: the lockstep validator's exact criterion, reconstructed
+    #      from the two logs (each machine's checksum at T is logged on the
+    #      peers).
+    # 'S': identical streams (server-authored, seq-free crc).
+    def check_stream(t, keyf, name):
         seqs = [l.sim_injects(t) for l in logs]
-        i = first_seq_mismatch(seqs[0], seqs[1], keyf_in_loose)
-        ok = all(first_seq_mismatch(seqs[0], s, keyf_in_loose) is None
+        nc = min(len(s) for s in seqs)
+        i = first_seq_mismatch(seqs[0][:nc], seqs[1][:nc], keyf)
+        ok = all(first_seq_mismatch(seqs[0][:nc], s[:nc], keyf) is None
                  for s in seqs[1:])
-        check("injected '%s' streams identical (turn, crc)" % t, ok,
+        check(name, ok,
               ("first diff at [%d]:\n%s\n%s"
-               % (i, ctx(seqs[0], i, args.context, keyf_in),
-                  ctx(seqs[1], i, args.context, keyf_in)))
-              if i is not None else "(%d frames)" % len(seqs[0]))
+               % (i, ctx(seqs[0], i, args.context, keyf),
+                  ctx(seqs[1], i, args.context, keyf)))
+              if i is not None else
+              "(%d common frames; tails %s - quit-order noise)"
+              % (nc, [len(s) - nc for s in seqs]))
+
+    check_stream(">", lambda r: (r["turn"], r["crc"]),
+                 "injected '>' streams identical (turn, crc)")
+    check_stream("D", lambda r: r["turn"],
+                 "injected 'D' grant streams identical (turn)")
+    check_stream("S", lambda r: (r["turn"], r["crc"]),
+                 "injected 'S' streams identical (turn, crc)")
+
+    maps = [{r["turn"]: r["crc"] for r in l.sim_injects("M")} for l in logs]
+    common_m = sorted(set.intersection(*[set(m) for m in maps]))
+    bad_m = [t for t in common_m if len({m[t] for m in maps}) > 1]
+    check("'M' world checksums equal at common turns (the validator's "
+          "criterion)", not bad_m,
+          "mismatching turns %s (host crcs %s, joiner crcs %s)"
+          % (bad_m[:6], [maps[0][t] for t in bad_m[:6]],
+             [maps[1][t] for t in bad_m[:6]])
+          if bad_m else "(%d common turns of %d/%d seen)"
+          % (len(common_m), len(maps[0]), len(maps[1])))
 
     # ---- 4. world-time / schedule parity at common turns ----
     turns = []
@@ -517,32 +582,17 @@ def main():
                   if seen != sched_issued else "(%d frames)" % len(seen))
 
     # ---- 6. downlink health ----
-    gap_any = False
+    # NOTE: the injected serials in stream mode are CLIENT-LOCAL counter
+    # values (every injected frame is rewritten to counter[origin]+1 at
+    # inject) - per-origin serial-contiguity/gap detection is invalid by
+    # design here; the downlink-health signal is the dup/held/NACK/trailer
+    # counters below.
     for l in logs:
-        # per-origin injected serial contiguity (server-authored hole-free;
-        # skip self-origin - its serials are rewritten locally)
-        gaps = []
-        origins = {r["origin"] for r in l.injects}
-        for o in sorted(origins):
-            recs = [r for r in l.injects
-                    if r["origin"] == o and not r["rewritten"]]
-            ss = sorted({r["serial"] for r in recs})
-            if len(ss) < 2:
-                continue
-            holes = [s for s in range(ss[0], ss[-1] + 1) if s not in set(ss)]
-            if holes:
-                gaps.append("origin %d: %d missing serials (%s..)"
-                            % (o, len(holes), holes[:6]))
         c = l.counters
         print("  %s downlink: dup=%d rel-held=%d rel-dup=%d dlNACK=%d "
-              "ul-trailer-resend=%d dropped=%d %s"
+              "ul-trailer-resend=%d dropped=%d"
               % (l.path, c["dldup"], c["relheld"], c["reldup"], c["dlnack"],
-                 c["ultrailer"], c["dropped"],
-                 ("GAPS: " + "; ".join(gaps)) if gaps else "(serials contiguous)"))
-        if gaps:
-            gap_any = True
-    check("injected per-origin serial streams contiguous (no unrecovered "
-          "downlink loss)", not gap_any)
+                 c["ultrailer"], c["dropped"]))
 
     # ---- 7. server cross-check ----
     if args.server:
@@ -557,7 +607,10 @@ def main():
                  srv["windows"].get(room, 0)))
         keyf_srv = lambda r: (r["type"], r["turn"], r["crc"])
         for l in logs:
-            mine = [r for r in l.injects if r["type"] in (">", "M", "S")
+            # 'M' relays DIRECTLY (never through the window/release) - its
+            # correctness is the checksum comparison above; the released
+            # stream is '>' + 'S' only
+            mine = [r for r in l.injects if r["type"] in (">", "S")
                     and l.in_match(r["ts"])]
             i = first_seq_mismatch(rel, mine, keyf_srv)
             check("client '%s' injected exactly the server-released stream"

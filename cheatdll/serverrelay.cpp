@@ -134,19 +134,21 @@ static char sr_tchar(uint8_t t)
 }
 
 // Frame-identity CRC for the OOS diff (server/oos_diff.py): FNV-1a 32 over
-// the GTD wire frame EXCLUDING the serial field [8..11] - the only bytes the
-// shim itself rewrites at inject (self-origin serials take counter[Me]+1),
-// so the same logical frame yields the SAME crc on every client while the
-// logged serials differ (origin-side rewrite vs server restamp). Two frames
-// with equal (t, turn, crc) are byte-identical lockstep content; a crc
-// mismatch at the same turn IS the divergence.
+// the GTD wire frame EXCLUDING the serial field [8..11] AND the seq byte
+// [1] - the only bytes that legitimately differ between copies (the shim's
+// self-origin serial rewrite, the server's per-origin restamp, each
+// origin's own seq counter). With both excluded, two frames of the same
+// type at the same turn compare on type+turn+content alone - the lockstep
+// validator's exact comparison domain - so cross-origin 'M' checksums at
+// the same turn are comparable and same-frame copies match byte-for-byte
+// across clients.
 static uint32_t sr_frame_crc(const uint8_t* p, uint32_t len)
 {
     uint32_t h = 2166136261u;
     uint32_t skip_lo = 8, skip_hi = 12;          // the GTD serial field
     if (len < 12) { skip_lo = len; skip_hi = len; }  // non-GTD: whole frame
     for (uint32_t i = 0; i < len; ++i) {
-        if (i >= skip_lo && i < skip_hi) continue;
+        if (i == 1 || (i >= skip_lo && i < skip_hi)) continue;
         h ^= p[i];
         h *= 16777619u;
     }

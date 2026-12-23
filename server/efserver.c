@@ -335,8 +335,24 @@ typedef struct {
      * Armed by the first TURNBASE; rooms without it keep the stage-3 relay
      * behavior byte-identical (vanilla mode preserved for A/B). */
     int stream;            /* TURNBASE received: server-owned turns */
-    uint32_t sr_bf;        /* shared schedule: sim steps per turn (BF) */
+    uint32_t sr_bf;        /* shared schedule: sim steps per turn (BF) - the
+                            * ANNOUNCED pair: what the releases carry and the
+                            * clients adopt at ExecTurn */
     uint32_t sr_gran;      /* shared schedule: game-ms per step (G) */
+    uint32_t sr_pace_bf;   /* the WINDOW-PACING pair - lags the announced pair
+                            * until the field's announced progress reaches the
+                            * schedule's ExecTurn (the reachability-gated
+                            * cadence adoption; adopting at 'S' collection ran
+                            * the grant frontier ~2.5x the field's pace for the
+                            * whole margin window: the trailing client crawled
+                            * 70 turns behind, its pending-'S' slot stayed
+                            * occupied, the next change was guard-dropped on
+                            * it alone, and the diverged schedule histories
+                            * mismatched the 'M' WTime checksums -> OOS) */
+    uint32_t sr_pace_gran;
+    uint32_t sr_pend_bf;   /* pending pacing adoption (sr_pend_exec == 0: none) */
+    uint32_t sr_pend_g;
+    uint32_t sr_pend_exec;
     uint32_t sr_grant;     /* last released (granted) turn */
     uint32_t sr_window;    /* the turn being collected */
     uint64_t sr_window_open; /* ms the current window opened */
@@ -769,6 +785,49 @@ static uint32_t grant_for(const Member* m, uint32_t turn_ms)
  * not slowness). Anti-flap: the deepen damper 2 / the release damper 3,
  * one step per episode, the cooldown + the delivery-debt gate on every
  * change. */
+/* the field's announced progress: the minimum engine turn over FRESH
+ * members' telemetry ((uint32_t)-1 = nobody fresh - no evidence). */
+static uint32_t sr_min_announced(const Room* r, uint64_t now)
+{
+    uint32_t lo = (uint32_t)-1;
+    for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+        const Member* m = &r->members[i];
+        if (!m->used) continue;
+        if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;
+        if (m->sr_announced < lo) lo = m->sr_announced;
+    }
+    return lo;
+}
+
+/* ANNOUNCE a schedule: the releases carry it immediately (the clients
+ * adopt it at its ExecTurn - margin turns out), while the window-PACING
+ * pair switches only at reachability (sr_pacing_adoption below). The
+ * announcement itself never touches the pacing pair. */
+static void sr_announce_schedule(Room* r, uint32_t bf, uint32_t g, uint32_t exec)
+{
+    r->sr_bf = bf;
+    r->sr_gran = g;
+    r->sr_pend_bf = bf;
+    r->sr_pend_g = g;
+    r->sr_pend_exec = exec;
+}
+
+/* the reachability-gated pacing adoption - runs each tick before the
+ * window-close cadence is evaluated: the grant cadence must never lead
+ * the field's applied schedule. */
+static void sr_pacing_adoption(Room* r, uint64_t now)
+{
+    if (!r->sr_pend_exec) return;
+    uint32_t lo = sr_min_announced(r, now);
+    if (lo == (uint32_t)-1 || lo < r->sr_pend_exec) return;
+    r->sr_pace_bf = r->sr_pend_bf;
+    r->sr_pace_gran = r->sr_pend_g;
+    logf_ts("stream room %s: pacing cadence adopted BF %u x G %u ms "
+            "(field reached exec %u)", room_id(r), r->sr_pace_bf,
+            r->sr_pace_gran, r->sr_pend_exec);
+    r->sr_pend_exec = 0;
+}
+
 static void stream_controller(Room* r, uint64_t now)
 {
     uint32_t target = SR_STREAM_G_MIN;   /* the floor: the room's G never
@@ -838,13 +897,12 @@ static void stream_controller(Room* r, uint64_t now)
      * 3x50 -> 4x30 -> 3x50 within two seconds - two extra 'S' emissions
      * racing the clients' single-pending guard. */
     int all_fresh = 1;
-    uint32_t min_ann = (uint32_t)-1;
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
         if (!m->used) continue;
         if (now - m->last_telem > SR_STREAM_FRESH_MS) { all_fresh = 0; break; }
-        if (m->sr_announced < min_ann) min_ann = m->sr_announced;
     }
+    uint32_t min_ann = sr_min_announced(r, now);
     int sched_allowed = ((uint32_t)(r->sr_window - r->sr_sched_win) >= SR_SCHED_COOLDOWN)
                         && debt_max == 0
                         && all_fresh
@@ -886,8 +944,12 @@ static void stream_controller(Room* r, uint64_t now)
     if (sched_allowed && (g != r->sr_gran || bf != r->sr_bf)) {
         logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (want %u, W %u)",
                 room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
-        r->sr_gran = g;
-        r->sr_bf = bf;
+        /* announce + reachability-gated pacing: the releases carry the new
+         * pair immediately (ExecTurn = window + margin), but the window
+         * cadence keeps the OLD pair until the field's announced progress
+         * reaches the ExecTurn - the grant cadence must never lead the
+         * applied schedule (the cadence-lead OOS). */
+        sr_announce_schedule(r, bf, g, r->sr_window + SR_SCHED_MARGIN);
         r->sr_sched_win = r->sr_window;
         r->sr_last_exec = r->sr_window + SR_SCHED_MARGIN;   /* the reachability gate */
     }
@@ -896,16 +958,20 @@ static void stream_controller(Room* r, uint64_t now)
 static int dl_restream(Member* m, uint32_t from, uint32_t to);   /* fwd: the dup-RELEASE twin */
 
 /* Frame-identity CRC for the OOS diff (server/oos_diff.py): FNV-1a 32 over
- * the GTD frame EXCLUDING the serial field [8..11] - the bytes this server
- * restamps - so a released frame's crc matches every client's inject/rx crc
- * byte for byte. Logged on every released lockstep frame (verbose 2). */
+ * the GTD frame EXCLUDING the serial field [8..11] AND the seq byte [1] -
+ * the only fields that legitimately differ between copies (the server's
+ * per-origin serial restamp, each origin's own seq counter). With both
+ * excluded, two frames of the same type at the same turn compare on
+ * type+turn+content alone - the lockstep validator's exact comparison
+ * domain - so cross-origin 'M' checksums at the same turn are comparable
+ * and same-frame copies match byte-for-byte across clients. */
 static uint32_t sr_frame_crc(const uint8_t* p, uint32_t len)
 {
     uint32_t h = 2166136261u;
     uint32_t skip_lo = 8, skip_hi = 12;
     if (len < 12) { skip_lo = len; skip_hi = len; }
     for (uint32_t i = 0; i < len; ++i) {
-        if (i >= skip_lo && i < skip_hi) continue;
+        if (i == 1 || (i >= skip_lo && i < skip_hi)) continue;
         h ^= p[i];
         h *= 16777619u;
     }
@@ -1013,8 +1079,11 @@ static void stream_close_window(Room* r, uint64_t now)
         m->sr_relw[m->dl_seq & (SR_DL_RING - 1u)] = r->sr_window;
     }
     if (g_verbose >= 2)
-        logf_ts("stream room %s: window %u released (%u cmds, BF %u x G %u ms)",
-                room_id(r), r->sr_window, r->sr_win_n, r->sr_bf, r->sr_gran);
+        logf_ts("stream room %s: window %u released (%u cmds, BF %u x G %u ms) "
+                "[pace %ux%u pend %ux%u exec %u]",
+                room_id(r), r->sr_window, r->sr_win_n, r->sr_bf, r->sr_gran,
+                r->sr_pace_bf, r->sr_pace_gran, r->sr_pend_bf, r->sr_pend_g,
+                r->sr_pend_exec);
     r->sr_grant = r->sr_window;
     r->sr_window++;
     r->sr_window_open = now;
@@ -1430,7 +1499,22 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     uint16_t nbf, ng;
                     memcpy(&nbf, payload + 12, 2);
                     memcpy(&ng, payload + 14, 2);
-                    if (nbf && ng) { r->sr_bf = nbf; r->sr_gran = ng; }
+                    /* Form C adoption: the host's requested schedule. The
+                     * releases ALREADY carry it (the host requested it FROM
+                     * a release) - adopt only when it differs from the
+                     * announced pair (a mid-flight emission of an older
+                     * request), through the reachability-gated announcement.
+                     * NEVER straight into the pacing pair - adopting the
+                     * cadence at collection ran the grant frontier ~2.5x the
+                     * field's pace for the whole margin window (the in-
+                     * engine OOS: the trailing client crawled 70 turns
+                     * behind, its pending-'S' slot stayed occupied, the
+                     * next change was guard-dropped on it alone, and the
+                     * diverged schedule histories mismatched the 'M'
+                     * WTime checksums). */
+                    if (nbf && ng && (nbf != r->sr_bf || ng != r->sr_gran))
+                        sr_announce_schedule(r, nbf, ng,
+                                             r->sr_window + SR_SCHED_MARGIN);
                 }
                 return;
             }
@@ -1518,6 +1602,10 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
             r->sr_gran = gran ? gran : 30u;
             if (r->sr_gran < SR_STREAM_G_MIN) r->sr_gran = SR_STREAM_G_MIN;
             if (r->sr_gran > SR_STREAM_G_MAX) r->sr_gran = SR_STREAM_G_MAX;
+            /* the pacing pair starts at the clients' own base schedule */
+            r->sr_pace_bf = r->sr_bf;
+            r->sr_pace_gran = r->sr_gran;
+            r->sr_pend_exec = 0;
             r->sr_window_open = nowT;
             r->sr_high_run = r->sr_low_run = 0;
             r->sr_hold_since = 0;
@@ -1875,8 +1963,13 @@ static void tick(void)
          * catches up), and past the grace the server stops covering - the
          * vanilla wait-timeout/drop flow takes over while the clock
          * resumes. */
+        /* the reachability-gated pacing adoption first: the window-close
+         * cadence must never lead the field's applied schedule (the
+         * cadence-lead OOS - see sr_pacing_adoption). */
+        if (r->stream && room_members)
+            sr_pacing_adoption(r, now);
         if (r->stream && room_members &&
-            now - r->sr_window_open >= r->sr_bf * r->sr_gran) {
+            now - r->sr_window_open >= r->sr_pace_bf * r->sr_pace_gran) {
             Member* silent = NULL;
             for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
                 Member* mm = &r->members[i];
