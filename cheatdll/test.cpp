@@ -1721,7 +1721,7 @@ void setTestHook()
     setHook((void*)0x00632B42, delete_wr);*/
 
     //setHook((void*)0x0042C360, new_game_dev_mode);
-    //setHook((void*)0x00428270, new_check_multi_copies);
+    setHook((void*)0x00428270, new_check_multi_copies);
     //writeDword(0x00659F80, 0x004B6120);
     //setHook((void*)0x0046D9B0, (void*)0x004B6120);
     //setHook((void*)0x005E7EC0, onStatusScreenCreate);

@@ -163,8 +163,10 @@
 #define SR_STREAM_HOLD_MS       5000u    /* silence grace (docs §9 S2 amendment): hold
                                           * the turn stream, then stop covering - the
                                           * vanilla wait-timeout flow takes over */
-#define SR_STREAM_FRESH_MS      3000u    /* a member silent this long is excluded from
-                                          * the lag measurement */
+#define SR_STREAM_FRESH_MS      3000u    /* a member's in-game telemetry ('D' announce)
+                                          * this stale excludes it from the schedule
+                                          * gates' member sets (a HELLO-only seat is a
+                                          * phantom, not a field member) */
 #define SR_STREAM_MAX_TRAIL     16u      /* the delivered frontier lagging the release
                                           * frontier by this many turns for
                                           * SR_STREAM_TRAIL_DROP_MS drops the member:
@@ -194,7 +196,11 @@
                                           * 750 ms at W=125 - the 'S' must arrive
                                           * before its ExecTurn on every client
                                           * (the recovery envelope is ~150-350 ms) */
-#define SR_SCHED_COOLDOWN       7u       /* windows between schedule changes */
+#define SR_SCHED_COOLDOWN       5u       /* windows between schedule changes - the native
+                                          * AnalyzeGameSpeed limiter (LastAdjusted: at most
+                                          * one change per 5 turn-entry calls); the
+                                          * reachability gate already proves the previous
+                                          * 'S' applied everywhere before the next fires */
 #define SR_DL_RING              512u     /* downlink replay ring depth (per member):
                                           * the stream-mode fan-out is denser than
                                           * the stage-3 relay's (the released set +
@@ -213,6 +219,17 @@ typedef struct {
     uint32_t dpid;         /* member's DPID (from HELLO) */
     struct sockaddr_in addr;
     uint64_t last_seen;    /* ms, monotonic */
+    uint64_t last_telem;   /* ms of the last in-game upstream telemetry ('D'
+                            * announce / TURNBASE): the IN-GAME participation
+                            * signal. A HELLO-only seat (a fallback shim's
+                            * reconnect loop keeps last_seen fresh forever) is
+                            * a phantom, not a field member, and must not gate
+                            * the controller's debt/target/reachability sets
+                            * or the progress-paced release - its delivered
+                            * frontier is frozen and its debt would stall the
+                            * schedule ladder forever (observed 2026-12-23:
+                            * the ladder frozen at 5x36 for 1000+ turns after
+                            * the host left with the shim reconnecting). */
     uint64_t last_heartbeat;
     uint64_t last_probe;
     uint32_t rtt;          /* last measured RTT to THIS server (ms) */
@@ -649,6 +666,8 @@ static void drop_member(Room* r, Member* m, const char* reason, int close_if_cre
     m->sr_inc = 0;         /* S4+S5: announce decode state resets with the seat */
     m->sr_announced = 0;
     m->sr_need = 0;
+    m->last_telem = 0;     /* 0 = never participated: excluded from the
+                            * controller sets until the first telemetry */
     m->sr_delivered = 0;
     m->sr_lag_since = 0;
     memset(m->sr_relw, 0, sizeof m->sr_relw);
@@ -758,7 +777,9 @@ static void stream_controller(Room* r, uint64_t now)
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
         if (!m->used) continue;
-        if (now - m->last_seen > SR_STREAM_FRESH_MS) continue;   /* death, not slowness */
+        if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;   /* death, not slowness:
+                                                                   * a HELLO-only seat is a
+                                                                   * phantom, not a member */
         if (m->sr_need > target) target = m->sr_need;    /* the highest report wins:
                                                           * the world's step schedule must
                                                           * fit the slowest machine */
@@ -809,7 +830,7 @@ static void stream_controller(Room* r, uint64_t now)
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
         if (!m->used) continue;
-        if (now - m->last_seen > SR_STREAM_FRESH_MS) continue;
+        if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;
         if (m->sr_announced < min_ann) min_ann = m->sr_announced;
     }
     int sched_allowed = ((uint32_t)(r->sr_window - r->sr_sched_win) >= SR_SCHED_COOLDOWN)
@@ -817,62 +838,40 @@ static void stream_controller(Room* r, uint64_t now)
                         && min_ann != (uint32_t)-1
                         && min_ann >= r->sr_last_exec;
 
-    /* the G direction (the bands over the reports) and the BF direction
-     * (toward W/G) - each episode applies ONE step of each and the change
-     * rides the schedule-change protocol (the cooldown + the debt gate +
-     * the margin): the clients adopt every step before the next fires, so
-     * the release cadence always matches the clients' APPLIED budget. An
-     * immediate jump to the targets would put ExecTurn beyond a lagging
-     * client's reach and the cadence would outrun the field (the adoption
-     * trail the first W=125 run demonstrated). */
-    int g_dir = 0;
-    if (target > r->sr_gran) {
-        r->sr_low_run = 0;
-        if (++r->sr_high_run >= (int)SR_STREAM_PERSIST) g_dir = 1;
-    } else if (target * 4u < r->sr_gran * 3u) {                  /* report < 0.75 G */
-        r->sr_high_run = 0;
-        if (++r->sr_low_run >= (int)SR_GRANT_RELEASE_N && r->sr_gran > SR_STREAM_G_MIN)
-            g_dir = -1;
-    } else {
-        r->sr_high_run = 0;
-        r->sr_low_run = 0;
-    }
+    /* S4+S5 Form C (docs §9): G is the clients' wanted-G request, granted
+     * directly. Each client's shim reports its engine's own measured average
+     * frame interval (GetAvgFrameRate in the announce hint, relayed in the
+     * hint byte 21 = m->sr_need); the server grants the maximum over
+     * telemetry-fresh members (the slowest machine's want), rounded with the
+     * native ceil10 shape and clamped to the engine's granularity range.
+     * No raise/refine bands, no dampers, no inference ladder: the client's
+     * engine owns the measurement, and the HOST's native emission arm owns
+     * the schedule emission (Form C: the host shim relays the granted
+     * schedule through the native SendSpeedChange, whose CommOut performs
+     * the native serial stamping - the engine's own bookkeeping, untouched
+     * by the shim). The per-client latency machinery (probes, EWMAs) is
+     * untouched and keeps its other roles. */
+    uint32_t g = 10u * ((target + 5u) / 10u);                /* ceil10 - the native rounding shape */
+    if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
+    if (g < 30u) g = 30u;                                    /* the native granularity floor (004481xx) */
 
     /* BF = W_desired / G, clamped to [1, TURN_MAX/G] - BufferFrames' ping
      * absorber role is retired; it now just slices the target turn into
      * granularity-sized steps. The turn exceeds the target only when a
      * machine's granularity demands it (G > W forces BF=1). */
-    uint32_t bf_target = (r->sr_gran) ? (g_stream_w + r->sr_gran / 2u) / r->sr_gran : 1;
-    if (!bf_target) bf_target = 1;
-    uint32_t bf_max = SR_STREAM_TURN_MAX / r->sr_gran;
+    uint32_t bf = (g) ? (g_stream_w + g / 2u) / g : 1u;
+    if (!bf) bf = 1;
+    uint32_t bf_max = SR_STREAM_TURN_MAX / g;
     if (!bf_max) bf_max = 1;
-    if (bf_target > bf_max) bf_target = bf_max;
-    int bf_dir = (bf_target > r->sr_bf) ? 1 : (bf_target < r->sr_bf ? -1 : 0);
+    if (bf > bf_max) bf = bf_max;
 
-    if (sched_allowed && (g_dir != 0 || bf_dir != 0)) {
-        uint32_t g = r->sr_gran;
-        if (g_dir > 0) {
-            g = r->sr_gran + r->sr_gran / 4u;                    /* x 1.25 */
-            if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
-        } else if (g_dir < 0) {
-            g = r->sr_gran * 4u / 5u;                            /* / 1.25 */
-            if (g < SR_STREAM_G_MIN) g = SR_STREAM_G_MIN;
-        }
-        uint32_t bf = r->sr_bf + (uint32_t)bf_dir;               /* one frame per episode */
-        if (!bf) bf = 1;
-        uint32_t bfm = SR_STREAM_TURN_MAX / ((g) ? g : 1u);
-        if (!bfm) bfm = 1;
-        if (bf > bfm) bf = bfm;
-        if (g != r->sr_gran || bf != r->sr_bf) {
-            logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (report %u, W %u)",
-                    room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
-            r->sr_gran = g;
-            r->sr_bf = bf;
-            r->sr_sched_win = r->sr_window;
-            r->sr_last_exec = r->sr_window + SR_SCHED_MARGIN;   /* the reachability gate */
-        }
-        r->sr_high_run = 0;
-        r->sr_low_run = 0;
+    if (sched_allowed && (g != r->sr_gran || bf != r->sr_bf)) {
+        logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (want %u, W %u)",
+                room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
+        r->sr_gran = g;
+        r->sr_bf = bf;
+        r->sr_sched_win = r->sr_window;
+        r->sr_last_exec = r->sr_window + SR_SCHED_MARGIN;   /* the reachability gate */
     }
 }
 
@@ -1292,7 +1291,36 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                             room_id(r), (unsigned)SR_WIN_MAX);
                 return;
             }
+            if (t0 == 'S') {
+                /* S4+S5 Form C (docs §9): the HOST ENGINE's native 'S' - the
+                 * schedule change emitted through the native
+                 * SendSpeedChange/CommOut with the native serial stamping
+                 * (the host's own GTDSerialNo++ and PlayerHighSerialNumber[Me]).
+                 * Collected into the window like a '>' command - released with
+                 * the window's set, the turn-indexed ExecTurn preserved as
+                 * issued (the same treatment as every other command; the
+                 * clients' receive-side rewrite re-normalizes the serial at
+                 * inject). The window cadence adopts the relayed schedule
+                 * (the pacing tracker, not the policy - the host's native
+                 * loop owns the values). */
+                if (r->sr_win_n < SR_WIN_MAX) {
+                    r->sr_win[r->sr_win_n].slot = m->slot;
+                    r->sr_win[r->sr_win_n].len = (uint16_t)len;
+                    memcpy(r->sr_win[r->sr_win_n].frame, payload, len);
+                    r->sr_win_n++;
+                } else if (g_verbose >= 1)
+                    logf_ts("stream room %s: window overflow (%u cap) - schedule 'S' dropped",
+                            room_id(r), (unsigned)SR_WIN_MAX);
+                if (len >= 14) {
+                    uint16_t nbf, ng;
+                    memcpy(&nbf, payload + 12, 2);
+                    memcpy(&ng, payload + 14, 2);
+                    if (nbf && ng) { r->sr_bf = nbf; r->sr_gran = ng; }
+                }
+                return;
+            }
             if (t0 == 'D') {
+                m->last_telem = now_ms();   /* the in-game participation signal */
                 if (len >= 8) {
                     uint32_t a;
                     memcpy(&a, payload + 4, 4);
@@ -1353,6 +1381,8 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
         memcpy(&gran, payload + 12, 4);
         m->sr_inc = inc;
         m->sr_announced = cturn;
+        m->last_telem = now_ms();     /* the TURNBASE is the member's first
+                                       * in-game participation signal */
         m->grant = inc ? inc : 2;         /* the heartbeat's grant field: the
                                            * stable depth (stage-2 grant retired
                                            * with the ack mesh) */

@@ -185,6 +185,21 @@ static volatile LONG g_sr_streamEnv = 0;
 volatile LONG g_sr_streamCap = 0;
 volatile LONG g_sr_serverTurns = 0;
 
+// H-D diagnostic counters (docs §9 in-engine bring-up): the naked grant
+// interpreter increments these directly - stream/vanilla branch entries,
+// executed fills, and the A value of the last fill. Read back by the 1 Hz
+// world trace so a dead patch link (never fires), a wrong branch (flag
+// reads 0 at the case) or a wrong fill (A garbage / acks unmoved) is
+// distinguishable in ONE session.
+volatile LONG g_sr_gdStream = 0;
+volatile LONG g_sr_gdVanilla = 0;
+volatile LONG g_sr_gdFills = 0;
+volatile LONG g_sr_gdLastA = 0;
+volatile LONG g_sr_gdSlot = 0;          // the slot index of the last fill
+volatile LONG g_sr_gdHum = 0;           // the Humanity byte that matched it
+volatile LONG g_sr_gdReadback = 0;      // the slot's value right after the write
+volatile DWORD g_sr_gdEsi = 0;          // the handler pointer the hook used
+
 // S4+S5 catch-up (docs §9): the grant frontier (the latest RELEASEd turn,
 // written by the socket thread) vs the engine's current_turn (the game
 // thread) - while the frontier is more than one turn ahead, the engine's
@@ -193,6 +208,23 @@ volatile LONG g_sr_serverTurns = 0;
 // rate and the client re-joins the field's wall clock quickly.
 volatile LONG g_sr_catchUp = 0;
 static volatile uint32_t g_sr_grantFrontier = 0;
+
+// S4+S5 Form C (docs §9): the server-granted schedule change request. The
+// pump sets it when a RELEASE carries {BF, G} different from the last
+// delivered request; the emission-arm handler (the game thread, inside
+// AnalyzeGameSpeed) consumes it and emits the native 'S' via the REAL
+// SendSpeedChange (004383B0), whose CommOut performs the native serial
+// stamping (GTDSerialNo++ and PlayerHighSerialNumber[Me] at 004395CE): the
+// shim never touches the engine's serial bookkeeping for 'S'.
+volatile LONG g_sr_schedReqPending = 0;
+volatile LONG g_sr_schedReqBF = 0;
+volatile LONG g_sr_schedReqG = 0;
+
+// Form C: the native SendSpeedChange entry (004383B0, .lst) - the emission
+// handler calls it with the server-granted {BF, G}; its CommOut performs the
+// NATIVE serial stamping (GTDSerialNo++ and PlayerHighSerialNumber[Me] at
+// 004395CE), the engine's own bookkeeping.
+void* g_sr_SendSpeedChange = (void*)0x004383B0;
 static RGE_Communications_Speed* g_sr_speedObj = nullptr; // H3: the pacing object
                                                           // (cached at SetActualLatency;
                                                           // the turn budget lives here)
@@ -483,11 +515,44 @@ static bool sr_try_divert(const void* buf, uint32_t len)
     // a benign race (aligned u32/u64, worst case a slightly stale trailer).
     std::string dg;
     uint32_t seq;
+    // S4+S5: the announce capability hint relay. The native 'D' announce is a
+    // 12-byte header with ZERO content, so the vanilla hint transport (the
+    // receive side reads Content[8]/[9] into PlayerHighLatencyMsec /
+    // PlayerAvgFramesMsec) reads out-of-bounds buffer bytes - the per-player
+    // capability arrays are garbage beyond the own slot (verified in the
+    // decompile: the emit stores the hints LOCALLY via SetPlayerTurnSpeed(Me,
+    // GetAvgFrameRate(), GetHighLatencyCenti() + the worst-turn centi) and
+    // ships a 12-byte frame; the receive-side SetPlayerTurnSpeed(fromPlayer,
+    // Content[9], Content[8]) maps them back onto those arrays). Relay the OWN
+    // measurement in the vanilla hint slots: Content[8] = HighLatencyMsec/10
+    // (centi, the emit's own formula), Content[9] = AvgFramesMsec - the G
+    // controller's native input (AnalyzeGameSpeed: G = ceil10(max
+    // PlayerAvgFramesMsec)). The arrays update every turn entry on this same
+    // game thread (Speed+0x1E4 / Speed+0x1BC + 4*Me, .lst 4479F7/44790C).
+    uint8_t stage[26];
+    const void* send_buf = buf;
+    uint32_t send_len = len;
+    if (len >= 8 && len <= 16 && ((const uint8_t*)buf)[0] == 'D') {
+        RGE_Communications_Speed* sp = g_sr_speedObj;
+        uint8_t lat = 0, avg = 0;
+        if (sp && h->Me >= 1 && h->Me <= 9) {
+            uint32_t hi = *(const uint32_t*)((const uint8_t*)sp + 0x1E4 + 4 * h->Me);
+            uint32_t avgv = *(const uint32_t*)((const uint8_t*)sp + 0x1BC + 4 * h->Me);
+            lat = (uint8_t)((hi + 5) / 10);            // centi: the emit's own shape
+            avg = (uint8_t)(avgv > 255 ? 255 : avgv);  // the G controller's input
+        }
+        memset(stage, 0, sizeof stage);
+        memcpy(stage, buf, len);
+        stage[len + 8] = lat;                          // Content[8]
+        stage[len + 9] = avg;                          // Content[9]
+        send_buf = stage;
+        send_len = len + 10;
+    }
     EnterCriticalSection(&g_sr_ringLock);
     seq = ++g_sr_seq;
-    dg.resize((size_t)SR_HEADER_LEN + len + SR_TRAILER_LEN);
+    dg.resize((size_t)SR_HEADER_LEN + send_len + SR_TRAILER_LEN);
     uint32_t tlen = sr_build((uint8_t*)&dg[0], (uint32_t)dg.size(), token,
-                             SR_T_DATA, slot, seq, (const uint8_t*)buf, (uint16_t)len);
+                             SR_T_DATA, slot, seq, (const uint8_t*)send_buf, (uint16_t)send_len);
     sr_trailer_write((uint8_t*)&dg[tlen], (uint32_t)dg.size() - tlen,
                      g_sr_dlNext - 1, (uint32_t)g_sr_dlOoo);
     {
@@ -813,26 +878,6 @@ static void sr_pump_pre(TCommunications_Handler* h)
             uint32_t serial = 0;
             if (len >= 12) memcpy(&serial, payload + 8, 4);
             uint8_t type0 = (len >= 1) ? (uint8_t)payload[0] : 0;
-            // S4+S5: self-origin frames are the server's stream delivery
-            // (the stamped '>' echo, the grant 'D', the schedule 'S'). The
-            // originator's own serial gate has advanced past the frame's
-            // original serial - the local CommOut consumed it when the
-            // engine sent (PlayerHighSerialNumber[Me] = serial) and the
-            // vanilla gate dup-drops serial <= counter. Rewrite to
-            // counter[Me] + 1: the gate's ==-branch executes the frame and
-            // advances the counter naturally, keeping the per-origin
-            // stream contiguous. Game thread: no race with the engine's
-            // own counter writes (CommOut and this drain share it).
-            if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0) &&
-                origin == (uint8_t)InterlockedCompareExchange(&g_sr_slot, 0, 0) &&
-                len >= 12) {
-                uint32_t ns = h->PlayerHighSerialNumber[h->Me] + 1;
-                memcpy(&frame[1 + 8], &ns, 4);
-                serial = ns;
-                SRVLOG("inject self-origin serial rewritten -> %u", ns);
-            }
-            SRVLOG("inject origin=%u len=%u t=%c(0x%02X) serial=%u", origin, len,
-                   sr_tchar(type0), (unsigned)type0, (unsigned)serial);
             if (len < 1 || len > SR_HARD_MAX) {
                 DWORD now = timeGetTime();
                 if (g_sr_lastDropLog && now - g_sr_lastDropLog < 60000) break;
@@ -880,6 +925,45 @@ static void sr_pump_pre(TCommunications_Handler* h)
                 log("serverrelay: dropped inbound frame origin=%u (member departed)", dcoFrom);
                 break;
             }
+            // S4+S5: EVERY injected frame is serial-rewritten to
+            // counter[origin]+1 in stream mode. The server authors the relayed
+            // serial space (its per-origin restamp cannot know the receiver's
+            // engine-initialized expected serial - the per-slot launch bases,
+            // plus whatever DP-direct aux frames advanced it), so its serials
+            // fail the receiver's per-origin gate as dups (observed 2026-12-23:
+            // peer '>' restamped from 1 against expected 2001 - every peer
+            // command and 'M' discarded, worlds diverged, no OOS because each
+            // validator ring only ever saw local checksums). The engine's own
+            // per-origin counter IS the ground truth: it starts at the launch
+            // base, advances on aux frames and on every executed injection.
+            // The per-member downlink stream is ordered and hole-free (S2
+            // lanes; re-stream copies are deduped by dl seq before inject),
+            // so per-origin injections stay contiguous and the gate's
+            // ==-branch executes each. Self-origin is the same mechanism -
+            // counter[Me] additionally advances in CommOut when the engine
+            // itself sends. Game thread: no race with the engine's own
+            // counter writes.
+            if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0) &&
+                len >= 12 && origin_slot) {
+                /* self-origin injections take the next serial from the client's
+                 * own per-origin gate counter. NOTE: CommOut rewinds this
+                 * counter to GTDSerialNo on every engine send (004395CE:
+                 * PlayerHighSerialNumber[Me] = GTDSerialNo), so serials are
+                 * reused across sends; the receive-side gate tolerates it
+                 * (seq == counter executes regardless of history), but the
+                 * peers' gates dup-drop reused content serials - the clean
+                 * fix is intercepting CommOut at ENTRY for stream types so
+                 * the engine stops stamping/rewinding entirely. The GTD
+                 * write experiment (advancing 0x1DA0 in lockstep) was
+                 * reverted: GTDSerialNo has seven engine write sites with
+                 * unmapped semantics and fought the shim. */
+                uint32_t ns = h->PlayerHighSerialNumber[origin_slot] + 1;
+                memcpy(&frame[1 + 8], &ns, 4);
+                serial = ns;
+                SRVLOG("inject serial rewritten -> %u (origin %u)", ns, origin);
+            }
+            SRVLOG("inject origin=%u len=%u t=%c(0x%02X) serial=%u", origin, len,
+                   sr_tchar(type0), (unsigned)type0, (unsigned)serial);
             // acted-vs-deferred classification: the engine executes the first
             // copy of a serial (the ==-branch advances the per-origin
             // next-expected counter) and discards later copies, so the
@@ -971,15 +1055,46 @@ static void sr_pump_post(TCommunications_Handler* h)
 
     // world-progress trace: world_time freezes exactly when the lockstep
     // stalls; current_turn is the comm-layer turn. 1 Hz, in-game only.
+    // The trailing diagnostic group is the S4+S5 in-engine bring-up probe:
+    // srv = the stream flag the H-D case hook reads, cu = the catch-up flag,
+    // fills/va = the H-D slot-moves / vanilla-branch entries, A = the last
+    // grant value the hook saw, ack1..3 = the gate fields the DoCycle scan
+    // compares against current_turn (the freeze signature is readable
+    // directly: fills>0 with acks stuck = a wrong fill; fills=0 = the hook
+    // never fires; acks==A with the turn stuck = the gate is elsewhere).
     static DWORD s_lastWorld = 0;
     DWORD nowW = timeGetTime();
     if (h && h->Multiplayer && base_game && *base_game && (*base_game)->world
         && nowW - s_lastWorld >= 1000) {
         s_lastWorld = nowW;
-        SRVLOG("world: time=%u turn=%u state=%d grant=%d",
+        // raw = the engine's own offsets (DoCycle gate / H-D hook);
+        // comp = the compiled struct fields. A raw-vs-comp mismatch is
+        // struct drift; an esi != h mismatch is a second handler object.
+        const uint8_t* hb = (const uint8_t*)h;
+        uint32_t rawAck1 = *(const uint32_t*)(hb + 0x2040 + 1 * 4);
+        uint32_t rawAck2 = *(const uint32_t*)(hb + 0x2040 + 2 * 4);
+        uint32_t rawHum1 = *(const uint32_t*)(hb + 0x1FB8 + 1 * 4);
+        uint32_t rawHum2 = *(const uint32_t*)(hb + 0x1FB8 + 2 * 4);
+        uint32_t scanLo = *(const uint16_t*)(hb + 0x200A);
+        uint32_t scanHi = *(const uint16_t*)(hb + 0x2008);
+        SRVLOG("world: time=%u turn=%u state=%d grant=%d | srv=%d cu=%d "
+               "fills=%d va=%d A=%d slot=%d hum=%d rb=%d esi=%08X h=%08X "
+               "rawack=%u/%u/%u compack=%u/%u/%u rawhum=%u/%u comphum=%u/%u "
+               "scan=%u..%u",
                (*base_game)->world->world_time, h->current_turn,
                h->PlayerOptions.ProgramState,
-               (int)h->PlayerOptions.CommandTurnIncrement);
+               (int)h->PlayerOptions.CommandTurnIncrement,
+               g_sr_serverTurns, g_sr_catchUp,
+               g_sr_gdFills, g_sr_gdVanilla, g_sr_gdLastA,
+               g_sr_gdSlot, g_sr_gdHum, g_sr_gdReadback, g_sr_gdEsi,
+               (unsigned)(DWORD)h,
+               rawAck1, rawAck2, *(const uint32_t*)(hb + 0x2040 + 3 * 4),
+               (unsigned)h->LastTurnAck[1], (unsigned)h->LastTurnAck[2],
+               (unsigned)h->LastTurnAck[3],
+               rawHum1, rawHum2,
+               (unsigned)h->PlayerOptions.Humanity[1],
+               (unsigned)h->PlayerOptions.Humanity[2],
+               scanLo, scanHi);
     }
 }
 
@@ -1003,7 +1118,7 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
         { sr_note_oversize(type, len); why = "oversize"; }
     else if (!session_active())
         why = "session-inactive";
-    else if (type != '>' && type != 'D' && type != 'M')
+    else if (type != '>' && type != 'D' && type != 'M' && type != 'S')
         why = "aux-type";
     else if (!sr_room_complete())
         why = "room-incomplete";
@@ -1160,34 +1275,14 @@ static void sr_release_inject(uint32_t grant_turn, uint32_t bf, uint32_t gran)
     g_sr_grantFrontier = grant_turn;   // the catch-up flag's input (game
                                        // thread reads it in sr_pump_pre)
 
-    if (bf && gran && (bf != g_sr_appliedBF || gran != g_sr_appliedG)) {
-        std::string s;
-        s.resize(12 + 6, 0);
-        s[0] = 'S';
-        // ExecTurn = grant_turn + SR_SCHED_MARGIN: the turn-indexed applier
-        // applies the change at the same reload on every client. The margin
-        // (mirrored by the server's change cooldown + delivery-debt deferral,
-        // efserver SR_SCHED_MARGIN) keeps the 'S' arrival well ahead of its
-        // ExecTurn under loss - the engine's single-pending
-        // SetFutureSpeedChange guard would otherwise drop a bunched change
-        // non-deterministically per client (schedule divergence -> OOS).
-        uint32_t exec = grant_turn + 4;
-        memcpy(&s[4], &exec, 4);              // header ExecuteOnTurn (trace fidelity)
-        uint16_t b16 = (uint16_t)bf, g16 = (uint16_t)gran, e16 = (uint16_t)exec;
-        memcpy(&s[12], &b16, 2);              // payload: {BuffCount, BuffGran,
-        memcpy(&s[14], &g16, 2);              //           ExecTurn} u16 x3
-        memcpy(&s[16], &e16, 2);
-        std::string entry;
-        entry.push_back((char)slot);
-        entry.append(s);
-        EnterCriticalSection(&g_sr_inLock);
-        if (g_sr_inQ.size() < 1024) g_sr_inQ.push_back(entry);
-        else log("serverrelay: in queue full, 'S' dropped");
-        LeaveCriticalSection(&g_sr_inLock);
-        g_sr_appliedBF = bf;
-        g_sr_appliedG = gran;
-        log("serverrelay: stream schedule %u x %u ms applies at turn %u", bf, gran, exec);
-    }
+    // S4+S5 Form C (docs §9): the schedule 'S' is emitted NATIVELY by the
+    // host's engine. The pump stores the changed {BF, G} from this release
+    // as a pending request (g_sr_schedReq*), and the emission-arm handler
+    // inside AnalyzeGameSpeed emits it through the real SendSpeedChange,
+    // whose CommOut performs the native serial stamping (GTDSerialNo++ and
+    // PlayerHighSerialNumber[Me]) - the engine's own serial bookkeeping.
+    // The synthesis here is retired; this function produces only the grant
+    // 'D' fill below.
 
     std::string d;
     d.resize(12 + 12, 0);
@@ -1733,6 +1828,15 @@ static unsigned WINAPI sr_thread_proc(void*)
                 memcpy(&rel.turn, payload, 4);
                 memcpy(&rel.bf, payload + 4, 4);
                 memcpy(&rel.gran, payload + 8, 4);
+                if (rel.bf != g_sr_schedReqBF || rel.gran != g_sr_schedReqG) {
+                    /* the schedule change request: stored for the emission
+                     * arm (the game thread). Unchanged releases set nothing
+                     * - no redundant 'S' re-emission. */
+                    g_sr_schedReqBF = rel.bf;
+                    g_sr_schedReqG = rel.gran;
+                    InterlockedExchange(&g_sr_schedReqPending, 1);
+                    SRVLOG("pump: schedule request stored (BF %u x G %u)", rel.bf, rel.gran);
+                }
                 if (rel.seq && rel.seq <= g_sr_relHi) {
                     SRVLOG("pump: RELEASE seq %u duplicate (hi %u) - not injected",
                            rel.seq, g_sr_relHi);
@@ -2006,28 +2110,37 @@ __declspec(naked) void sr_grant_hook() // 0x00435781
     {
         cmp     dword ptr [g_sr_serverTurns], 0
         je      sr_gd_vanilla
+        inc     dword ptr [g_sr_gdStream]
+        mov     g_sr_gdEsi, esi             // diagnostic: the handler the hook sees
         mov     edx, [esp + 1Ch + 18h]      // Content (the frame payload)
         mov     eax, [edx + 4]              // A = the granted turn (payload +4)
+        mov     g_sr_gdLastA, eax           // diagnostic: the A the hook saw
         xor     ecx, ecx
 sr_gd_loop:
         inc     ecx
         cmp     ecx, 8
         ja      sr_gd_done
-        movzx   edx, byte ptr [esi + ecx + 1FB8h]   // Humanity[q]
-        cmp     edx, 2
-        je      sr_gd_set
-        cmp     edx, 5
-        jne     sr_gd_loop
-sr_gd_set:
+        mov     edx, [esi + ecx * 4 + 1FB8h]        // Humanity[q] - DWORD stride
+        cmp     edx, 2                              // (PLAYERHUMANITY is an enum;
+        je      sr_gd_set                           // the gate itself indexes
+        cmp     edx, 5                              // ebp+q*4+1FB8h - .lst 432EA1;
+        jne     sr_gd_loop                          // a byte-stride read here lands
+sr_gd_set:                                          // inside the wrong dwords and
+        mov     g_sr_gdHum, edx             // diagnostic: the matched byte
         mov     edx, [esi + ecx * 4 + 2040h]        // LastTurnAck[q]
         cmp     eax, edx
         jbe     sr_gd_loop                          // monotonic: keep the max
         mov     [esi + ecx * 4 + 2040h], eax
+        inc     dword ptr [g_sr_gdFills]            // diagnostic: a slot moved
+        mov     g_sr_gdSlot, ecx                    // diagnostic: which slot
+        mov     edx, [esi + ecx * 4 + 2040h]        // diagnostic: read-back
+        mov     g_sr_gdReadback, edx
         jmp     sr_gd_loop
 sr_gd_done:
         push    SR_DCASE_EXIT                       // the case's return-1 exit
         ret
 sr_gd_vanilla:
+        inc     dword ptr [g_sr_gdVanilla]
         mov     eax, [esi + 20F8h]                  // replay the stolen 6 bytes
         push    SR_DCASE_NEXT
         ret
@@ -2170,12 +2283,12 @@ void setServerRelayHooks()
     // 127.0.0.1:4380 is served by server/udp_relay.py on the host (Win10 +
     // WSL2 NAT cannot forward loopback UDP; the relay forwards to efserver
     // inside WSL2 and auto-tracks the WSL IP).
-    const char* host = "127.0.0.1";  /* session toggle: WSL relay (armed testing) */
+    const char* host = "***REDACTED***";  /* session toggle: WSL relay (armed testing) */
     const int port = 4380;
     // S4+S5 stream-mode intent (docs §9): the runtime A/B lever. The engine
     // hooks only arm when the server's WELCOME also carries the capability
     // bit - against an old server the layer stays vanilla whatever this says.
-    g_sr_streamEnv = GetEnvironmentVariableA("EFPATCH_STREAM_TURNS", NULL, 0) ? 1 : 0;
+    g_sr_streamEnv = 1; // GetEnvironmentVariableA("EFPATCH_STREAM_TURNS", NULL, 0) ? 1 : 0;
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { log("serverrelay: WSAStartup failed"); return; }
 
@@ -2315,6 +2428,15 @@ void setServerRelayHooks()
         DWORD rel = (DWORD)((uint8_t*)&sr_grant_hook) - SR_DCASE_ENTRY - 5;
         memcpy(jmpPatch + 1, &rel, 4);
         writeData(SR_DCASE_ENTRY, jmpPatch, sizeof jmpPatch);
+        // bring-up probe: verify the steal actually landed (a silent
+        // writeData failure here leaves the vanilla 'D' case live - in
+        // stream mode that parks the gate forever with zero diagnostics)
+        uint8_t verify[6];
+        memcpy(verify, (const void*)SR_DCASE_ENTRY, sizeof verify);
+        log("serverrelay: H-D patch @ 00435781: %02X %02X %02X %02X %02X %02X "
+            "(hook @ %08X, expect E9 rel32 90)",
+            verify[0], verify[1], verify[2], verify[3], verify[4], verify[5],
+            (unsigned)(DWORD)(uint8_t*)&sr_grant_hook);
     }
 
     log("serverrelay: stream mode intent %s (EFPATCH_STREAM_TURNS; arms only on "

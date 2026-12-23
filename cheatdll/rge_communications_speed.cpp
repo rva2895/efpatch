@@ -23,13 +23,16 @@ __declspec(naked) void onBufferTimeToUse() //00447B79
         je      vanilla_bttu
         cmp     dword ptr [g_sr_catchUp], 0
         je      vanilla_bttu
-        dec     edx                                 ; TotalBufferFramesRemaining-1
-        mov     dword ptr [esi+23Ch], 1             ; LastFrameHadTime = 1
-        mov     [esi+124h], edx                     ; store the new remaining
-        mov     dword ptr [esi+22Ch], 0             ; BufferTimePassed = 0
+        sub     ecx, edx                           ; the native budget compute
+        inc     ecx                                ; (00447B79..7D, replayed)
+        imul    ecx, eax
+        mov     [esi+22Ch], ecx                    ; BufferTimePassed = budget (00447B91)
+        dec     edx                                ; the native granted path (00447BCB):
+        mov     dword ptr [esi+23Ch], 1            ;   LastFrameHadTime = 1
+        mov     [esi+124h], edx                    ;   the new remaining
         pop     esi
-        mov     eax, 1                              ; granted
-        retn    4
+        retn    4                                  ; eax = [esi+12Ch]: the frame time
+                                                   ; step - the native return contract
     vanilla_bttu:
         sub     ecx, edx
         inc     ecx
@@ -49,20 +52,62 @@ int dword_7A53B8 = 0;
 // changes ride the per-window RELEASE instead). Defined in serverrelay.cpp.
 extern volatile LONG g_sr_serverTurns;
 extern volatile LONG g_sr_catchUp;   // S4+S5: the grant-backlog flag (serverrelay.cpp)
+extern volatile LONG g_sr_catchUp;   // S4+S5: the grant-backlog flag (serverrelay.cpp)
+
+// S4+S5 Form C (docs \): the server-granted schedule change request mailbox
+// (defined in serverrelay.cpp; set by the pump on a RELEASE carrying changed
+// {BF, G}). The emission handler below consumes it on the game thread and
+// emits the native 'S' through the real SendSpeedChange with these values -
+// CommOut performs the NATIVE serial stamping (GTDSerialNo++ and
+// PlayerHighSerialNumber[Me] at 004395CE), the engine's own bookkeeping.
+extern volatile LONG g_sr_schedReqPending;
+extern volatile LONG g_sr_schedReqBF;
+extern volatile LONG g_sr_schedReqG;
+extern void* g_sr_SendSpeedChange;   // 004383B0, the native emission entry
 
 __declspec(naked) void onAnalyzeGameSpeed() //00448036
 {
     __asm
     {
-        // stream mode: jump straight to the no-change epilogue (0044819C:
-        // pop edi/esi/ebp, xor eax, pop ebx, add esp,10h, retn 0Ch). The
-        // hook sits AFTER the function prologue, so the pops are valid;
-        // the DoCycle caller pre-zeroes NewGranularity/NewBufferFrames
-        // and never reads them after the call - the neuter is inert.
+        // Form C (docs ?§9): the emission-arm handler. Stream mode: the
+        // schedule is the server's; the only emission happens when the
+        // server has granted a schedule change (the pending request carried
+        // in the release's {BF, G}). The emission calls the NATIVE
+        // SendSpeedChange (004383B0): its MeHost/Multiplayer gates run, it
+        // builds the {BF, G, ExecTurn = current_turn + inc} content and
+        // emits through CommOut with the NATIVE serial stamping
+        // (GTDSerialNo++ and PlayerHighSerialNumber[Me] at 004395CE) - the
+        // engine's own serial bookkeeping, untouched by the shim. The
+        // emitted 'S' is diverted (H1, 'S' in the divert set) to the server,
+        // which re-stamps ExecTurn with the window turn and relays to ALL
+        // members including the origin - the host applies via its own echo,
+        // like every client. No request means no emission (the server is
+        // the schedule authority). Vanilla: the trampoline replays the
+        // stolen bytes and continues the native body.
         cmp     dword ptr [g_sr_serverTurns], 0
         je      vanilla_analyze
-        push    0044819Ch
-        ret
+        cmp     dword ptr [g_sr_schedReqPending], 0
+        je      analyze_noemit
+        mov     ecx, [esi + 108h]           ; this = the comm handler (SendSpeedChange's this)
+        push    0                           ; turn = 0: the native ExecTurn auto-fill current_turn + inc
+        push    dword ptr [g_sr_schedReqG]
+        push    dword ptr [g_sr_schedReqBF]
+        call    dword ptr [g_sr_SendSpeedChange]
+        and     dword ptr [g_sr_schedReqPending], 0    ; consumed
+        mov     eax, 1                      ; changed
+        jmp     ag_ret1
+
+analyze_noemit:
+        xor     eax, eax                    ; not changed - no emission without the server request
+        jmp     ag_ret1
+
+ag_ret1:
+        pop     edi
+        pop     esi
+        pop     ebp
+        pop     ebx
+        add     esp, 10h
+        retn    0Ch
 
     vanilla_analyze:
         mov     edx, [esi + 11Ch]
