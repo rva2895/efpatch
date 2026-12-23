@@ -181,21 +181,17 @@
                                           * overflow is logged - the echo IS the
                                           * execution, so an overflow drop is a lost
                                           * command) */
-/* The schedule-change protocol (docs §9, 'S' synthesis): the shim stamps
- * ExecTurn = grant_turn + SR_SCHED_MARGIN (the turn-indexed applier applies
- * the change at the same reload everywhere), and the controller changes the
- * schedule at most once per SR_SCHED_COOLDOWN windows and ONLY while every
- * fresh member's delivery is caught up (sr_delivered == the release
- * frontier). The deferral is sound by the contiguous-ack property: when the
- * debt is zero, the member's ack covers every earlier datagram INCLUDING the
- * previous 'S', so the new 'S' always arrives (promptly, on all clients)
- * well before its ExecTurn - the engine's single-pending SetFutureSpeedChange
- * guard can never drop a change on one client and apply it on another (the
- * non-deterministic schedule divergence the mock-engine game exposed). */
-#define SR_SCHED_MARGIN         6u       /* turns between the release and ExecTurn:
-                                          * 750 ms at W=125 - the 'S' must arrive
-                                          * before its ExecTurn on every client
-                                          * (the recovery envelope is ~150-350 ms) */
+/* The schedule-change protocol (S4+S5 Form C, FINAL): the schedule rides
+ * the release - the shim writes {BF, G} for ExecTurn = grant_turn (the
+ * engine's turn-indexed reload applies it entering grant+1, identically on
+ * every client - the applied schedule is a pure function of the release
+ * stream; the native 'S' path and its 1-slot accept/drop mailbox are
+ * retired). The controller changes the schedule at most once per
+ * SR_SCHED_COOLDOWN windows and ONLY while every fresh member's announced
+ * progress has reached the previous change's ExecTurn (sr_last_exec) - the
+ * field applied it everywhere before the next one is announced, so the
+ * shim's pending write can never overwrite an unapplied schedule (the
+ * accept/drop divergence the in-engine runs exposed). */
 #define SR_SCHED_COOLDOWN       5u       /* windows between schedule changes - the native
                                           * AnalyzeGameSpeed limiter (LastAdjusted: at most
                                           * one change per 5 turn-entry calls); the
@@ -874,7 +870,8 @@ static void stream_controller(Room* r, uint64_t now)
         }
     }
 
-    /* the schedule-change gates (see SR_SCHED_MARGIN): the cooldown since
+    /* the schedule-change gates (see the schedule-change protocol block
+     * above): the cooldown since
      * the last change; NO change while any fresh member's delivery is
      * behind the release frontier (a recovery in flight - the new 'S' could
      * arrive after a client already applied the previous one and the
@@ -944,14 +941,16 @@ static void stream_controller(Room* r, uint64_t now)
     if (sched_allowed && (g != r->sr_gran || bf != r->sr_bf)) {
         logf_ts("stream room %s: schedule %ux%u -> %ux%u ms (want %u, W %u)",
                 room_id(r), r->sr_bf, r->sr_gran, bf, g, target, g_stream_w);
-        /* announce + reachability-gated pacing: the releases carry the new
-         * pair immediately (ExecTurn = window + margin), but the window
-         * cadence keeps the OLD pair until the field's announced progress
-         * reaches the ExecTurn - the grant cadence must never lead the
-         * applied schedule (the cadence-lead OOS). */
-        sr_announce_schedule(r, bf, g, r->sr_window + SR_SCHED_MARGIN);
+        /* announce: the release carries {BF, G}; the shims write it for the
+         * engine's turn-indexed reload with ExecTurn = grant_turn (first
+         * governing turn grant+1). sr_last_exec = grant+1: the next change
+         * fires only when every fresh member's announced progress reached
+         * grant+1 - the reload that APPLIED this one (the reachability
+         * gate; with the shim-side application the delivered exec and this
+         * gate's exec are the same number - the dual-exec split is gone). */
+        sr_announce_schedule(r, bf, g, r->sr_window + 1);
         r->sr_sched_win = r->sr_window;
-        r->sr_last_exec = r->sr_window + SR_SCHED_MARGIN;   /* the reachability gate */
+        r->sr_last_exec = r->sr_window + 1;   /* the reachability gate */
     }
 }
 
@@ -1000,49 +999,13 @@ static void stream_close_window(Room* r, uint64_t now)
          * set arrives during the receivers' turn W and executes the moment
          * they enter W+1 (the grant's acks ungate it) - the one-turn
          * pipeline the server's collection adds IS the latency absorber
-         * ("late -> next window"). */
-        uint32_t t;
-        if (fr[0] == 'S')
-            /* THE SCHEDULE RUNWAY (docs §9): the 'S' ExecTurn must be
-             * grant_turn + SR_SCHED_MARGIN - NOT the '>' alignment stamp
-             * win+1. SetFutureSpeedChange applies the pending change at the
-             * reload entering ExecTurn; stamped win+1 the frame lands ON
-             * the application boundary, and per-client arrival-vs-reload
-             * skew flips the application turn: the slow-machine mock game
-             * OOS'd exactly there (identical 'S' streams, engine 1 applied
-             * at turn 6, engines 2/3 at turn 7, game_time diverged, 'M'
-             * WTime mismatch). The margin puts ExecTurn beyond every
-             * client's reach at arrival, so the change applies at the SAME
-             * reload everywhere; SR_SCHED_COOLDOWN keeps the next change
-             * clear of this one's single-pending slot. */
-            t = r->sr_window + SR_SCHED_MARGIN;
-        else
-            /* THE TURN ALIGNMENT: the set collected in window W is stamped
-             * W+1 - the turn the accompanying grant A=W opens. The
-             * receivers' turn-W sim ran at the START of window W (entered
-             * on the grant A=W-1 at the close of W-1); a W-stamped set
-             * released at the close of W would land below their turn and
-             * strand forever. Stamped W+1, the set arrives during the
-             * receivers' turn W and executes the moment they enter W+1
-             * (the grant's acks ungate it) - the one-turn pipeline the
-             * server's collection adds IS the latency absorber ("late ->
-             * next window"). */
-            t = r->sr_window + 1;
+         * ("late -> next window"). The window holds '>' commands only: the
+         * schedule rides the release {BF, G} (the shims apply it for
+         * grant+1), and stream-mode 'S' frames are dropped at collection. */
+        uint32_t t = r->sr_window + 1;
         uint32_t as_collected = 0;
         memcpy(&as_collected, fr + 4, 4);     /* the sender's as-issued turn */
         memcpy(fr + 4, &t, 4);                    /* the authoritative stamp */
-        if (fr[0] == 'S') {
-            /* the SCHEDULE field: SetFutureSpeedChange consumes the
-             * CONTENT ExecTurn (frame[16..17], u16) - the header stamp at
-             * [4..7] is inert for 'S'. Leaving the content as-issued made
-             * the whole re-stamp a no-op for the applier: the engines
-             * applied at the HOST's turn + inc, and the arrival-vs-reload
-             * skew split the application turn across clients (the
-             * slow-machine mock OOS: engine 1 at turn 6, engines 2/3 at
-             * 7, game_time diverged, 'M' WTime mismatch). */
-            uint16_t t16 = (uint16_t)(t & 0xFFFFu);
-            memcpy(fr + 16, &t16, 2);
-        }
         uint32_t srl = ++r->sr_serial[r->sr_win[f].slot];
         memcpy(fr + 8, &srl, 4);                  /* the authoritative serial:
                                                      hole-free per origin (the
@@ -1456,65 +1419,19 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                 return;
             }
             if (t0 == 'S') {
-                /* S4+S5 Form C (docs §9): the HOST ENGINE's native 'S' - the
-                 * schedule change emitted through the native
-                 * SendSpeedChange/CommOut with the native serial stamping
-                 * (the host's own GTDSerialNo++ and PlayerHighSerialNumber[Me]).
-                 * Collected into the window like a '>' command - released with
-                 * the window's set, the turn-indexed ExecTurn preserved as
-                 * issued (the same treatment as every other command; the
-                 * clients' receive-side rewrite re-normalizes the serial at
-                 * inject). The window cadence adopts the relayed schedule
-                 * (the pacing tracker, not the policy - the host's native
-                 * loop owns the values). */
-                if (r->sr_win_n < SR_WIN_MAX) {
-                    r->sr_win[r->sr_win_n].slot = m->slot;
-                    r->sr_win[r->sr_win_n].len = (uint16_t)len;
-                    memcpy(r->sr_win[r->sr_win_n].frame, payload, len);
-                    if (g_verbose >= 2)
-                        logf_ts("stream room %s: collect slot %u 'S' turn %u "
-                                "{bf %u g %u exec %u} serial %u len %u "
-                                "crc %08X (win %u) - ExecTurn re-stamped "
-                                "win+1 at close",
-                                room_id(r), m->slot,
-                                len >= 8 ? (unsigned)(payload[4] |
-                                    (payload[5] << 8) | (payload[6] << 16) |
-                                    ((uint32_t)payload[7] << 24)) : 0,
-                                len >= 14 ? (unsigned)(payload[12] |
-                                    (payload[13] << 8)) : 0,
-                                len >= 16 ? (unsigned)(payload[14] |
-                                    (payload[15] << 8)) : 0,
-                                len >= 18 ? (unsigned)(payload[16] |
-                                    (payload[17] << 8)) : 0,
-                                len >= 12 ? (unsigned)(payload[8] |
-                                    (payload[9] << 8) | (payload[10] << 16) |
-                                    ((uint32_t)payload[11] << 24)) : 0,
-                                (unsigned)len, sr_frame_crc(payload, len),
-                                r->sr_window);
-                    r->sr_win_n++;
-                } else if (g_verbose >= 1)
-                    logf_ts("stream room %s: window overflow (%u cap) - schedule 'S' dropped",
-                            room_id(r), (unsigned)SR_WIN_MAX);
-                if (len >= 14) {
-                    uint16_t nbf, ng;
-                    memcpy(&nbf, payload + 12, 2);
-                    memcpy(&ng, payload + 14, 2);
-                    /* Form C adoption: the host's requested schedule. The
-                     * releases ALREADY carry it (the host requested it FROM
-                     * a release) - adopt only when it differs from the
-                     * announced pair (a mid-flight emission of an older
-                     * request), through the reachability-gated announcement.
-                     * NEVER straight into the pacing pair - adopting the
-                     * cadence at collection ran the grant frontier ~2.5x the
-                     * field's pace for the whole margin window (the in-
-                     * engine OOS: the trailing client crawled 70 turns
-                     * behind, its pending-'S' slot stayed occupied, the
-                     * next change was guard-dropped on it alone, and the
-                     * diverged schedule histories mismatched the 'M'
-                     * WTime checksums). */
-                    if (nbf && ng && (nbf != r->sr_bf || ng != r->sr_gran))
-                        sr_announce_schedule(r, nbf, ng,
-                                             r->sr_window + SR_SCHED_MARGIN);
+                /* S4+S5 Form C, FINAL: RETIRED. The schedule rides the
+                 * release {grant_turn, BF, G}; the shim writes it into the
+                 * speed object for the engine's turn-indexed reload. An 'S'
+                 * here comes only from a pre-fix peer shim - dropped (a
+                 * client-local schedule application is the divergence this
+                 * retirement removes). Vanilla rooms never reach this
+                 * branch (r->stream gate above). */
+                static uint32_t s_last = 0;
+                if (g_verbose >= 1 && now_ms() - s_last >= 1000) {
+                    s_last = now_ms();
+                    logf_ts("stream room %s: stream-mode 'S' from slot %u "
+                            "dropped (the schedule rides the release)",
+                            room_id(r), m->slot);
                 }
                 return;
             }

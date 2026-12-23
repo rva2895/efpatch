@@ -54,52 +54,30 @@ extern volatile LONG g_sr_serverTurns;
 extern volatile LONG g_sr_catchUp;   // S4+S5: the grant-backlog flag (serverrelay.cpp)
 extern volatile LONG g_sr_catchUp;   // S4+S5: the grant-backlog flag (serverrelay.cpp)
 
-// S4+S5 Form C (docs \): the server-granted schedule change request mailbox
-// (defined in serverrelay.cpp; set by the pump on a RELEASE carrying changed
-// {BF, G}). The emission handler below consumes it on the game thread and
-// emits the native 'S' through the real SendSpeedChange with these values -
-// CommOut performs the NATIVE serial stamping (GTDSerialNo++ and
-// PlayerHighSerialNumber[Me] at 004395CE), the engine's own bookkeeping.
-extern volatile LONG g_sr_schedReqPending;
-extern volatile LONG g_sr_schedReqBF;
-extern volatile LONG g_sr_schedReqG;
-extern void* g_sr_SendSpeedChange;   // 004383B0, the native emission entry
+// S4+S5 Form C, FINAL: the schedule rides the release - the shim writes it
+// into the speed object (Future{BF,G} + NextLatencyChangeTurn) and the
+// engine's own turn-indexed reload applies it. This arm emits nothing in
+// stream mode: the native 'S' path (SendSpeedChange -> CommOut -> server
+// collection -> 1-slot SetFutureSpeedChange mailbox) raced each client's
+// local application timing - one client applied what another dropped -
+// and is retired. Vanilla mode: the trampoline replays the stolen bytes
+// into the native AnalyzeGameSpeed body unchanged.
 
 __declspec(naked) void onAnalyzeGameSpeed() //00448036
 {
     __asm
     {
-        // Form C (docs ?§9): the emission-arm handler. Stream mode: the
-        // schedule is the server's; the only emission happens when the
-        // server has granted a schedule change (the pending request carried
-        // in the release's {BF, G}). The emission calls the NATIVE
-        // SendSpeedChange (004383B0): its MeHost/Multiplayer gates run, it
-        // builds the {BF, G, ExecTurn = current_turn + inc} content and
-        // emits through CommOut with the NATIVE serial stamping
-        // (GTDSerialNo++ and PlayerHighSerialNumber[Me] at 004395CE) - the
-        // engine's own serial bookkeeping, untouched by the shim. The
-        // emitted 'S' is diverted (H1, 'S' in the divert set) to the server,
-        // which re-stamps ExecTurn with the window turn and relays to ALL
-        // members including the origin - the host applies via its own echo,
-        // like every client. No request means no emission (the server is
-        // the schedule authority). Vanilla: the trampoline replays the
-        // stolen bytes and continues the native body.
+        // Form C, FINAL: the emission arm. Stream mode: NO emission - the
+        // schedule rides the release (the shim writes Future{BF,G} +
+        // NextLatencyChangeTurn into the speed object; the engine's own
+        // reload applies it). The native 'S' path is retired - it raced
+        // each client's local application timing. Vanilla: the trampoline
+        // replays the stolen bytes into the native body.
         cmp     dword ptr [g_sr_serverTurns], 0
         je      vanilla_analyze
-        cmp     dword ptr [g_sr_schedReqPending], 0
-        je      analyze_noemit
-        mov     ecx, [esi + 108h]           ; this = the comm handler (SendSpeedChange's this)
-        push    0                           ; turn = 0: the native ExecTurn auto-fill current_turn + inc
-        push    dword ptr [g_sr_schedReqG]
-        push    dword ptr [g_sr_schedReqBF]
-        call    dword ptr [g_sr_SendSpeedChange]
-        and     dword ptr [g_sr_schedReqPending], 0    ; consumed
-        mov     eax, 1                      ; changed
-        jmp     ag_ret1
-
-analyze_noemit:
-        xor     eax, eax                    ; not changed - no emission without the server request
-        jmp     ag_ret1
+        xor     eax, eax                    ; not changed - the schedule
+        jmp     ag_ret1                     ; rides the release (shim-applied);
+                                            ; the engine never originates an 'S'
 
 ag_ret1:
         pop     edi

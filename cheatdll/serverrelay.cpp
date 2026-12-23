@@ -240,22 +240,35 @@ volatile DWORD g_sr_gdEsi = 0;          // the handler pointer the hook used
 volatile LONG g_sr_catchUp = 0;
 static volatile uint32_t g_sr_grantFrontier = 0;
 
-// S4+S5 Form C (docs §9): the server-granted schedule change request. The
-// pump sets it when a RELEASE carries {BF, G} different from the last
-// delivered request; the emission-arm handler (the game thread, inside
-// AnalyzeGameSpeed) consumes it and emits the native 'S' via the REAL
-// SendSpeedChange (004383B0), whose CommOut performs the native serial
-// stamping (GTDSerialNo++ and PlayerHighSerialNumber[Me] at 004395CE): the
-// shim never touches the engine's serial bookkeeping for 'S'.
-volatile LONG g_sr_schedReqPending = 0;
-volatile LONG g_sr_schedReqBF = 0;
-volatile LONG g_sr_schedReqG = 0;
+// S4+S5 Form C, FINAL: the schedule rides the RELEASE itself - the shim
+// applies it directly, retiring the native 'S' path (emission arm, request
+// mailbox, server 'S' collection) entirely. The applied schedule becomes a
+// PURE FUNCTION of the server's release stream: no client-local accept/drop
+// race (the engine's 1-slot SetFutureSpeedChange mailbox dropped a change
+// when a trailing client's slot was still occupied - the host applied what
+// the joiner dropped, the schedule histories diverged, WTime mismatched,
+// OOS), no dual-exec split (the native 'S' re-anchored ExecTurn to the
+// COLLECTION window - up to the frontier lead away from the controller's
+// window - while the server's reachability gate measured the controller's
+// exec; the gate's premise broke and the cadence led the field again).
+// Mechanics: the pump enqueues {BF, G, exec = grant_turn} per release;
+// sr_pump_pre (the game thread) drains it IN ORDER, writing the speed
+// object's FutureBufferFrames / FutureBufferGranularity /
+// NextLatencyChangeTurn - the engine's own verified turn-indexed applier
+// (ReloadBufferFrames: current_turn >= ExecTurn applies at the reload)
+// does the application. Past-due is structurally impossible: the client's
+// turn cannot exceed grant A before consuming grant A's release, which
+// carries the schedule for A+1. The server's reachability gate (announce
+// change N+1 only when min_announced >= exec_N) guarantees the slot is
+// empty before the next write - no overwrite of an unapplied pending.
+static volatile LONG g_sr_schedQLock = 0;   // 0 free / 1 held - the pump is
+                                            // the only producer, the game
+                                            // thread the only consumer
+struct SrSchedWrite { uint32_t bf, gran, exec; };
+static std::deque<SrSchedWrite> g_sr_schedQ;
+static uint32_t g_sr_schedLastBF = 0;   // the last schedule written (release-
+static uint32_t g_sr_schedLastG = 0;    // order state; restating releases skip)
 
-// Form C: the native SendSpeedChange entry (004383B0, .lst) - the emission
-// handler calls it with the server-granted {BF, G}; its CommOut performs the
-// NATIVE serial stamping (GTDSerialNo++ and PlayerHighSerialNumber[Me] at
-// 004395CE), the engine's own bookkeeping.
-void* g_sr_SendSpeedChange = (void*)0x004383B0;
 static RGE_Communications_Speed* g_sr_speedObj = nullptr; // H3: the pacing object
                                                           // (cached at SetActualLatency;
                                                           // the turn budget lives here)
@@ -618,6 +631,8 @@ static bool sr_try_divert(const void* buf, uint32_t len)
         memcpy(pl + 4, &tb_inc, 4);
         memcpy(pl + 8, &tb_bf, 4);
         memcpy(pl + 12, &tb_g, 4);
+        g_sr_schedLastBF = tb_bf;         // the TURNBASE schedule is the
+        g_sr_schedLastG = tb_g;           // baseline: restating releases skip
         uint8_t tbd[SR_HEADER_LEN + sizeof pl];
         uint32_t tn = sr_build(tbd, sizeof tbd, token, SR_T_TURNBASE, 0, 0, pl, sizeof pl);
         if (tn) g_sr_outQ.push_back(std::string((const char*)tbd, tn));
@@ -699,6 +714,21 @@ static void sr_note_oversize(uint8_t type, uint32_t len)
     log("serverrelay: oversized t=%c(0x%02X) len=%u -> DP passthrough",
         sr_tchar(type), (unsigned)type, len);
     sr_chat_or(&g_sr_chatPending, SR_CHAT_OVERSIZE);   // emitted by sr_pump_pre
+}
+
+// A stream-mode outgoing 'S': retired - the schedule rides the release.
+// The engine cannot originate one (the emission arm is neutered and the
+// shim never calls SetFutureSpeedChange), so this is a stale-path canary;
+// dropped silently for the mesh (an 'S' on DP would apply a client-local
+// schedule on the peers - the divergence this retirement removes).
+static void sr_note_sdrop(uint8_t type, uint32_t len)
+{
+    DWORD now = timeGetTime();
+    static DWORD g_sr_lastSDropLog = 0;
+    if (g_sr_lastSDropLog && now - g_sr_lastSDropLog < 60000) return;
+    g_sr_lastSDropLog = now;
+    log("serverrelay: stream-mode 'S' dropped (t=%c len=%u - the schedule "
+        "rides the release)", sr_tchar(type), len);
 }
 
 // ---------------------------------------------------------------------------
@@ -898,6 +928,42 @@ static void sr_pump_pre(TCommunications_Handler* h)
         chat("serverrelay: reconnected to server");
     if (pending & SR_CHAT_OVERSIZE)
         chat("serverrelay: oversized command sent via direct play");
+
+    // S4+S5 Form C FINAL: the schedule-write drain (the game thread - no
+    // torn triple against the engine's reload). Each release enqueued
+    // {BF, G, exec = grant_turn}; write the speed object's Future{BF,G} +
+    // NextLatencyChangeTurn in release order. The engine's
+    // ReloadBufferFrames applies Future->Current at the reload where
+    // current_turn >= exec - first governing turn exec+1. Idempotent and
+    // release-ordered: the applied schedule is a pure function of the
+    // server's release stream.
+    {
+        RGE_Communications_Speed* sp = g_sr_speedObj;
+        TCommunications_Handler* hc = *comm;
+        bool valid = (sp && hc && sp->Comm == hc);
+        for (;;) {
+            SrSchedWrite sw;
+            bool got = false;
+            while (InterlockedCompareExchange(&g_sr_schedQLock, 1, 0) != 0)
+                Sleep(0);
+            if (!g_sr_schedQ.empty()) {
+                sw = g_sr_schedQ.front();
+                g_sr_schedQ.pop_front();
+                got = true;
+            }
+            InterlockedExchange(&g_sr_schedQLock, 0);
+            if (!got) break;
+            if (!valid) {
+                SRVLOG("schedule write dropped (no pacing object)");
+                continue;
+            }
+            sp->FutureBufferFrames = sw.bf;
+            sp->FutureBufferGranularity = sw.gran;
+            sp->NextLatencyChangeTurn = sw.exec;
+            SRVLOG("schedule write applied (BF %u x G %u exec %u)",
+                   sw.bf, sw.gran, sw.exec);
+        }
+    }
 
     if (!h) return;
     if (!session_active()) return;
@@ -1188,6 +1254,7 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
     uint8_t type = (buf && len >= 1) ? ((const uint8_t*)buf)[0] : 0;
     const char* via = "DP";
     const char* why = "";
+    bool drop = false;
 
     if (!buf || len < 1)
         why = "degenerate";
@@ -1197,6 +1264,8 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
         why = "session-inactive";
     else if (type != '>' && type != 'D' && type != 'M' && type != 'S')
         why = "aux-type";
+    else if (type == 'S' && InterlockedCompareExchange(&g_sr_serverTurns, 0, 0))
+        { sr_note_sdrop(type, len); why = "stream-S-dropped"; drop = true; }
     else if (!sr_room_complete())
         why = "room-incomplete";
     else if (!sr_try_divert(buf, len))
@@ -1208,7 +1277,9 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
            sr_tchar(type), (unsigned)type, (unsigned)len, (unsigned)to, via,
            why[0] ? why : "");
 
-    if (via[0] == 'S') return S_OK;                    // diverted to the server
+    if (via[0] == 'S' || drop) return S_OK;            // diverted - or a stream-
+                                                       // mode 'S': retired, the
+                                                       // schedule rides the release
 
     void* dp = SR_DPINTERFACE;
     if (!dp) return E_FAIL;
@@ -1352,14 +1423,43 @@ static void sr_release_inject(uint32_t grant_turn, uint32_t bf, uint32_t gran)
     g_sr_grantFrontier = grant_turn;   // the catch-up flag's input (game
                                        // thread reads it in sr_pump_pre)
 
-    // S4+S5 Form C (docs §9): the schedule 'S' is emitted NATIVELY by the
-    // host's engine. The pump stores the changed {BF, G} from this release
-    // as a pending request (g_sr_schedReq*), and the emission-arm handler
-    // inside AnalyzeGameSpeed emits it through the real SendSpeedChange,
-    // whose CommOut performs the native serial stamping (GTDSerialNo++ and
-    // PlayerHighSerialNumber[Me]) - the engine's own serial bookkeeping.
-    // The synthesis here is retired; this function produces only the grant
-    // 'D' fill below.
+    /* the schedule rides the release: enqueue the write {BF, G,
+     * exec = grant_turn} - sr_pump_pre (the game thread) drains it in
+     * order into the speed object's Future{BF,G} + NextLatencyChangeTurn,
+     * and the engine's turn-indexed reload applies it entering grant+1.
+     * Releases RESTATING the last-enqueued schedule are skipped: their
+     * exec would push the pending application turn forward on a trailing
+     * client (its turn lags the frontier) while a caught-up client
+     * applied at the original exec - the divergence the native-'S' path
+     * died of. The skip is release-order state - identical on every
+     * member. The server's reachability gate (announce change N+1 only
+     * when min_announced >= exec_N) keeps the slot empty for a genuine
+     * change - no overwrite of an unapplied pending. */
+    if (bf == g_sr_schedLastBF && gran == g_sr_schedLastG) {
+        SRVLOG("pump: release restates the pending schedule "
+               "(BF %u x G %u) - no write", bf, gran);
+    } else {
+        g_sr_schedLastBF = bf;
+        g_sr_schedLastG = gran;
+        SrSchedWrite sw;
+        sw.bf = bf;
+        sw.gran = gran;
+        sw.exec = grant_turn;
+        while (InterlockedCompareExchange(&g_sr_schedQLock, 1, 0) != 0)
+            Sleep(0);                         // producer: brief spin
+        if (g_sr_schedQ.size() < 64)
+            g_sr_schedQ.push_back(sw);
+        else
+            log("serverrelay: schedule queue full (BF %u x G %u dropped)",
+                bf, gran);
+        InterlockedExchange(&g_sr_schedQLock, 0);
+        SRVLOG("pump: schedule write queued (BF %u x G %u exec %u)",
+               bf, gran, grant_turn);
+    }
+
+    // S4+S5 Form C, FINAL: the schedule was enqueued above (the shim
+    // applies it via the speed object). This function produces only the
+    // grant 'D' fill below - no native 'S', no synthesis.
 
     std::string d;
     d.resize(12 + 12, 0);
@@ -1905,34 +2005,6 @@ static unsigned WINAPI sr_thread_proc(void*)
                 memcpy(&rel.turn, payload, 4);
                 memcpy(&rel.bf, payload + 4, 4);
                 memcpy(&rel.gran, payload + 8, 4);
-                if (rel.bf != g_sr_schedReqBF || rel.gran != g_sr_schedReqG) {
-                    /* The schedule change request: stored for the emission
-                     * arm (the game thread). A release RESTATING the
-                     * already-APPLIED schedule stores nothing - emitting it
-                     * would burn the engine's single-pending SetFutureSpeedChange
-                     * slot on a no-op for margin turns and swallow the next
-                     * real change behind it (the slow-machine mock lost its
-                     * first ladder step exactly so). The applied truth is the
-                     * cached pacing object (H3; validated by its Comm
-                     * back-pointer). Unchanged-vs-tracker releases also set
-                     * nothing - no redundant 'S' re-emission. */
-                    RGE_Communications_Speed* sp = g_sr_speedObj;
-                    TCommunications_Handler* hc = *comm;
-                    if (sp && hc && sp->Comm == hc
-                        && rel.bf == sp->CurrentBufferFrames
-                        && rel.gran == sp->CurrentBufferGranularity) {
-                        g_sr_schedReqBF = rel.bf;
-                        g_sr_schedReqG = rel.gran;
-                        SRVLOG("pump: release restates the applied schedule "
-                               "(BF %u x G %u) - no request", rel.bf, rel.gran);
-                    } else {
-                        g_sr_schedReqBF = rel.bf;
-                        g_sr_schedReqG = rel.gran;
-                        InterlockedExchange(&g_sr_schedReqPending, 1);
-                        SRVLOG("pump: schedule request stored (BF %u x G %u)",
-                               rel.bf, rel.gran);
-                    }
-                }
                 if (rel.seq && rel.seq <= g_sr_relHi) {
                     SRVLOG("pump: RELEASE seq %u duplicate (hi %u) - not injected",
                            rel.seq, g_sr_relHi);
