@@ -80,6 +80,15 @@ Usage:
   python run_tests.py                     # deploy + all suites
   python run_tests.py --suite updrop      # one suite
   python run_tests.py --no-deploy         # skip upload/make (binaries current)
+  python run_tests.py --suite mockgame --remote --no-deploy
+                                          # run the direct-connect suites
+                                          # (harness clients) against the
+                                          # DEPLOYED REMOTE efserver instead
+                                          # of the local WSL relay; the
+                                          # local-relay suites (drop/delay
+                                          # levers, churn, relocate) refuse
+                                          # under --remote - they spin a
+                                          # private LOCAL relay by design
 
 The in-engine (shim) behaviour is verified manually: launch two game
 instances and check the client logs for the world/turn trace, the countdown
@@ -97,6 +106,8 @@ sys.path.insert(0, r"C:\Users\Vasya\source\repos\efpatch\server")
 import test_harness as th
 
 HOST, USER, PW = "localhost", "root", "***REDACTED***"
+REMOTE_HOST, REMOTE_USER, REMOTE_PW = ("***REDACTED***", "root",
+                                       "***REDACTED***")
 LOCAL = r"C:\Users\Vasya\source\repos\efpatch\server"
 DIR = "/root/efserver-src/server"
 UPLOAD = ("efserver.c", "protocol.h", "test_client.py")
@@ -233,6 +244,7 @@ def run_relocate_suite(ssh):
 def main():
     suite = "all"
     deploy_on = True
+    remote = False
     args = sys.argv[1:]
     while args:
         a = args.pop(0)
@@ -240,10 +252,34 @@ def main():
             suite = args.pop(0)
         elif a == "--no-deploy":
             deploy_on = False
+        elif a == "--remote":
+            remote = True
+
+    if remote:
+        # --remote: ssh/deploy/reset target the deployed remote box and the
+        # harness clients connect to it directly. The suites that need a
+        # private LOCAL relay (drop/delay levers) or run inside the WSL box
+        # (churn/relocate) cannot run here.
+        ssh_target = (REMOTE_HOST, REMOTE_USER, REMOTE_PW)
+        remote_only = ("churn", "relocate", "loss90", "turnstamp30",
+                       "mockgame30", "mockgame-principle", "updrop",
+                       "updrop50", "upblackout", "dndrop", "dnblackout",
+                       "highrtt", "jitter")
+        if suite in remote_only or suite == "all":
+            print("--remote: suite %r needs a local relay/WSL box - refusing "
+                  "(direct suites: basic rooms full8 ingame grant turnstamp "
+                  "mockgame mockgame-slow mockgame-vanilla)" % suite)
+            sys.exit(2)
+    else:
+        ssh_target = (HOST, USER, PW)
+    # the direct-connect suites' endpoint: the local WSL relay, or the
+    # deployed remote under --remote (its systemd unit listens on 4380)
+    EP = (ssh_target[0] if remote else "127.0.0.1", 4380)
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(HOST, username=USER, password=PW, timeout=15)
+    ssh.connect(ssh_target[0], username=ssh_target[1],
+                password=ssh_target[2], timeout=15)
 
     if deploy_on:
         if not deploy(ssh):
@@ -265,11 +301,11 @@ def main():
     if suite in ("all", "full8"):
         reset_server(ssh)
         print("== suite: full8 (host, through the relay) ==")
-        run_harness_suite(lambda: th.suite_full8("127.0.0.1", 4380))
+        run_harness_suite(lambda: th.suite_full8(EP[0], EP[1]))
     if suite in ("all", "ingame"):
         reset_server(ssh)
         print("== suite: ingame (host, through the relay) ==")
-        run_harness_suite(lambda: th.suite_ingame("127.0.0.1", 4380))
+        run_harness_suite(lambda: th.suite_ingame(EP[0], EP[1]))
     if suite in ("all", "loss90"):
         reset_server(ssh)
         # S3.2 extreme: 90% loss both directions - effective RTT inflates to
@@ -283,7 +319,7 @@ def main():
         reset_server(ssh)
         # S3.2: the loss-aware grant window - floor on healthy reports,
         # widen on lossy reports, walk back to the floor on heal
-        run_harness_suite(lambda: th.suite_grant("127.0.0.1", 4380))
+        run_harness_suite(lambda: th.suite_grant(EP[0], EP[1]))
     if suite in ("all", "grantsweep"):
         reset_server(ssh)
         # S3.2 grant sweep: RTT/jitter/loss matrix - bands, anti-flap
@@ -354,7 +390,7 @@ def main():
     if suite in ("all", "turnstamp"):
         reset_server(ssh)
         print("== suite: turnstamp (host, through the relay) ==")
-        run_harness_suite(lambda: th.suite_turnstamp("127.0.0.1", 4380))
+        run_harness_suite(lambda: th.suite_turnstamp(EP[0], EP[1]))
     if suite in ("all", "turnstamp30"):
         reset_server(ssh)
         # S4+S5 acceptance (docs §9): the 30% ordinal-1 lever - the field
@@ -373,9 +409,9 @@ def main():
         reset_server(ssh)
         print("== suite: mockgame (host, through the relay) ==")
         # the WSL NAT test path congests at ~60 dg/s - the W=125 cadence runs
-        # near it, so the smoothness bound here is environment-tolerant; the
-        # clean-path smoothness acceptance runs against the deployed remote
-        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+        # near it, so the smoothness bound here is environment-tolerant;
+        # --remote removes that ceiling (the clean-path acceptance endpoint)
+        run_harness_suite(lambda: th.suite_mockgame(EP[0], EP[1],
                                                     smoothness_bound=0.6))
     if suite in ("all", "mockgame-slow"):
         reset_server(ssh)
@@ -383,7 +419,7 @@ def main():
         # its need; the granularity ladder must accommodate it identically on
         # every engine, restore its world advance to real time, and never
         # oscillate
-        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+        run_harness_suite(lambda: th.suite_mockgame(EP[0], EP[1],
                                                     seconds=16, key=0x4E000,
                                                     settle=3.0, slow_members=(0,),
                                                     smoothness_bound=0.6))
@@ -416,7 +452,7 @@ def main():
         reset_server(ssh)
         # the A/B baseline: the same game over the plain stage-3 relay
         # (announce/ack mesh, local '>' execution, origin-excluded fan-out)
-        run_harness_suite(lambda: th.suite_mockgame("127.0.0.1", 4380,
+        run_harness_suite(lambda: th.suite_mockgame(EP[0], EP[1],
                                                     mode="vanilla", key=0x4C000))
     if suite in ("all", "churn"):
         print("== suite: churn (inside the box, two peer servers) ==")

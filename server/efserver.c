@@ -826,15 +826,28 @@ static void stream_controller(Room* r, uint64_t now)
      * applies the last 'S' trail+margin turns after its release, and an
      * un-gated ladder would drop steps on the lagging clients and DIVERGE
      * their schedules - the slow-machine OOS the mock game caught) */
+    /* the schedule-change evidence gate: EVERY seated member's telemetry
+     * must be fresh. The schedule is SHARED - changing it while a member's
+     * report is missing (a hitch, a recovery burst, a scheduler stall -
+     * NOT a death; the drop machinery removes real deaths and unblocks
+     * the gate) flips it on partial evidence: the fresh-but-fast members'
+     * reports sit below the G_MIN floor and the target falls to it. The
+     * mockgame-slow suite caught exactly that: across the harness settle
+     * gap the slow machine's announce aged out for one evaluation, the
+     * target fell 52 -> 17 (the floor) and the schedule flipped
+     * 3x50 -> 4x30 -> 3x50 within two seconds - two extra 'S' emissions
+     * racing the clients' single-pending guard. */
+    int all_fresh = 1;
     uint32_t min_ann = (uint32_t)-1;
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
         Member* m = &r->members[i];
         if (!m->used) continue;
-        if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;
+        if (now - m->last_telem > SR_STREAM_FRESH_MS) { all_fresh = 0; break; }
         if (m->sr_announced < min_ann) min_ann = m->sr_announced;
     }
     int sched_allowed = ((uint32_t)(r->sr_window - r->sr_sched_win) >= SR_SCHED_COOLDOWN)
                         && debt_max == 0
+                        && all_fresh
                         && min_ann != (uint32_t)-1
                         && min_ann >= r->sr_last_exec;
 
@@ -851,7 +864,12 @@ static void stream_controller(Room* r, uint64_t now)
      * the native serial stamping - the engine's own bookkeeping, untouched
      * by the shim). The per-client latency machinery (probes, EWMAs) is
      * untouched and keeps its other roles. */
-    uint32_t g = 10u * ((target + 5u) / 10u);                /* ceil10 - the native rounding shape */
+    uint32_t g = 10u * ((target + 9u) / 10u);                /* ceil10 - the native rounding shape:
+                                                                * the grant must COVER the request
+                                                                * (round-half-up landed BELOW it:
+                                                                * need 52 -> G 50, the machine at 90%
+                                                                * utilization, the ladder pinned
+                                                                * under its own report) */
     if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
     if (g < 30u) g = 30u;                                    /* the native granularity floor (004481xx) */
 
@@ -877,6 +895,23 @@ static void stream_controller(Room* r, uint64_t now)
 
 static int dl_restream(Member* m, uint32_t from, uint32_t to);   /* fwd: the dup-RELEASE twin */
 
+/* Frame-identity CRC for the OOS diff (server/oos_diff.py): FNV-1a 32 over
+ * the GTD frame EXCLUDING the serial field [8..11] - the bytes this server
+ * restamps - so a released frame's crc matches every client's inject/rx crc
+ * byte for byte. Logged on every released lockstep frame (verbose 2). */
+static uint32_t sr_frame_crc(const uint8_t* p, uint32_t len)
+{
+    uint32_t h = 2166136261u;
+    uint32_t skip_lo = 8, skip_hi = 12;
+    if (len < 12) { skip_lo = len; skip_hi = len; }
+    for (uint32_t i = 0; i < len; ++i) {
+        if (i >= skip_lo && i < skip_hi) continue;
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
 /* S4+S5 window close (docs §9): release the collected set stamped with the
  * window turn - fanned out to ALL members including each command's
  * originator (the echo is the originator's only execution; its local InQ
@@ -900,14 +935,62 @@ static void stream_close_window(Room* r, uint64_t now)
          * they enter W+1 (the grant's acks ungate it) - the one-turn
          * pipeline the server's collection adds IS the latency absorber
          * ("late -> next window"). */
-        uint32_t t = r->sr_window + 1;
+        uint32_t t;
+        if (fr[0] == 'S')
+            /* THE SCHEDULE RUNWAY (docs §9): the 'S' ExecTurn must be
+             * grant_turn + SR_SCHED_MARGIN - NOT the '>' alignment stamp
+             * win+1. SetFutureSpeedChange applies the pending change at the
+             * reload entering ExecTurn; stamped win+1 the frame lands ON
+             * the application boundary, and per-client arrival-vs-reload
+             * skew flips the application turn: the slow-machine mock game
+             * OOS'd exactly there (identical 'S' streams, engine 1 applied
+             * at turn 6, engines 2/3 at turn 7, game_time diverged, 'M'
+             * WTime mismatch). The margin puts ExecTurn beyond every
+             * client's reach at arrival, so the change applies at the SAME
+             * reload everywhere; SR_SCHED_COOLDOWN keeps the next change
+             * clear of this one's single-pending slot. */
+            t = r->sr_window + SR_SCHED_MARGIN;
+        else
+            /* THE TURN ALIGNMENT: the set collected in window W is stamped
+             * W+1 - the turn the accompanying grant A=W opens. The
+             * receivers' turn-W sim ran at the START of window W (entered
+             * on the grant A=W-1 at the close of W-1); a W-stamped set
+             * released at the close of W would land below their turn and
+             * strand forever. Stamped W+1, the set arrives during the
+             * receivers' turn W and executes the moment they enter W+1
+             * (the grant's acks ungate it) - the one-turn pipeline the
+             * server's collection adds IS the latency absorber ("late ->
+             * next window"). */
+            t = r->sr_window + 1;
+        uint32_t as_collected = 0;
+        memcpy(&as_collected, fr + 4, 4);     /* the sender's as-issued turn */
         memcpy(fr + 4, &t, 4);                    /* the authoritative stamp */
+        if (fr[0] == 'S') {
+            /* the SCHEDULE field: SetFutureSpeedChange consumes the
+             * CONTENT ExecTurn (frame[16..17], u16) - the header stamp at
+             * [4..7] is inert for 'S'. Leaving the content as-issued made
+             * the whole re-stamp a no-op for the applier: the engines
+             * applied at the HOST's turn + inc, and the arrival-vs-reload
+             * skew split the application turn across clients (the
+             * slow-machine mock OOS: engine 1 at turn 6, engines 2/3 at
+             * 7, game_time diverged, 'M' WTime mismatch). */
+            uint16_t t16 = (uint16_t)(t & 0xFFFFu);
+            memcpy(fr + 16, &t16, 2);
+        }
         uint32_t srl = ++r->sr_serial[r->sr_win[f].slot];
         memcpy(fr + 8, &srl, 4);                  /* the authoritative serial:
                                                      hole-free per origin (the
                                                      senders' own space has 'D'
                                                      gaps the receivers never
                                                      see) */
+        if (g_verbose >= 2)
+            logf_ts("stream room %s: release slot %u t %c(0x%02X) turn %u->%u "
+                    "serial %u len %u crc %08X",
+                    room_id(r), r->sr_win[f].slot,
+                    (fr[0] >= 32 && fr[0] < 127) ? (char)fr[0] : '?',
+                    (unsigned)fr[0], as_collected, t, srl,
+                    (unsigned)r->sr_win[f].len,
+                    sr_frame_crc(fr, r->sr_win[f].len));
         for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
             Member* m = &r->members[i];
             if (!m->used) continue;
@@ -1285,6 +1368,18 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     r->sr_win[r->sr_win_n].slot = m->slot;
                     r->sr_win[r->sr_win_n].len = (uint16_t)len;
                     memcpy(r->sr_win[r->sr_win_n].frame, payload, len);
+                    if (g_verbose >= 2)
+                        logf_ts("stream room %s: collect slot %u '>' turn %u "
+                                "serial %u len %u crc %08X (win %u)",
+                                room_id(r), m->slot,
+                                len >= 8 ? (unsigned)(payload[4] |
+                                    (payload[5] << 8) | (payload[6] << 16) |
+                                    ((uint32_t)payload[7] << 24)) : 0,
+                                len >= 12 ? (unsigned)(payload[8] |
+                                    (payload[9] << 8) | (payload[10] << 16) |
+                                    ((uint32_t)payload[11] << 24)) : 0,
+                                (unsigned)len, sr_frame_crc(payload, len),
+                                r->sr_window);
                     r->sr_win_n++;
                 } else if (g_verbose >= 1)
                     logf_ts("stream room %s: window overflow (%u '>' cap) - command dropped",
@@ -1307,6 +1402,26 @@ static void handle(uint8_t* d, uint32_t dlen, const struct sockaddr_in* from)
                     r->sr_win[r->sr_win_n].slot = m->slot;
                     r->sr_win[r->sr_win_n].len = (uint16_t)len;
                     memcpy(r->sr_win[r->sr_win_n].frame, payload, len);
+                    if (g_verbose >= 2)
+                        logf_ts("stream room %s: collect slot %u 'S' turn %u "
+                                "{bf %u g %u exec %u} serial %u len %u "
+                                "crc %08X (win %u) - ExecTurn re-stamped "
+                                "win+1 at close",
+                                room_id(r), m->slot,
+                                len >= 8 ? (unsigned)(payload[4] |
+                                    (payload[5] << 8) | (payload[6] << 16) |
+                                    ((uint32_t)payload[7] << 24)) : 0,
+                                len >= 14 ? (unsigned)(payload[12] |
+                                    (payload[13] << 8)) : 0,
+                                len >= 16 ? (unsigned)(payload[14] |
+                                    (payload[15] << 8)) : 0,
+                                len >= 18 ? (unsigned)(payload[16] |
+                                    (payload[17] << 8)) : 0,
+                                len >= 12 ? (unsigned)(payload[8] |
+                                    (payload[9] << 8) | (payload[10] << 16) |
+                                    ((uint32_t)payload[11] << 24)) : 0,
+                                (unsigned)len, sr_frame_crc(payload, len),
+                                r->sr_window);
                     r->sr_win_n++;
                 } else if (g_verbose >= 1)
                     logf_ts("stream room %s: window overflow (%u cap) - schedule 'S' dropped",

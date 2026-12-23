@@ -2022,6 +2022,17 @@ class MockEngine:
         self.pending_s = None                # (bf, gran, exec_turn)
         self.applied_s = (bf, gran)
         self.schedule_hist = [(1, bf, gran)]
+        # Form C (docs §9): the schedule-REQUEST mailbox (the shim's
+        # g_sr_schedReq*) + the 'S' ledgers the OOS diff diffs. The shim
+        # stores a release's changed {BF, G} here; the HOST engine's
+        # emission arm consumes it and emits the native 'S'.
+        self.sched_req_bf = None
+        self.sched_req_g = None
+        self.sched_req_pending = False
+        self.s_requests = 0                 # requests actually stored (no-op-skips excluded)
+        self.s_issued = []                   # host only: (bf, gran, exec) sent
+        self.s_seen = []                     # every 'S' delivered to this engine
+        self.s_accepted = []                 # 'S' the single-pending guard ACCEPTED
         self.gtd_serial = 0                  # GTDSerialNo
         self.send_seq = 0                    # frame[1] per-send byte counter
         self.issued = {}                     # cmd_id -> stamp the engine sent at
@@ -2062,17 +2073,28 @@ class MockEngine:
                 self.shim_release(w, bf, gran)
 
     def shim_release(self, w, bf, gran):
-        """sr_release_inject: 'S' on schedule change, then the grant 'D' -
-        both self-origin GTD frames (the serial rewrite happens in inject).
-        The 'S' ExecTurn carries the SR_SCHED_MARGIN (mirrors the shim): the
-        turn-indexed applier applies it at the same reload everywhere."""
-        if bf and gran and (bf, gran) != self.applied_s:
-            self.applied_s = (bf, gran)
-            frame = bytearray(12 + 6)
-            frame[0] = 0x53
-            frame[4:8] = struct.pack("<I", (w + 4) & 0xFFFF)
-            frame[12:18] = struct.pack("<HHH", bf, gran, (w + 4) & 0xFFFF)
-            self.inject(self.player, bytes(frame))
+        """sr_release_inject (Form C, docs §9): a release carrying a CHANGED
+        {BF, G} stores the schedule REQUEST (the emission-arm mailbox) - the
+        shim does NOT synthesize the 'S'. Only the grant 'D' is injected
+        here. The host engine's emission arm (its turn-entry
+        AnalyzeGameSpeed hook) consumes the request and emits the NATIVE 'S'
+        through SendSpeedChange (ExecTurn = current_turn + inc, the native
+        serial stamping); the server collects it into the window, re-stamps
+        its ExecTurn to win+1 and releases it to ALL members including the
+        origin - the host applies via its own echo like every client."""
+        if bf and gran and (bf, gran) != (self.sched_req_bf, self.sched_req_g):
+            # the shim mirror: a release RESTATING the already-applied
+            # schedule stores no request - a no-op 'S' would occupy the
+            # engine's single-pending slot for margin turns and swallow the
+            # next real change behind it (the shim compares the release
+            # against the cached pacing object's applied BF x G)
+            if (bf, gran) == (self.bf, self.gran):
+                self.sched_req_bf, self.sched_req_g = bf, gran
+                self.sched_req_pending = False
+            else:
+                self.sched_req_bf, self.sched_req_g = bf, gran
+                self.sched_req_pending = True
+                self.s_requests += 1
         frame = bytearray(12 + 12)
         frame[0] = 0x44
         frame[4:8] = struct.pack("<I", w)
@@ -2116,10 +2138,15 @@ class MockEngine:
             wtime, wturn, _rnd, cs1, cs2 = struct.unpack("<IIIII", frame[12:32])
             self.sync.add(origin, wtime, wturn, cs1, cs2)
         elif t0 == 0x53:
-            # 'S': SetFutureSpeedChange - ONE pending change
+            # 'S': SetFutureSpeedChange - ONE pending change (the single
+            # pending guard drops a change while one is stored unapplied).
+            # s_seen records EVERY delivered 'S' regardless of the guard -
+            # the uniformity ledger the mockgame suite diffs per engine.
             bf, gran, exec_turn = struct.unpack("<HHH", frame[12:18])
+            self.s_seen.append((bf, gran, exec_turn))
             if self.pending_s is None:
                 self.pending_s = (bf, gran, exec_turn)
+                self.s_accepted.append((bf, gran, exec_turn))
 
     def _on_oos(self, player, wturn, ours, theirs):
         self.oos.append((player, wturn, ours, theirs))
@@ -2170,6 +2197,21 @@ class MockEngine:
         if not self.gate_pass():
             return                          # the vanilla waiting state
         self.reload()
+        if self.stream and self.player == 1 and self.sched_req_pending:
+            # the emission arm (Form C, docs §9): MeHost-gated, in
+            # AnalyzeGameSpeed's turn-entry slot (after ReloadBufferFrames,
+            # before current_turn++). SendSpeedChange(Comm, BF, G, 0): the
+            # content ExecTurn auto-fills current_turn + inc; CommOut
+            # performs the NATIVE serial stamping (GTDSerialNo++,
+            # PlayerHighSerialNumber[Me]) and H1 diverts the frame to the
+            # server. No local add, no local apply - the ECHO applies it
+            # like every client (one execution per schedule change).
+            bf, gran = self.sched_req_bf, self.sched_req_g
+            self.sched_req_pending = False
+            exec_turn = (self.turn + self.inc) & 0xFFFF
+            self.s_issued.append((bf, gran, exec_turn))
+            self.comm_out(0x53, struct.pack("<HHH", bf, gran, exec_turn),
+                          stamp=exec_turn)
         self.turn += 1
         self.turn_start = now
         self.do_turn(self.turn, now, wall_ms)
@@ -2312,6 +2354,10 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
         exactly once on every client (stream: the echo is the execution;
         vanilla: the local add is);
       - the same-turn-everywhere schedule application ('S' histories equal);
+      - the Form C 'S' path: the host emits the NATIVE 'S' (emission arm),
+        the server re-stamps its ExecTurn to win+1, every engine sees an
+        identical 'S' stream, and the last due 'S' is what every engine has
+        applied (no silent schedule lag, no per-client guard-race drops);
       - no stranded commands (no stamp landed below the field's turn);
       - SMOOTHNESS: the world advance tracks real time (the game-time rate
         ~1:1; a slow machine's rate restored once the report-driven G
@@ -2447,6 +2493,52 @@ def suite_mockgame(ip, port, seconds=14, members=3, key=0x4A000, mode="stream",
     check("no stranded commands (no stamp below the field's turn)",
           not stranded, "; ".join("engine %d: %d" % (e.player, e.stranded)
                                   for e in stranded))
+
+    # the Form C 'S' path (docs §9): the host engine emits the NATIVE 'S'
+    # through the emission arm; the server collects it into the window,
+    # RE-STAMPS its ExecTurn to win+1 and releases it to all members; the
+    # single-pending guard then applies it turn-indexed. The hazards this
+    # pins down: a shim-synthesized 'S' (bypasses the native stamping), an
+    # unrestamped/as-issued ExecTurn (the re-stamp is the server authority),
+    # a per-client 'S' divergence (the single-pending race), and a silently
+    # lagging applied schedule.
+    if mode == "stream":
+        seen = [tuple(e.s_seen) for e in engines]
+        check("identical 'S' streams on every engine (server-authored)",
+              len(set(seen)) == 1,
+              "engine %d saw %s vs engine %d saw %s"
+              % (engines[0].player, seen[0][-4:],
+                 engines[-1].player, seen[-1][-4:])
+              if len(set(seen)) > 1 else "(%d 'S' frames)" % len(seen[0]))
+        rel_wins = set(r[1] for c in clients for r in c.releases)
+        SR_SCHED_MARGIN = 6                 # efserver.c's schedule runway
+        bad = [(bf, g, x) for (bf, g, x) in engines[0].s_seen
+               if (x - SR_SCHED_MARGIN) not in rel_wins]
+        check("every 'S' ExecTurn is the server's win+%d (the schedule "
+              "runway - NOT the '>' win+1 alignment stamp)" % SR_SCHED_MARGIN,
+              not bad, "offending %s (release windows %s)"
+              % (bad[:4], sorted(rel_wins)[:8]) if bad else
+              "(all %d stamped win+margin)" % len(engines[0].s_seen))
+        check("the 'S' path was exercised (>= 1 host emission)",
+              len(engines[0].s_issued) >= 1,
+              "host issued %s, release schedule changes %d"
+              % (engines[0].s_issued[-4:],
+                 len(set((r[2], r[3]) for r in clients[0].releases))))
+        tb = engines[0].applied_s           # the TURNBASE schedule (never mutated)
+        noop = [(bf, g) for (bf, g, _x) in engines[0].s_issued if (bf, g) == tb]
+        check("no no-op 'S' (the TURNBASE-restating release emits nothing)",
+              not noop, "issued %s includes the initial schedule %s"
+              % (engines[0].s_issued, tb) if noop else
+              "(issued %s)" % engines[0].s_issued)
+        lag = []
+        for e in engines:
+            due = [s for s in e.s_accepted if s[2] <= e.world.t]
+            if due and (e.bf, e.gran) != (due[-1][0], due[-1][1]):
+                lag.append("engine %d applied %s, last accepted due 'S' %s"
+                           % (e.player, (e.bf, e.gran), due[-1]))
+        check("every engine applied its last ACCEPTED due 'S' (guard-uniform, "
+              "no silent lag)",
+              not lag, "; ".join(lag[:3]))
 
     # --- smoothness / responsiveness / granularity (the machine-capability
     #     report's acceptance metrics; stream mode only - vanilla's pace is

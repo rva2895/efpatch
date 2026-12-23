@@ -133,6 +133,35 @@ static char sr_tchar(uint8_t t)
     return (t >= 0x20 && t < 0x7F) ? (char)t : '?';
 }
 
+// Frame-identity CRC for the OOS diff (server/oos_diff.py): FNV-1a 32 over
+// the GTD wire frame EXCLUDING the serial field [8..11] - the only bytes the
+// shim itself rewrites at inject (self-origin serials take counter[Me]+1),
+// so the same logical frame yields the SAME crc on every client while the
+// logged serials differ (origin-side rewrite vs server restamp). Two frames
+// with equal (t, turn, crc) are byte-identical lockstep content; a crc
+// mismatch at the same turn IS the divergence.
+static uint32_t sr_frame_crc(const uint8_t* p, uint32_t len)
+{
+    uint32_t h = 2166136261u;
+    uint32_t skip_lo = 8, skip_hi = 12;          // the GTD serial field
+    if (len < 12) { skip_lo = len; skip_hi = len; }  // non-GTD: whole frame
+    for (uint32_t i = 0; i < len; ++i) {
+        if (i >= skip_lo && i < skip_hi) continue;
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+// GTD header ExecuteOnTurn ([4..7]) - the turn the frame executes at (for
+// 'S' the header mirrors the content ExecTurn; both logged where decoded).
+static uint32_t sr_frame_turn(const uint8_t* p, uint32_t len)
+{
+    uint32_t t = 0;
+    if (len >= 8) memcpy(&t, p + 4, 4);
+    return t;
+}
+
 // engine-wedge threshold (receive pump bails on any queued message >= 0xFA0)
 static const DWORD SR_HARD_MAX = 0x0FA0;
 
@@ -641,6 +670,22 @@ static bool sr_try_divert(const void* buf, uint32_t len)
     SRVLOG("divert t=%c(0x%02X) len=%u serial=%u seq=%u slot=%u q=%u",
            sr_tchar(type0), (unsigned)type0, len, (unsigned)serial, seq,
            slot, (unsigned)g_sr_outQ.size());
+    // OOS-diff fields: the turn the engine stamped and the serial-free
+    // content identity. 'S' additionally decodes the schedule content
+    // {BF u16@12, G u16@14, ExecTurn u16@16} - the emission arm's request as
+    // issued, diffable against every client's applied schedule.
+    if (type0 == '>' || type0 == 'D' || type0 == 'M' || type0 == 'S') {
+        SRVLOG("divert t=%c turn=%u crc=%08X", sr_tchar(type0),
+               (unsigned)sr_frame_turn((const uint8_t*)buf, len),
+               (unsigned)sr_frame_crc((const uint8_t*)buf, len));
+        if (type0 == 'S' && len >= 18) {
+            uint16_t bf, g, ex;
+            memcpy(&bf, (const uint8_t*)buf + 12, 2);
+            memcpy(&g, (const uint8_t*)buf + 14, 2);
+            memcpy(&ex, (const uint8_t*)buf + 16, 2);
+            SRVLOG("divert S content bf=%u g=%u exec=%u", bf, g, ex);
+        }
+    }
     return true;
 }
 
@@ -964,6 +1009,23 @@ static void sr_pump_pre(TCommunications_Handler* h)
             }
             SRVLOG("inject origin=%u len=%u t=%c(0x%02X) serial=%u", origin, len,
                    sr_tchar(type0), (unsigned)type0, (unsigned)serial);
+            // OOS-diff fields: server-stamped turn + serial-free content id.
+            // For self-origin frames the crc is computed AFTER the rewrite's
+            // serial exclusion, so it still matches the peers' copy byte for
+            // byte. 'S' decodes the schedule content (the applied-schedule
+            // ledger entry for this client).
+            if (type0 == '>' || type0 == 'D' || type0 == 'M' || type0 == 'S') {
+                SRVLOG("inject t=%c turn=%u crc=%08X", sr_tchar(type0),
+                       (unsigned)sr_frame_turn((const uint8_t*)payload, len),
+                       (unsigned)sr_frame_crc((const uint8_t*)payload, len));
+                if (type0 == 'S' && len >= 18) {
+                    uint16_t bf, g, ex;
+                    memcpy(&bf, (const uint8_t*)payload + 12, 2);
+                    memcpy(&g, (const uint8_t*)payload + 14, 2);
+                    memcpy(&ex, (const uint8_t*)payload + 16, 2);
+                    SRVLOG("inject S content bf=%u g=%u exec=%u", bf, g, ex);
+                }
+            }
             // acted-vs-deferred classification: the engine executes the first
             // copy of a serial (the ==-branch advances the per-origin
             // next-expected counter) and discards later copies, so the
@@ -1077,10 +1139,22 @@ static void sr_pump_post(TCommunications_Handler* h)
         uint32_t rawHum2 = *(const uint32_t*)(hb + 0x1FB8 + 2 * 4);
         uint32_t scanLo = *(const uint16_t*)(hb + 0x200A);
         uint32_t scanHi = *(const uint16_t*)(hb + 0x2008);
+        // The APPLIED schedule + pending 'S' (the applied-state tracking the
+        // Form C rework retired - restored here as pure telemetry): this is
+        // the field pair the OOS diff diffs per client. A schedule mismatch
+        // at the same turn = the world-time divergence that 'M' validates
+        // against; pend != 0 = an unapplied schedule change in flight.
+        uint32_t schedBF = 0, schedG = 0, pendTurn = 0;
+        RGE_Communications_Speed* wsp = g_sr_speedObj;
+        if (wsp && (*comm) && wsp->Comm == *comm) {
+            schedBF = wsp->CurrentBufferFrames;
+            schedG = wsp->CurrentBufferGranularity;
+            pendTurn = wsp->NextLatencyChangeTurn;
+        }
         SRVLOG("world: time=%u turn=%u state=%d grant=%d | srv=%d cu=%d "
                "fills=%d va=%d A=%d slot=%d hum=%d rb=%d esi=%08X h=%08X "
                "rawack=%u/%u/%u compack=%u/%u/%u rawhum=%u/%u comphum=%u/%u "
-               "scan=%u..%u",
+               "scan=%u..%u sched=%ux%ums pend=%u gt=%u",
                (*base_game)->world->world_time, h->current_turn,
                h->PlayerOptions.ProgramState,
                (int)h->PlayerOptions.CommandTurnIncrement,
@@ -1094,7 +1168,8 @@ static void sr_pump_post(TCommunications_Handler* h)
                rawHum1, rawHum2,
                (unsigned)h->PlayerOptions.Humanity[1],
                (unsigned)h->PlayerOptions.Humanity[2],
-               scanLo, scanHi);
+               scanLo, scanHi, schedBF, schedG, pendTurn,
+               (unsigned)h->GTDSerialNo);
     }
 }
 
@@ -1829,13 +1904,32 @@ static unsigned WINAPI sr_thread_proc(void*)
                 memcpy(&rel.bf, payload + 4, 4);
                 memcpy(&rel.gran, payload + 8, 4);
                 if (rel.bf != g_sr_schedReqBF || rel.gran != g_sr_schedReqG) {
-                    /* the schedule change request: stored for the emission
-                     * arm (the game thread). Unchanged releases set nothing
-                     * - no redundant 'S' re-emission. */
-                    g_sr_schedReqBF = rel.bf;
-                    g_sr_schedReqG = rel.gran;
-                    InterlockedExchange(&g_sr_schedReqPending, 1);
-                    SRVLOG("pump: schedule request stored (BF %u x G %u)", rel.bf, rel.gran);
+                    /* The schedule change request: stored for the emission
+                     * arm (the game thread). A release RESTATING the
+                     * already-APPLIED schedule stores nothing - emitting it
+                     * would burn the engine's single-pending SetFutureSpeedChange
+                     * slot on a no-op for margin turns and swallow the next
+                     * real change behind it (the slow-machine mock lost its
+                     * first ladder step exactly so). The applied truth is the
+                     * cached pacing object (H3; validated by its Comm
+                     * back-pointer). Unchanged-vs-tracker releases also set
+                     * nothing - no redundant 'S' re-emission. */
+                    RGE_Communications_Speed* sp = g_sr_speedObj;
+                    TCommunications_Handler* hc = *comm;
+                    if (sp && hc && sp->Comm == hc
+                        && rel.bf == sp->CurrentBufferFrames
+                        && rel.gran == sp->CurrentBufferGranularity) {
+                        g_sr_schedReqBF = rel.bf;
+                        g_sr_schedReqG = rel.gran;
+                        SRVLOG("pump: release restates the applied schedule "
+                               "(BF %u x G %u) - no request", rel.bf, rel.gran);
+                    } else {
+                        g_sr_schedReqBF = rel.bf;
+                        g_sr_schedReqG = rel.gran;
+                        InterlockedExchange(&g_sr_schedReqPending, 1);
+                        SRVLOG("pump: schedule request stored (BF %u x G %u)",
+                               rel.bf, rel.gran);
+                    }
                 }
                 if (rel.seq && rel.seq <= g_sr_relHi) {
                     SRVLOG("pump: RELEASE seq %u duplicate (hi %u) - not injected",
@@ -2078,8 +2172,10 @@ static int __fastcall sr_h1_hook(RGE_Communications_Queue* inq, void* edx,
                                  uint32_t ctrlCmd, int issuer)
 {
     if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0)) {
-        SRVLOG("H-1 suppress local '>' add (turn=%u seq=%u - the echo executes)",
-               execTurn, inSeq);
+        SRVLOG("H-1 suppress local '>' add (turn=%u seq=%u from=%u len=%u "
+               "crc=%08X - the echo executes)",
+               execTurn, inSeq, pFrom, nBytes,
+               (unsigned)sr_frame_crc((const uint8_t*)cmd, nBytes));
         return 1;                          // AddItem's int return is unused by CommOut
     }
     return ((int(__fastcall*)(RGE_Communications_Queue*, void*, uint32_t, void*,
@@ -2200,6 +2296,21 @@ static int __fastcall sr_rx_hook(TCommunications_Handler* thisp, void* edx,
         SRVLOG("rx t=%c(0x%02X) len=%u from=%08X recv=%08X hold=%d serial=%u",
                sr_tchar(t0), (unsigned)t0, size, dcoFrom, dcoRecv, fromHold,
                (unsigned)serial);
+        // OOS-diff fields on the DP-delivered copies: a turn/crc here that
+        // differs from the relay lane's (or arrives at a different turn) is
+        // a divergence the inject-only view cannot see.
+        if (!fromHold && (t0 == '>' || t0 == 'D' || t0 == 'M' || t0 == 'S')) {
+            SRVLOG("rx t=%c turn=%u crc=%08X", sr_tchar(t0),
+                   (unsigned)sr_frame_turn((const uint8_t*)buf, size),
+                   (unsigned)sr_frame_crc((const uint8_t*)buf, size));
+            if (t0 == 'S' && size >= 18) {
+                uint16_t bf, g, ex;
+                memcpy(&bf, (const uint8_t*)buf + 12, 2);
+                memcpy(&g, (const uint8_t*)buf + 14, 2);
+                memcpy(&ex, (const uint8_t*)buf + 16, 2);
+                SRVLOG("rx S content bf=%u g=%u exec=%u", bf, g, ex);
+            }
+        }
         // delivery-path counters (docs §8.1)
         if (fromHold) {
             ++g_cnt_replay;                 // hold-ring replay: acted now
