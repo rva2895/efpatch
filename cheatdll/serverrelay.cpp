@@ -2227,6 +2227,22 @@ static int __fastcall sr_sfr_hook(TCommunications_Handler* thisp, void* edx,
                                   uint32_t size, uint32_t* destmap)
 {
     uint8_t t0 = (buf && size >= 1) ? (uint8_t)buf[0] : 0;
+    if (InterlockedCompareExchange(&g_sr_serverTurns, 0, 0)) {
+        /* S4+S5 stream mode: NOTHING enters the GTD store. The relay lane
+         * (S1/S2) is the sole GTD delivery path - hole-free per origin,
+         * proven over 16-minute internet runs - so the store has no repair
+         * job. Leaving it live for the aux types ('C' chats etc.) re-armed
+         * the DP-direct store/'X' retransmission lane: network13's per-peer
+         * poll walked the store forward, network14 re-delivered each stored
+         * frame with its ENGINE-serial stamp into the receiver's
+         * relay-counter serial space, and the collision re-executed chats
+         * (repeated on-screen), parked others, and flooded ~10 DP frames/s
+         * (this run: txrpl 10224, aux 10263, one chat re-delivered at 10 Hz
+         * as serial 4520 x3). Vanilla mode keeps the full store lane. */
+        SRVLOG("RESEND store SKIP t=%c(0x%02X) serial=%u (stream mode - the relay lane owns recovery)",
+               sr_tchar(t0), (unsigned)t0, serial);
+        return 1;
+    }
     if (t0 == '>' || t0 == 'D' || t0 == 'M') {
         SRVLOG("RESEND store SKIP t=%c(0x%02X) serial=%u (sim type - server lane owns recovery)",
                sr_tchar(t0), (unsigned)t0, serial);

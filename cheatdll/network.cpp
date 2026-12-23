@@ -1,6 +1,10 @@
 #include "stdafx.h"
 #include "network.h"
 
+// S4+S5 stream mode flag (defined in serverrelay.cpp): gates the GTD
+// store/'X'-poll repair lane off in stream mode (the relay lanes own it).
+extern volatile LONG g_sr_serverTurns;
+
 __declspec(naked) void network1() //00431D10, also check
 {
     __asm
@@ -450,6 +454,15 @@ __declspec(naked) void network13() //00438DD0
 {
     __asm
     {
+        // S4+S5 stream mode: the 'X' poll is OFF. It asks each peer for
+        // next-expected and network14 answers from the GTD store - with the
+        // store skipped (stream mode) there is nothing to answer with, and
+        // an unanswered poll re-fires at the timer rate. The relay lanes
+        // (S1/S2) own GTD recovery in stream mode; vanilla mode keeps the
+        // poll as the DP-mesh repair backstop.
+        mov     eax, dword ptr [g_sr_serverTurns]
+        test    eax, eax
+        jnz     nw13_off
         sub     esp, 10h
         push    ebx
         push    ebp
@@ -495,7 +508,6 @@ loc_5D74FD:
         jb      short loc_5D756A
 loc_5D753A:
         mov     [esi + ebx * 4 + 13E8h], ebp
-        //mov     ecx, dword_790F94
         mov     ecx, 6A4484h
         mov     ecx, [ecx]
         mov     [esi + ebx * 4 + 1410h], eax
@@ -521,6 +533,8 @@ loc_5D7574:
         pop     ebx
         add     esp, 10h
         retn
+nw13_off:
+        ret
     }
 }
 
