@@ -145,12 +145,23 @@
  * past SR_STREAM_FRESH_MS is excluded from the measurement (a stale
  * announce is a death, not slowness) and pauses the stream for the §9 S2
  * grace before the vanilla wait-timeout flow takes over. */
-#define SR_STREAM_W_MS          125u     /* W_desired: target turn duration (argv[5]);
+#define SR_STREAM_W_MS          70u      /* W_desired: target turn duration (argv[5]);
                                           * the responsiveness lever - the input
                                           * latency scales with it, the game-time
                                           * rate stays 1:1 at any value (the buffer
                                           * model); the room tick (SR_TICK_MS) must
-                                          * stay well under it */
+                                          * stay well under it. 70 ms with the G
+                                          * floor 17: bf = round(70/17) = 4 frames
+                                          * x 17 ms = 59 fps sim frames, 14.7 t/s */
+#define SR_LEAD_MS              300u     /* the playout lead, in game-ms: the grant
+                                          * counter runs this far ahead of the
+                                          * collection window - the field's runway.
+                                          * Absorbs RTT + arrival jitter; IS the
+                                          * input latency (the same pipeline depth
+                                          * - DE pays the same). Recomputed in
+                                          * turns per window from the live
+                                          * schedule, so the absorption stays
+                                          * constant as G moves. */
 #define SR_STREAM_G_MIN         17u      /* granularity floor (the patched engine clamp) */
 #define SR_STREAM_G_MAX         200u     /* vanilla 2000 ms turn cap territory */
 #define SR_STREAM_TURN_MAX      2000u    /* vanilla cap: BF x G <= this */
@@ -197,7 +208,7 @@
                                           * one change per 5 turn-entry calls); the
                                           * reachability gate already proves the previous
                                           * 'S' applied everywhere before the next fires */
-#define SR_LAG_RAISE_AT         2u       /* turns behind the grant = trailing (the raise signal) */
+#define SR_LAG_RAISE_AT         2u       /* turns of drift beyond the playout lead: the raise signal */
 #define SR_LAG_RAISE_WIN        2u       /* consecutive trailing windows fire a raise */
 #define SR_LAG_REFINE_WIN       3u       /* consecutive caught-up windows (with the first-half
                                            * crossing slack) fire a refine - the asymmetry plus
@@ -358,10 +369,6 @@ typedef struct {
     uint32_t sr_window;    /* the turn being collected */
     uint64_t sr_window_open; /* ms the current window opened */
     uint64_t sr_hold_since;/* stream-hold onset (silence grace; 0 = none) */
-    uint64_t sr_cross_when;/* ms when min_announced first reached the current
-                            * grant (the refine slack check: an early crossing
-                            * = headroom, a close-time crossing = at-capacity);
-                            * 0 = not reached yet / cleared at each close */
     int sr_high_run;       /* controller: consecutive HIGH-lag windows */
     int sr_low_run;        /* controller: consecutive LOW-lag windows */
     uint32_t sr_sched_win; /* the window of the last schedule change (the
@@ -824,10 +831,6 @@ static void sr_pacing_adoption(Room* r, uint64_t now)
 {
     uint32_t lo = sr_min_announced(r, now);
     if (lo == (uint32_t)-1) return;
-    /* the crossing stamp: when the field first reached the current grant
-     * (the refine slack check's input; cleared when the grant advances) */
-    if (lo >= r->sr_grant && !r->sr_cross_when)
-        r->sr_cross_when = now;
     if (!r->sr_pend_exec) return;
     if (lo == (uint32_t)-1 || lo < r->sr_pend_exec) return;
     r->sr_pace_bf = r->sr_pend_bf;
@@ -898,45 +901,52 @@ static void stream_controller(Room* r, uint64_t now)
                         && min_ann != (uint32_t)-1
                         && min_ann >= r->sr_last_exec;
 
-    /* S4+S5 Form C, FINAL - the DRIFT ladder. The raise/refine input is the
-     * field's drift behind the grant stream - lag = sr_grant -
-     * min_announced - NOT the machine-cost hint. The hint measured the
-     * GRANTED-frame wall interval, which over any non-trivial path is the
-     * release cadence plus jitter: need = 1.15 * cadence(G) made the
-     * controller a >1-gain positive feedback loop that pinned G at the
-     * clamp for entire matches (the internet runs: want 207, G 1x200 from
-     * the first second). Drift is the OUTCOME - immune to pacing waits,
-     * game_speed multipliers, hitch spikes and shared-box load swings -
-     * and it is server-observable: no client cooperation, no engine
-     * measurement. */
+    /* S4+S5 Form C, FINAL - the DRIFT ladder. The raise input is the field's
+     * trail beyond the playout lead: lag = sr_grant - min_announced, ~1 in
+     * steady state (the in-flight grant), LEAD+trail when a machine cannot
+     * keep the cadence. The machine-cost hint is NOT the raise input: it
+     * measured the GRANTED-frame wall interval, which over any non-trivial
+     * path is the release cadence plus jitter - need = 1.15 * cadence(G)
+     * made the controller a >1-gain positive feedback loop that pinned G at
+     * the clamp for entire matches (the internet runs: want 207, G 1x200
+     * from the first second). Drift is the OUTCOME - immune to pacing
+     * waits, game_speed multipliers, hitch spikes and shared-box load
+     * swings - and it is server-observable: no client cooperation, no
+     * engine measurement.
+     * The REFINE input is the utilization: the max reported cycle-work (the
+     * shim's pump-bracket duration - pacing-free, unlike GetAvgFrameRate)
+     * below 3/4 of G sustained - the machines have headroom, the cadence
+     * can tighten. An eager refine (the bracket under-measures the frame's
+     * sim work) tightens until a machine trails, then the drift raise
+     * corrects - the pair is self-correcting; contamination cannot run
+     * away in either direction. */
     uint32_t lag = 0;
     if (min_ann != (uint32_t)-1 && min_ann < r->sr_grant)
         lag = r->sr_grant - min_ann;
-    if (lag >= SR_LAG_RAISE_AT) {
-        r->sr_high_run++;                    /* trailing: the raise signal */
+    uint32_t win_ms_c = r->sr_bf * r->sr_gran;
+    uint32_t lead_turns = win_ms_c ? (SR_LEAD_MS + win_ms_c - 1) / win_ms_c : 1;
+    if (lag >= lead_turns + 2u) {
+        r->sr_high_run++;                    /* trailing beyond the playout lead */
         r->sr_low_run = 0;
-    } else if (lag == 0 && min_ann != (uint32_t)-1) {
-        r->sr_low_run++;                     /* caught up: the refine signal */
-        r->sr_high_run = 0;
     } else {
-        r->sr_high_run = 0;                  /* lag 1: perfect pacing - hold */
-        r->sr_low_run = 0;
+        r->sr_high_run = 0;
+        uint32_t need_max = 0;
+        int util_low = 1;
+        for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
+            Member* m = &r->members[i];
+            if (!m->used) continue;
+            if (now - m->last_telem > SR_STREAM_FRESH_MS) continue;
+            if (m->sr_need > need_max) need_max = m->sr_need;
+        }
+        if (need_max * 4u >= r->sr_gran * 3u) util_low = 0;
+        if (util_low) {
+            r->sr_low_run++;                 /* headroom: the refine signal */
+        } else {
+            r->sr_low_run = 0;
+        }
     }
-    /* the refine slack check: lag == 0 means the field reached the grant by
-     * the close - but a metered machine finishes its frames exactly at the
-     * window's end even at FULL capacity, so "caught up" alone cannot
-     * distinguish headroom from exact-capacity (refining the latter would
-     * re-crawl it and the raise would return - a boundary oscillation).
-     * The crossing stamp (when min_announced first reached the current
-     * grant, tracked per tick in sr_pacing_adoption) separates them: a
-     * headroom machine crosses in the FIRST HALF of the window; an
-     * at-capacity machine only at the close. Refine requires the early
-     * crossing. */
-    int slack_ok = r->sr_cross_when != 0 &&
-                   (r->sr_cross_when - r->sr_window_open) * 2 <
-                   (now - r->sr_window_open);
     int raise = sched_allowed && r->sr_high_run >= (int)SR_LAG_RAISE_WIN;
-    int refine = sched_allowed && r->sr_low_run >= (int)SR_LAG_REFINE_WIN && slack_ok;
+    int refine = sched_allowed && r->sr_low_run >= (int)SR_LAG_REFINE_WIN;
     if (!raise && !refine)
         return;
 
@@ -950,7 +960,7 @@ static void stream_controller(Room* r, uint64_t now)
         g = 10u * ((g + 9u) / 10u);          /* ceil10 */
     }
     if (g > SR_STREAM_G_MAX) g = SR_STREAM_G_MAX;
-    if (g < 30u) g = 30u;                    /* the native granularity floor (004481xx) */
+    if (g < SR_STREAM_G_MIN) g = SR_STREAM_G_MIN;   /* 17: the 60 fps sim-frame floor */                    /* the native granularity floor (004481xx) */
 
     /* BF = W_desired / G, clamped to [1, TURN_MAX/G] - BufferFrames' ping
      * absorber role is retired; it now just slices the target turn into
@@ -973,15 +983,15 @@ static void stream_controller(Room* r, uint64_t now)
             room_id(r), r->sr_bf, r->sr_gran, bf, g, lag,
             raise ? "raise" : "refine", g_stream_w);
     /* announce: the release carries {BF, G}; the shims write it for the
-     * engine's turn-indexed reload with ExecTurn = grant_turn (first
-     * governing turn grant+1). sr_last_exec = grant+1: the next change
-     * fires only when every fresh member's announced progress reached
-     * grant+1 - the reload that APPLIED this one (the reachability
-     * gate; the delivered exec and this gate's exec are the same
-     * number - no dual-exec split). */
-    sr_announce_schedule(r, bf, g, r->sr_window + 1);
+     * engine's turn-indexed reload with ExecTurn = grant_turn + 1, where
+     * grant_turn = collection window + LEAD (the playout depth - the field
+     * executes the commands LEAD turns after the collection; the depth is
+     * the jitter absorber AND the input latency - the same pipeline). The
+     * dual-exec split is gone: the delivered exec and the reachability
+     * gate's exec are the same number. */
+    sr_announce_schedule(r, bf, g, r->sr_window + lead_turns + 1);
     r->sr_sched_win = r->sr_window;
-    r->sr_last_exec = r->sr_window + 1;   /* the reachability gate */
+    r->sr_last_exec = r->sr_window + lead_turns + 1;   /* the reachability gate */
     r->sr_high_run = 0;
     r->sr_low_run = 0;
 }
@@ -1021,23 +1031,30 @@ static void stream_close_window(Room* r, uint64_t now)
 {
     stream_controller(r, now);
 
+    /* the playout lead: the grant for this close runs LEAD turns ahead of
+     * the collection - the commands collected here execute LEAD turns
+     * later, at the field's turn exec_turn. The lead IS the jitter
+     * absorber AND the input latency (the same pipeline depth - DE pays
+     * the same): the releases arriving RTT-jittered cannot stutter the
+     * field, because the field meters through the LEAD-deep runway of
+     * granted-but-unexecuted turns at the schedule pace. */
+    uint32_t win_ms = r->sr_pace_bf * r->sr_pace_gran;
+    uint32_t lead = win_ms ? (SR_LEAD_MS + win_ms - 1) / win_ms : 1;
+    if (lead < 1) lead = 1;
+    uint32_t exec_turn = r->sr_window + lead;
+
     for (unsigned f = 0; f < r->sr_win_n; ++f) {
         uint8_t* fr = r->sr_win[f].frame;
-        /* THE TURN ALIGNMENT: the set collected in window W is stamped W+1 -
-         * the turn the accompanying grant A=W opens. The receivers' turn-W
-         * sim ran at the START of window W (entered on the grant A=W-1 at
-         * the close of W-1); a W-stamped set released at the close of W
-         * would land below their turn and strand forever. Stamped W+1, the
-         * set arrives during the receivers' turn W and executes the moment
-         * they enter W+1 (the grant's acks ungate it) - the one-turn
-         * pipeline the server's collection adds IS the latency absorber
-         * ("late -> next window"). The window holds '>' commands only: the
-         * schedule rides the release {BF, G} (the shims apply it for
-         * grant+1), and stream-mode 'S' frames are dropped at collection. */
-        uint32_t t = r->sr_window + 1;
+        /* THE TURN ALIGNMENT: the commands collected in this window are
+         * stamped exec_turn = collection + LEAD - the turn the field
+         * reaches after metering through the LEAD-deep runway that the
+         * grants for this and the following windows fill. The runway
+         * absorbs the release-arrival jitter: the field meters its frames
+         * at the schedule pace and never touches the runway floor, so the
+         * network's RTT batching cannot stutter the game clock. */
         uint32_t as_collected = 0;
         memcpy(&as_collected, fr + 4, 4);     /* the sender's as-issued turn */
-        memcpy(fr + 4, &t, 4);                    /* the authoritative stamp */
+        memcpy(fr + 4, &exec_turn, 4);            /* the authoritative stamp */
         uint32_t srl = ++r->sr_serial[r->sr_win[f].slot];
         memcpy(fr + 8, &srl, 4);                  /* the authoritative serial:
                                                      hole-free per origin (the
@@ -1049,7 +1066,7 @@ static void stream_close_window(Room* r, uint64_t now)
                     "serial %u len %u crc %08X",
                     room_id(r), r->sr_win[f].slot,
                     (fr[0] >= 32 && fr[0] < 127) ? (char)fr[0] : '?',
-                    (unsigned)fr[0], as_collected, t, srl,
+                    (unsigned)fr[0], as_collected, exec_turn, srl,
                     (unsigned)r->sr_win[f].len,
                     sr_frame_crc(fr, r->sr_win[f].len));
         for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
@@ -1059,7 +1076,7 @@ static void stream_close_window(Room* r, uint64_t now)
         }
     }
     uint8_t pl[12];
-    memcpy(pl + 0, &r->sr_window, 4);
+    memcpy(pl + 0, &exec_turn, 4);
     memcpy(pl + 4, &r->sr_bf, 4);
     memcpy(pl + 8, &r->sr_gran, 4);
     for (int i = 1; i <= SR_MAX_SLOTS; ++i) {
@@ -1071,18 +1088,17 @@ static void stream_close_window(Room* r, uint64_t now)
          * twin: at W=125 the per-member datagram rate is the path's
          * bottleneck (the WSL NAT test path congests at ~60 dg/s) and the
          * S2 lanes cover a lost release in ~one recovery cycle */
-        m->sr_relw[m->dl_seq & (SR_DL_RING - 1u)] = r->sr_window;
+        m->sr_relw[m->dl_seq & (SR_DL_RING - 1u)] = exec_turn;
     }
     if (g_verbose >= 2)
         logf_ts("stream room %s: window %u released (%u cmds, BF %u x G %u ms) "
-                "[pace %ux%u pend %ux%u exec %u]",
+                "[exec %u lead %u turns (%u ms), pace %ux%u pend %ux%u]",
                 room_id(r), r->sr_window, r->sr_win_n, r->sr_bf, r->sr_gran,
-                r->sr_pace_bf, r->sr_pace_gran, r->sr_pend_bf, r->sr_pend_g,
-                r->sr_pend_exec);
-    r->sr_grant = r->sr_window;
+                exec_turn, lead, lead * win_ms,
+                r->sr_pace_bf, r->sr_pace_gran, r->sr_pend_bf, r->sr_pend_g);
+    r->sr_grant = exec_turn;
     r->sr_window++;
     r->sr_window_open = now;
-    r->sr_cross_when = 0;                     /* the new grant: re-cross */
     r->sr_win_n = 0;
 }
 

@@ -260,6 +260,19 @@ volatile DWORD g_sr_gdEsi = 0;          // the handler pointer the hook used
 volatile LONG g_sr_catchUp = 0;
 static volatile uint32_t g_sr_grantFrontier = 0;
 
+// S4+S5 Form C, FINAL: the playout lead in turns, recomputed per release
+// from the release's {BF, G}: lead = ceil(SR_LEAD_MS / (BF*G)). The
+// catch-up threshold and the G ladder's raise threshold shift by it.
+#define SR_LEAD_MS 300u
+static volatile uint32_t g_sr_leadTurns = 8;
+// the comm-cycle work per frame: the pump-bracket duration EWMA (the game
+// thread's sr_pump_pre -> sr_pump_post) - the pacing-free per-frame machine
+// cost (the pacing wait happens outside the bracket), the G ladder's refine
+// input (the utilization), relayed to the server in the announce hint
+// (Content[9]).
+static volatile uint32_t g_sr_cycleMs = 25;
+static DWORD g_sr_cycleT0 = 0;
+
 // S4+S5 Form C, FINAL: the schedule rides the RELEASE itself - the shim
 // applies it directly, retiring the native 'S' path (emission arm, request
 // mailbox, server 'S' collection) entirely. The applied schedule becomes a
@@ -601,10 +614,16 @@ static bool sr_try_divert(const void* buf, uint32_t len)
         uint8_t lat = 0, avg = 0;
         if (sp && h->Me >= 1 && h->Me <= 9) {
             uint32_t hi = *(const uint32_t*)((const uint8_t*)sp + 0x1E4 + 4 * h->Me);
-            uint32_t avgv = *(const uint32_t*)((const uint8_t*)sp + 0x1BC + 4 * h->Me);
             lat = (uint8_t)((hi + 5) / 10);            // centi: the emit's own shape
-            avg = (uint8_t)(avgv > 255 ? 255 : avgv);  // the G controller's input
         }
+        // Content[9] = the comm-cycle work per frame: the pump-bracket
+        // duration EWMA (g_sr_cycleMs). PACING-FREE - the pacing wait
+        // happens outside the bracket - unlike GetAvgFrameRate's
+        // granted-frame interval, which INCLUDES it: over any non-trivial
+        // path the want = 1.15 * cadence(G) was a >1-gain loop that pinned
+        // G at the clamp. The G ladder's refine reads this as the
+        // utilization; the raises are drift-driven and never read it.
+        avg = (uint8_t)(g_sr_cycleMs > 255u ? 255u : g_sr_cycleMs);
         memset(stage, 0, sizeof stage);
         memcpy(stage, buf, len);
         stage[len + 8] = lat;                          // Content[8]
@@ -919,6 +938,9 @@ static void __fastcall sr_ddp_hook(TCommunications_Handler* thisp, void* edx,
 
 static void sr_pump_pre(TCommunications_Handler* h)
 {
+    g_sr_cycleT0 = timeGetTime();          // the pump-bracket duration stamp:
+                                           // sr_pump_post EWMAs it into the
+                                           // per-frame machine cost (the hint)
     LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
     if (grant != 2 && h) {
         BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
@@ -933,7 +955,7 @@ static void sr_pump_pre(TCommunications_Handler* h)
     if (h && h->PlayerOptions.ProgramState == 5) {
         uint32_t frontier = g_sr_grantFrontier;
         InterlockedExchange(&g_sr_catchUp,
-                            (frontier > h->current_turn + 1) ? 1 : 0);
+                            (frontier > h->current_turn + g_sr_leadTurns + 1) ? 1 : 0);
     } else {
         InterlockedExchange(&g_sr_catchUp, 0);
     }
@@ -1143,6 +1165,17 @@ static void sr_pump_pre(TCommunications_Handler* h)
 
 static void sr_pump_post(TCommunications_Handler* h)
 {
+    // the pump-bracket duration: the comm-cycle work per frame - the
+    // pacing-free machine cost (the pacing wait happens outside the
+    // bracket), EWMA'd and relayed in the announce hint Content[9] as the
+    // G ladder's refine input (the utilization).
+    DWORD cyc = timeGetTime() - g_sr_cycleT0;
+    if (cyc < 5000) {
+        uint32_t ms = g_sr_cycleMs;
+        ms = (ms * 7u + (cyc > 255u ? 255u : cyc)) / 8u;
+        if (ms < 1) ms = 1;
+        g_sr_cycleMs = ms;
+    }
     LONG grant = InterlockedCompareExchange(&g_sr_grant, 0, 0);
     if (grant != 2 && h) {
         BYTE* f = &h->PlayerOptions.CommandTurnIncrement;
@@ -2027,6 +2060,14 @@ static unsigned WINAPI sr_thread_proc(void*)
                 memcpy(&rel.turn, payload, 4);
                 memcpy(&rel.bf, payload + 4, 4);
                 memcpy(&rel.gran, payload + 8, 4);
+                /* the playout lead in turns, from this release's schedule:
+                 * lead = ceil(SR_LEAD_MS / (BF*G)) - the catch-up threshold
+                 * shifts by it (the field's runway depth) */
+                {
+                    uint32_t win = rel.bf * rel.gran;
+                    InterlockedExchange(&g_sr_leadTurns,
+                                        win ? (SR_LEAD_MS + win - 1) / win : 1);
+                }
                 if (rel.seq && rel.seq <= g_sr_relHi) {
                     SRVLOG("pump: RELEASE seq %u duplicate (hi %u) - not injected",
                            rel.seq, g_sr_relHi);
