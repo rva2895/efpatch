@@ -104,10 +104,10 @@ import paramiko
 sys.stdout.reconfigure(errors="replace")
 sys.path.insert(0, r"C:\Users\Vasya\source\repos\efpatch\server")
 import test_harness as th
+from local_secrets import ROOT_PW, REMOTE_HOST, REMOTE_PW
 
-HOST, USER, PW = "localhost", "root", "***REDACTED***"
-REMOTE_HOST, REMOTE_USER, REMOTE_PW = ("***REDACTED***", "root",
-                                       "***REDACTED***")
+HOST, USER, PW = "localhost", "root", ROOT_PW
+REMOTE_USER = "root"
 LOCAL = r"C:\Users\Vasya\source\repos\efpatch\server"
 DIR = "/root/efserver-src/server"
 UPLOAD = ("efserver.c", "protocol.h", "test_client.py")

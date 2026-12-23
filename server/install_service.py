@@ -5,6 +5,8 @@ import paramiko
 import time
 import sys
 
+from local_secrets import ROOT_PW
+
 sys.stdout.reconfigure(errors="replace")
 
 UNIT = """[Unit]
@@ -26,7 +28,7 @@ WantedBy=multi-user.target
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("localhost", 22, "root", "***REDACTED***", timeout=15)
+ssh.connect("localhost", 22, "root", ROOT_PW, timeout=15)
 
 sftp = ssh.open_sftp()
 with sftp.open("/etc/systemd/system/efserver.service", "w") as f:

@@ -254,3 +254,9 @@ ModelManifest.xml
 .fake/
 # serverrelay runtime logs
 server/udp_relay.log
+
+# local-only connection secrets (never commit)
+server/local_secrets.py
+
+# Python bytecode caches (can embed secret defaults from local modules)
+__pycache__/

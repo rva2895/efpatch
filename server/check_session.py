@@ -3,10 +3,12 @@
 import paramiko
 import sys
 
+from local_secrets import ROOT_PW
+
 sys.stdout.reconfigure(errors="replace")
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("localhost", 22, "root", "***REDACTED***", timeout=10)
+ssh.connect("localhost", 22, "root", ROOT_PW, timeout=10)
 for cmd in [
     "pgrep -af efserver | grep -v grep | head -1 || echo EFSERVER-DEAD",
     "systemctl is-active efserver",

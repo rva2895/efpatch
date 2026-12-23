@@ -9,9 +9,11 @@ import sys
 import time
 import paramiko
 
+from local_secrets import ROOT_PW
+
 HOST = sys.argv[1] if len(sys.argv) > 1 else "localhost"
 USER = "root"
-PW = sys.argv[2] if len(sys.argv) > 2 else "***REDACTED***"
+PW = sys.argv[2] if len(sys.argv) > 2 else ROOT_PW
 PORT = 22
 LOCAL = r"C:\Users\Vasya\source\repos\efpatch\server"
 

@@ -6,9 +6,11 @@ import paramiko
 import socket
 import struct
 
+from local_secrets import ROOT_PW
+
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("localhost", 22, "root", "***REDACTED***", timeout=10)
+ssh.connect("localhost", 22, "root", ROOT_PW, timeout=10)
 _, out, _ = ssh.exec_command("ip -4 addr show dev eth0 | awk '/inet /{print $2}'", timeout=10)
 out = out.read().decode()
 print("addrs:", out.strip())

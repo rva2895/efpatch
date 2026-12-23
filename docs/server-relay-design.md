@@ -611,7 +611,7 @@ Protocol (v3.1): `SR_T_RELEASE{grant_turn, BF, G}` (sequenced like DATA: per-des
 #### In-engine procedure (step 5, remaining)
 
 - The A/B lever is `EFPATCH_STREAM_TURNS` (env): unset = vanilla (the stage-3 relay), set = stream mode (armed only on a stream-capable server's WELCOME bit). `Release\efpatch.dll` is built with the verbose CL define.
-- The deployed remote (***REDACTED***) still runs v3: a v3.1 shim against it stays vanilla (no WELCOME flags bit) — safe mixed-version behavior; redeploy with `server/deploy_remote.py <host> <user> <pw> 4380 1` when the credentials are at hand.
+- The deployed remote (host in `server/local_secrets.py`) still runs v3: a v3.1 shim against it stays vanilla (no WELCOME flags bit) — safe mixed-version behavior; redeploy with `server/deploy_remote.py <host> <user> <pw> 4380 1` when the credentials are at hand.
 - Run 1 (vanilla A/B): two game instances, relay clean, `EFPATCH_STREAM_TURNS` unset. Run 2 (stream): the env set. Check: the shim log's `stream mode armed (TURNBASE ...)`, the server log's `STREAM MODE armed` + per-window releases, zero `WATCHDOG`/fallback lines, the `frames acted` reports (all lockstep frames server-streamed), zero OOS dialogs.
 - Run 3 (acceptance): the standing relay armed `--drop-pct 30 --drop-dir both --drop-ordinal 1 --seed 1234`, stream mode on: the field holds ~250 ms turns, the victim trails privately, zero OOS.
 

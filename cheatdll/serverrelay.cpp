@@ -2547,7 +2547,7 @@ void setServerRelayHooks()
     // 127.0.0.1:4380 is served by server/udp_relay.py on the host (Win10 +
     // WSL2 NAT cannot forward loopback UDP; the relay forwards to efserver
     // inside WSL2 and auto-tracks the WSL IP).
-    const char* host = "***REDACTED***";  /* session toggle: WSL relay (armed testing) */
+    const char* host = "127.0.0.1";  /* session toggle: WSL relay (armed testing) */
     const int port = 4380;
     // S4+S5 stream-mode intent (docs §9): the runtime A/B lever. The engine
     // hooks only arm when the server's WELCOME also carries the capability
