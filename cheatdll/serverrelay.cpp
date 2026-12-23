@@ -133,6 +133,26 @@ static char sr_tchar(uint8_t t)
     return (t >= 0x20 && t < 0x7F) ? (char)t : '?';
 }
 
+// The GTD type set: every message that carries a per-origin serial (the
+// 12-byte GTD header) and therefore collides with the relay lane's
+// serial space when sent DP-direct. Stream mode diverts ALL of them -
+// chat ('C'), votes ('Q', '8'), kicks ('K'), session/phase transitions
+// ('+', 'U', 'P', 'W'), save notifications ('}'), the compat no-op
+// ('N') - so the per-origin serial space stays single-lane (the server's
+// hole-free restamp) and the receiver's serial gate cannot classify a
+// DP-direct frame as a duplicate or park it behind an unfilled gap (the
+// in-game chat loss over the internet). Serial-free FastSends ('A', 'X',
+// '?', '1'-'4') and the pre-gate lobby types stay on the DP mesh.
+static bool sr_is_gtd(uint8_t t)
+{
+    switch (t) {
+    case '>': case 'D': case 'M': case 'S': case 'C': case 'Q': case '8':
+    case 'K': case '+': case 'U': case 'P': case 'W': case '}': case 'N':
+        return true;
+    }
+    return false;
+}
+
 // Frame-identity CRC for the OOS diff (server/oos_diff.py): FNV-1a 32 over
 // the GTD wire frame EXCLUDING the serial field [8..11] AND the seq byte
 // [1] - the only bytes that legitimately differ between copies (the shim's
@@ -1255,6 +1275,7 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
     const char* via = "DP";
     const char* why = "";
     bool drop = false;
+    bool stream = InterlockedCompareExchange(&g_sr_serverTurns, 0, 0) != 0;
 
     if (!buf || len < 1)
         why = "degenerate";
@@ -1262,7 +1283,8 @@ static HRESULT __stdcall sr_send_hook(void* dpMarker, DPID from, DPID to,
         { sr_note_oversize(type, len); why = "oversize"; }
     else if (!session_active())
         why = "session-inactive";
-    else if (type != '>' && type != 'D' && type != 'M' && type != 'S')
+    else if (!(stream ? sr_is_gtd(type)
+                      : (type == '>' || type == 'D' || type == 'M' || type == 'S')))
         why = "aux-type";
     else if (type == 'S' && InterlockedCompareExchange(&g_sr_serverTurns, 0, 0))
         { sr_note_sdrop(type, len); why = "stream-S-dropped"; drop = true; }
