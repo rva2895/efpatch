@@ -200,22 +200,48 @@ loc_7EA9E9:
     }
 }
 
+// The grant-decision helper (the 0x432E46 call-site wrapper's tail).
+// S4+S5 stream mode makes the WORLD CLOCK TURN-DETERMINED:
+//   1. the surplus clamp - the vanilla refill can exceed BF per turn (the
+//      catch-up); that surplus granted extra frames whose wall slice
+//      inflated the world clock 2x+ on bursting clients - every executed
+//      turn now grants exactly BF frames;
+//   2. the constant slice - a granted frame advances exactly G of game
+//      time (world_time_delta = CurrentBufferGranularity), replacing the
+//      wall frame interval - world_time = SUM(applied BF*G) over executed
+//      turns, a pure function of the server stream, identical on every
+//      client (WT@turn equality - the 'M' WTime checksum becomes sound).
+// The fast-forward is untouched: the bypass grants at loop rate, the drain
+// is still BF frames per turn - the clock advances schedule-time during
+// the burst and lands exactly on the field's SUM. Vanilla mode: frameTime
+// != 0 AND the budget remaining != 0, unchanged.
+static int __fastcall sr_bttu_grant(int frameTime, RGE_Communications_Speed* sp)
+{
+    if (!InterlockedCompareExchange(&g_sr_serverTurns, 0, 0)) {
+        if (frameTime != 0 && sp && sp->TotalBufferFramesRemaining != 0)
+            return frameTime;
+        return 0;
+    }
+    if (!sp || frameTime == 0)
+        return 0;
+    if (sp->TotalBufferFramesRemaining > sp->CurrentBufferFrames)
+        sp->TotalBufferFramesRemaining = sp->CurrentBufferFrames;
+    if (!sp->TotalBufferFramesRemaining)
+        return 0;
+    if (base_game && *base_game && (*base_game)->world)
+        (*base_game)->world->world_time_delta = sp->CurrentBufferGranularity;
+    return frameTime;
+}
+
 __declspec(naked) void onDoCycleCallBufferTimeToUse() //00432E46
 {
     __asm
     {
         mov     eax, 00447AF0h
-        call    eax //RGE_Communications_Speed::BufferTimeToUse(ulong)
-        mov     esi, [ebp + 15FCh]
-        test    eax, eax
-        jz      loc_5D2E9F
-        mov     cl, [esi + 124h]
-        mov     dl, [ebp + 10C8h]
-        test    cl, cl
-        jnz     loc_5D2E9F
-        xor     eax, eax
-
-loc_5D2E9F:
+        call    eax //RGE_Communications_Speed::BufferTimeToUse(ulong) - eax = frameTime
+        mov     edx, [ebp + 15FCh]          ; the Speed object
+        mov     ecx, eax                    ; frameTime
+        call    sr_bttu_grant               ; the schedule-clock grant decision
         mov     ecx, 004336F8h
         jmp     ecx
     }
